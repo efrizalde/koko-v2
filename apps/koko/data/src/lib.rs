@@ -234,6 +234,8 @@ mod stale_surface_tests;
 #[cfg(test)]
 mod surfaces_bogus_tests;
 #[cfg(test)]
+mod tray_edit_load_tests;
+#[cfg(test)]
 mod upload_slot_tests;
 #[cfg(test)]
 mod usage_offers_tests;

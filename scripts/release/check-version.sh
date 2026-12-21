@@ -21,6 +21,21 @@ if [ $# -gt 1 ]; then
 fi
 cd "$(dirname "$0")/../.."
 
+# Multiline strings ("""...""" / '''...''') are values, not
+# config: a member whose only version.workspace = true sits
+# inside a description = """...""" block inherits nothing, and
+# a version = "0.1.0" inside one is not a carrier, yet every
+# line-based scan below counted both. The shared awk prelude
+# therefore blanks multiline-string content (delimiters kept,
+# so version = """0.1.0""" still reads as junk, not a value)
+# before decoding, tracking basic-string escapes and comments
+# so a """ inside a single-line string or comment opens
+# nothing. An unterminated string (single-line at EOL, or
+# multiline at EOF) is invalid TOML whose following lines the
+# scans would otherwise read as live config; the prelude
+# poisons the scan output with __BAD__ so every count/value
+# comparison fails closed.
+#
 # TOML basic-string escapes in a quoted key are still that key:
 # "vers\u0069on" = "9.9.9" beside the checked version (or an
 # escaped ["work\u0073pace".package] table, "memb\u0065rs"
@@ -81,7 +96,50 @@ function toml_decode(s,   out, i, c, n, w, code) {
   }
   return out
 }
-{ $0 = toml_decode($0) }
+function toml_sanitize(s,   out, i, n, c, d, run, k, closed) {
+  out = ""; i = 1; n = length(s)
+  while (i <= n) {
+    c = substr(s, i, 1)
+    if (ml != "") {
+      if (ml == "\"" && c == "\\") { out = out "  "; i += 2; continue }
+      if (c == ml) {
+        run = 0
+        while (substr(s, i + run, 1) == ml) run++
+        # A run of 4-5 is content quotes just inside the
+        # closing delimiter; 6+ is a second string glued on,
+        # which no value position accepts.
+        if (run > 5) toml_bad = 1
+        if (run >= 3) {
+          for (k = 3; k < run; k++) out = out " "
+          out = out ml ml ml; i += run; ml = ""; continue
+        }
+        for (k = 0; k < run; k++) out = out " "
+        i += run; continue
+      }
+      out = out " "; i++; continue
+    }
+    if (c == "#") { out = out substr(s, i); break }
+    if (c == "\"" || c == "'") {
+      if (substr(s, i, 3) == c c c) {
+        out = out c c c; i += 3; ml = c; continue
+      }
+      out = out c; i++; closed = 0
+      while (i <= n) {
+        d = substr(s, i, 1); out = out d; i++
+        if (c == "\"" && d == "\\" && i <= n) {
+          out = out substr(s, i, 1); i++; continue
+        }
+        if (d == c) { closed = 1; break }
+      }
+      if (!closed) toml_bad = 1
+      continue
+    }
+    out = out c; i++
+  }
+  return out
+}
+{ $0 = toml_decode(toml_sanitize($0)) }
+END { if (toml_bad || ml != "") print "__BAD__" }
 AWKEOF
 )
 
@@ -660,7 +718,12 @@ done
 # (a second, case-variant define redefines the first in the
 # case-insensitive Inno preprocessor), and AppVersion /
 # VersionInfoVersion must expand the macros rather than carry
-# a literal that bypasses both. Absence is fine (the MVP
+# a literal that bypasses both. Defines inside a /* ... */
+# block comment are not defines, AppVersion outside [Setup]
+# stamps nothing, and #include/#emit/#expr/#for/#sub import
+# or generate lines this scan cannot see (an included file
+# undefining KokoVersion redefined it unseen): all three
+# spellings passed with the guarded text intact. Absence is fine (the MVP
 # workflow names the file, so deleting it breaks that build
 # loudly); a directory/FIFO wearing the name is not absence.
 iss_file=packaging/windows/koko.iss
@@ -675,9 +738,40 @@ else
       sub(/^[ \t]+/, "", s); sub(/[ \t]+$/, "", s); return s
     }
     {
+      # Strip /* ... */ block comments (state across lines,
+      # double-quoted strings honoured so a /* inside a
+      # define value opens nothing): defines and AppVersion
+      # inside one are comment text, not installer config.
+      if (!in_block && $0 ~ /^[ \t]*;/) next
+      line = ""; i = 1; n = length($0); in_str = 0
+      while (i <= n) {
+        c = substr($0, i, 1); d = substr($0, i, 2)
+        if (in_block) {
+          if (d == "*/") { in_block = 0; i += 2 } else i++
+          continue
+        }
+        if (in_str) {
+          line = line c
+          if (c == "\"" && substr($0, i + 1, 1) == "\"") {
+            line = line "\""; i += 2; continue
+          }
+          if (c == "\"") in_str = 0
+          i++; continue
+        }
+        if (d == "//") break
+        if (d == "/*") { in_block = 1; i += 2; continue }
+        if (c == "\"") in_str = 1
+        line = line c; i++
+      }
+      $0 = line
       lower = tolower($0)
       if (lower ~ /^[ \t]*;/) next
       if (lower ~ /^[ \t]*\/\//) next
+      if (match(lower, /^[ \t]*\[[^]]*\]/)) {
+        section = substr(lower, RSTART, RLENGTH)
+        gsub(/[ \t\[\]]/, "", section)
+        next
+      }
       if (match(lower, /^[ \t]*#[ \t]*[a-z]+/)) {
         directive = substr(lower, RSTART, RLENGTH)
         gsub(/[ \t#]/, "", directive)
@@ -698,6 +792,13 @@ else
           if (depth == kvi_guard) kvi_guard = 0
           depth--
           if (depth < 0) { bad = 1; depth = 0 }
+        } else if (directive == "include" || directive == "emit" ||
+                   directive == "expr" || directive == "for" ||
+                   directive == "sub" || directive == "endsub") {
+          # Imported or generated lines are unseen config: an
+          # included file can #undef/redefine the version, an
+          # #emit can write a second AppVersion.
+          bad = 1
         } else if (directive == "undef") {
           if (name ~ /^kokoversion/) bad = 1
         } else if (directive == "define" &&
@@ -732,16 +833,18 @@ else
         }
         next
       }
-      if (lower ~ /^[ \t]*appversion[ \t]*=/) {
+      if (section == "setup" &&
+          lower ~ /^[ \t]*appversion[ \t]*=/) {
         app_count++
         app_value = trim(substr($0, index($0, "=") + 1))
-      } else if (lower ~ /^[ \t]*versioninfoversion[ \t]*=/) {
+      } else if (section == "setup" &&
+                 lower ~ /^[ \t]*versioninfoversion[ \t]*=/) {
         vi_count++
         vi_value = trim(substr($0, index($0, "=") + 1))
       }
     }
     END {
-      if (depth != 0) bad = 1
+      if (depth != 0 || in_block) bad = 1
       printf "%d|%s|%d|%d|%s|%d|%d|%s|%d|%s|%d\n", \
         kv_count, kv_value, kv_guarded, \
         kvi_count, kvi_value, kvi_guarded, \

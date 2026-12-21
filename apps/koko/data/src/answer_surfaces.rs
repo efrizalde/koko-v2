@@ -14,7 +14,8 @@ impl Koko {
         let result = match source {
             "composerState" => {
                 store.observe_topic(TOPIC);
-                if !self.composer.loaded {
+                if !self.composer.loaded && !self.composer.load_requested {
+                    self.composer.load_requested = true;
                     return Some(Ok(Answer::Later(crate::host::storage_request(
                         "fs.readFile",
                         json!({ "path": composer::COMPOSER_STATE_PATH }),

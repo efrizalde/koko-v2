@@ -385,6 +385,12 @@ impl Koko {
                 Ok(Answer::Now(crate::shapes::Reply { ok: true }.to_value()))
             }
             "composerState" => {
+                // A second read issued before the first
+                // landed parses after edits made since;
+                // reloading would clobber them.
+                if self.composer.loaded {
+                    return Ok(Answer::Now(self.composer_value()));
+                }
                 self.composer.loaded = true;
                 if let Ok(result) = crate::host::storage_response(outcome)
                     && let Some(b64) = result.get("base64").and_then(|b| b.as_str())

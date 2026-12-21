@@ -3808,6 +3808,72 @@ fn cookie_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Whether a username-only userinfo is opaque
+/// enough to be the credential itself: long, or
+/// digit-heavy / hex / case-alternating at a
+/// shorter length. Word-shaped usernames
+/// (`alice-smith-99`, `user.name.longer99`,
+/// `AlexanderSmith99`) stay readable.
+fn opaque_url_username(user: &str) -> bool {
+    if user.len() >= 20 {
+        return true;
+    }
+    let lower = user.to_ascii_lowercase();
+    // Percent-encoded email (`alice%40example.com`)
+    // and user:password (`alice%3Ahunter2`) are the
+    // same credential with the separator encoded.
+    if let Some(at) = lower.find("%40")
+        && at > 0
+        && lower[at + 3..].contains('.')
+    {
+        return true;
+    }
+    if let Some(at) = lower.find("%3a")
+        && at > 0
+        && at + 3 < user.len()
+    {
+        return true;
+    }
+    if !user
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return false;
+    }
+    let letters = user.chars().filter(char::is_ascii_alphabetic).count();
+    let digits = user.chars().filter(char::is_ascii_digit).count();
+    let segments: Vec<&str> = user.split(['-', '_', '.']).collect();
+    if segments.len() == 1 {
+        // Digit-heavy (`abcdefgh123456`), hex
+        // (`deadbeefcafebabe`), or case-alternating
+        // (`AbCdEfGhIjKlMnOp`) with no word shape.
+        let transitions = user
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .zip(user.chars().filter(char::is_ascii_alphabetic).skip(1))
+            .filter(|(a, b)| a.is_ascii_lowercase() != b.is_ascii_lowercase())
+            .count();
+        (user.len() >= 12 && letters >= 6 && digits >= 4)
+            || (user.len() >= 16 && user.chars().all(|c| c.is_ascii_hexdigit()))
+            || (user.len() >= 14 && transitions >= 8)
+    } else {
+        // Separated segments are a name unless the
+        // whole is long and digit-heavy with an
+        // opaque segment (`abcdefgh_12345678`), or
+        // one segment is opaque on its own.
+        let stripped = letters + digits;
+        (stripped >= 16
+            && letters >= 6
+            && digits >= 6
+            && segments.iter().any(|segment| segment.len() >= 8))
+            || segments.iter().any(|segment| {
+                segment.len() >= 12
+                    && segment.chars().filter(char::is_ascii_alphabetic).count() >= 6
+                    && segment.chars().filter(char::is_ascii_digit).count() >= 4
+            })
+    }
+}
+
 /// URL userinfo passwords: `scheme://user:password@host`.
 /// The password masks even on a dotless host, where no email
 /// shape would have caught it.
@@ -3823,18 +3889,37 @@ fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             .map_or(text.len() - authority_start, |(i, _)| i);
         let authority = &text[authority_start..authority_start + authority_len];
         if let Some(userinfo_end) = authority.rfind('@') {
-            match authority[..userinfo_end].find(':') {
+            let userinfo = &authority[..userinfo_end];
+            match userinfo.find(':') {
                 Some(colon) if colon + 1 < userinfo_end => {
                     ranges.push(SensitiveRange {
                         start: authority_start + colon + 1,
                         end: authority_start + userinfo_end,
                     });
+                    // An opaque username beside the
+                    // password is an API key in the
+                    // user slot; it masks with it.
+                    if opaque_url_username(&userinfo[..colon]) {
+                        ranges.push(SensitiveRange {
+                            start: authority_start,
+                            end: authority_start + colon,
+                        });
+                    }
                 }
-                // A long opaque username is the credential
-                // itself (`https://<token>@host`, the git
-                // token-in-URL spelling); a short one is
-                // just a username and stays readable.
-                None if userinfo_end >= 20 => {
+                // Username-only userinfo (or an empty
+                // password): an opaque username is
+                // the credential itself
+                // (`https://<token>@host`, the git
+                // token-in-URL spelling); a
+                // word-shaped one is just a username
+                // and stays readable.
+                Some(colon) if opaque_url_username(&userinfo[..colon]) => {
+                    ranges.push(SensitiveRange {
+                        start: authority_start,
+                        end: authority_start + colon,
+                    });
+                }
+                None if opaque_url_username(userinfo) => {
                     ranges.push(SensitiveRange {
                         start: authority_start,
                         end: authority_start + userinfo_end,
@@ -9011,6 +9096,93 @@ fn password_command_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             let value_at = text.len() - rest.len();
             if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
                 stdin_producer_ranges(&text[inner_start..inner_end], inner_start, ranges);
+            }
+        }
+    }
+    password_command_assignment_ranges(text, &lower, ranges);
+}
+
+/// The assignment spelling of a password command
+/// (`BORG_PASSCOMMAND='echo …'`,
+/// `RESTIC_PASSWORD_COMMAND="echo …"`,
+/// `passcommand = echo …`, a JSON/YAML key): the
+/// locator suffix kept the whole value readable,
+/// echo literal and all. Only a producer literal
+/// inside the value masks; a command reading the
+/// secret from elsewhere (`pass show …`) stays.
+fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRange>) {
+    for name in [
+        "password-command",
+        "password_command",
+        "passwordcommand",
+        "password-cmd",
+        "password_cmd",
+        "passcommand",
+        "pass-command",
+        "pass_command",
+        "passcmd",
+        "extpass",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(name) {
+            let start = from + at;
+            from = start + name.len();
+            // A prefix component rides along
+            // (`BORG_PASSCOMMAND`); a name glued
+            // inside a word (`compasscommand`,
+            // `passcommander`) is not this key.
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if !boundary {
+                continue;
+            }
+            let rest = &text[start + name.len()..];
+            // A quoted key's closing quote sits
+            // between the name and its separator.
+            let rest = rest
+                .trim_start_matches([' ', '\t'])
+                .strip_prefix(['"', '\''])
+                .map_or(rest.trim_start_matches([' ', '\t']), |rest| {
+                    rest.trim_start_matches([' ', '\t'])
+                });
+            let Some(value) = rest
+                .strip_prefix('=')
+                .filter(|tail| !tail.starts_with('='))
+                .or_else(|| {
+                    rest.strip_prefix(':')
+                        .filter(|tail| !tail.starts_with([':', '/']))
+                })
+            else {
+                continue;
+            };
+            let value = value.trim_start_matches([' ', '\t']);
+            let value_at = text.len() - value.len();
+            if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
+                stdin_producer_ranges(&text[inner_start..inner_end], inner_start, ranges);
+                continue;
+            }
+            // Unquoted config value: the command
+            // runs to the end of the line (a `;`
+            // or `&&` ends it sooner). A lone
+            // trailing quote is the enclosing
+            // string's (`Environment="…=echo …"`),
+            // not part of the command.
+            let mut end = value.find('\n').unwrap_or(value.len());
+            for sep in [";", " && ", " || "] {
+                if let Some(at) = value[..end].find(sep) {
+                    end = end.min(at);
+                }
+            }
+            let mut segment = value[..end].trim_end();
+            for quote in ['"', '\''] {
+                if segment.ends_with(quote) && segment.matches(quote).count() == 1 {
+                    segment = segment[..segment.len() - 1].trim_end();
+                }
+            }
+            if !segment.is_empty() {
+                stdin_producer_ranges(segment, value_at, ranges);
             }
         }
     }
@@ -15199,6 +15371,152 @@ mod tests {
             mask_sensitive_text("credentials = hunter2secretvalue"),
             format!("credentials = {MASK}")
         );
+    }
+
+    #[test]
+    fn username_only_userinfo_opaque_forms_mask() {
+        for (text, expected) in [
+            // A username-only userinfo that is opaque
+            // (digit-heavy, hex, or case-alternating)
+            // is the credential itself, even under
+            // the long-username floor.
+            (
+                "open https://abcdefgh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://AbCdEfGh12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh123456@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://a1b2c3d4e5f6a7b8@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://deadbeefcafebabe@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://AbCdEfGhIjKlMnOp@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh_12345678@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "redis://abcdefgh12345678@localhost:6379/0",
+                format!("redis://{MASK}@localhost:6379/0"),
+            ),
+            // An empty password leaves the opaque
+            // username as the whole credential, and
+            // an opaque username beside a password
+            // masks with it.
+            (
+                "open https://abcdefgh12345678:@example.com/x now",
+                format!("open https://{MASK}:@example.com/x now"),
+            ),
+            (
+                "open https://abcdefgh12345678:extra99@example.com/x now",
+                format!("open https://{MASK}:{MASK}@example.com/x now"),
+            ),
+            // Percent-encoded email / user:password
+            // userinfo is the same credential.
+            (
+                "open https://alice%40example.com@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+            (
+                "open https://alice%3Ahunter2@example.com/x now",
+                format!("open https://{MASK}@example.com/x now"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Word-shaped usernames stay readable,
+            // separators, digits, and all.
+            "open https://alice@example.com/x now",
+            "open https://alice-smith-99@example.com/x now",
+            "open https://alice.smith99@example.com/x now",
+            "open https://alice_smith99@example.com/x now",
+            "open https://user.name.longer99@example.com/x now",
+            "open https://AlexanderSmith99@example.com/x now",
+            "open https://service-account-99@example.com/x now",
+            "open https://hunter2secret99@example.com/x now",
+            "open https://alice:@example.com/x now",
+            "git clone https://git@example.com/repo.git",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn passcommand_env_assignment_forms_mask() {
+        for (text, expected) in [
+            // A password-command assignment (env,
+            // config, JSON/YAML spellings) claims
+            // its echo/printf literal like the flag.
+            (
+                "BORG_PASSCOMMAND='echo hunter2secret' borg list /repo",
+                format!("BORG_PASSCOMMAND='echo {MASK}' borg list /repo"),
+            ),
+            (
+                "export BORG_PASSCOMMAND=\"echo hunter2secret\"",
+                format!("export BORG_PASSCOMMAND=\"echo {MASK}\""),
+            ),
+            (
+                "RESTIC_PASSWORD_COMMAND='printf %s hunter2secret' restic snapshots",
+                format!("RESTIC_PASSWORD_COMMAND='printf %s {MASK}' restic snapshots"),
+            ),
+            (
+                "PASSWORD_COMMAND='echo -n hunter2secret'",
+                format!("PASSWORD_COMMAND='echo -n {MASK}'"),
+            ),
+            (
+                "passcommand = echo hunter2secret",
+                format!("passcommand = echo {MASK}"),
+            ),
+            (
+                "passcommand: echo hunter2secret",
+                format!("passcommand: echo {MASK}"),
+            ),
+            (
+                "{ \"BORG_PASSCOMMAND\": \"echo hunter2secret\" }",
+                format!("{{ \"BORG_PASSCOMMAND\": \"echo {MASK}\" }}"),
+            ),
+            (
+                "BORG_PASSCOMMAND=echo hunter2secret",
+                format!("BORG_PASSCOMMAND=echo {MASK}"),
+            ),
+            (
+                "Environment=\"BORG_PASSCOMMAND=echo hunter2secret\"",
+                format!("Environment=\"BORG_PASSCOMMAND=echo {MASK}\""),
+            ),
+            (
+                "FOO_PASS_COMMAND='cat <<< hunter2secret'",
+                format!("FOO_PASS_COMMAND='cat <<< {MASK}'"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // A password command reading the secret
+            // from elsewhere names no literal.
+            "BORG_PASSCOMMAND='pass show borg' borg list /repo",
+            "RESTIC_PASSWORD_COMMAND='cat /etc/restic/pass' restic snapshots",
+            "BORG_PASSCOMMAND='gpg --decrypt /etc/borg/pass.gpg' borg list /repo",
+            "BORG_PASSCOMMAND='echo $BORG_PASS' borg list /repo",
+            "passcommander = echo hunter2secret",
+            "compasscommand = echo hunter2secret",
+            "the passcommand echo hunter2secret thing",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
     }
 
     #[test]
