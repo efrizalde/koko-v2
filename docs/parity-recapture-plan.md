@@ -649,7 +649,17 @@ sidebar 94.65% / 94.58%, transcript 85.48% / 85.40%
 parity claim, nothing re-captured; device test still
 zero, single-file `koko.exe` and unsigned installer
 device-untested, not release-ready; honest estimate
-~89-90%, not verified 90++)
+~89-90%, not verified 90++), and again at `77cf887`
+(round 94 merged — docs66 `c759e6f`, tests78 `0202725`
+malformed shell answers settle like failures, data 851
+tests; testscore68 `b33e5ae` hash/JWE/provider/path-token
+privacy leaks, core 629; CI run 50772530653 success
+10/10, measure-idle flake fix re-verified green;
+latest seeded Geist numbers unchanged, transcript
+~85.5% largest gap, nothing re-captured; device test
+still zero, unsigned exe/installer device-untested,
+not release-ready; honest estimate ~89-90%, not
+verified 90++; quality40 still unmerged/dirty)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

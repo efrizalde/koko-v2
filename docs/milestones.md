@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `22234bc` (2026-12-21): M1–M4 done;
+Status at integration HEAD `77cf887` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,7 +29,20 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
-green CI run 50757086124 success, all 10 passing;
+green CI run 50772530653 success, all 10 passing;
+round 94 merged at `77cf887` — docs66 `c759e6f`,
+tests78 `0202725` (malformed shell answers settle like
+failures instead of leaving pending/loading state stuck;
+data 851 tests), testscore68 `b33e5ae`
+(hash/JWE/provider/path-token privacy leaks; core 629);
+CI run 50772530653 success all 10 jobs (the measure-idle
+D-state flake fix `22234bc` re-verified green, superseding
+the round-66 re-verify-pending note);
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero); quality40 scripts slice still unmerged/dirty;
 round 93 merged — docs65 `fd1e0d6`, tests77 `27ed320`
 (terminals subscribe-on-list landed: terminals found by
 `terminals.list` subscribe once, already-subscribed never

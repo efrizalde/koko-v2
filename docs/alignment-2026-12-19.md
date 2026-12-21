@@ -1,9 +1,22 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `22234bc`; CI is 10 jobs including `cargo-deny`
+> HEAD `77cf887`; CI is 10 jobs including `cargo-deny`
 > (CI run 50764847410 failed only the measure-idle
 > D-state flake, fix pushed, re-verify pending;
+> round 94 merged at `77cf887` — docs66 `c759e6f`,
+> tests78 `0202725` (malformed shell answers settle like
+> failures instead of leaving pending/loading state stuck;
+> data 851 tests), testscore68 `b33e5ae`
+> (hash/JWE/provider/path-token privacy leaks; core 629);
+> CI run 50772530653 success all 10 jobs (the measure-idle
+> D-state flake fix `22234bc` re-verified green, superseding
+> the round-66 re-verify-pending note);
+> transcript ~85.5% remains the largest parity gap;
+> honest estimate ~89-90%, not verified 90++, not
+> release-ready, single-file `koko.exe` + unsigned
+> installer device-untested by Grope (device test
+> zero); quality40 scripts slice still unmerged/dirty;
 > round 93 merged — docs65 `fd1e0d6`, tests77 `27ed320`
 > (terminals subscribe-on-list landed: terminals found by
 > `terminals.list` subscribe once, already-subscribed never
