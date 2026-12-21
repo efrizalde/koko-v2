@@ -5,7 +5,15 @@ use super::*;
 impl Koko {
     /// Folds a `secrets.*` surface result.
     pub fn requests_on_surface(&mut self, tag: &str, result: &serde_json::Value) {
-        match tag {
+        // A superseded ask drops: an earlier file's target
+        // check would veto or bless the file now chosen,
+        // and an earlier store's answer would clear the
+        // strip now open. Untagged calls (the login
+        // handoff) fold as before.
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        match base.as_str() {
             LOGIN_HANDOFF_TAG => self.login_on_handoff(result),
             "secrets.target" => {
                 self.requests.secret_check = Some(SecretTargetCheck {
@@ -83,9 +91,12 @@ impl Koko {
 
     /// Folds a `secrets.*` surface failure.
     pub fn requests_on_surface_failed(&mut self, tag: &str, message: &str) {
-        if tag == LOGIN_HANDOFF_TAG {
+        let Some(base) = self.surface_tag_current(tag) else {
+            return;
+        };
+        if base == LOGIN_HANDOFF_TAG {
             self.login_on_handoff_failed(message);
-        } else if tag == "secrets.store" || tag == "secrets.target" {
+        } else if base == "secrets.store" || base == "secrets.target" {
             self.requests.error = message.to_string();
             self.announce();
         }

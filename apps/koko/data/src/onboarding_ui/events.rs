@@ -78,6 +78,9 @@ impl Koko {
                 let phase = json_str(result, "phase").trim().to_string();
                 let kind = crate::canonical_id(&json_str(result, "kind")).unwrap_or_default();
                 if matches!(phase.as_str(), "signed_in" | "failed" | "canceled") {
+                    // A settled session is no longer the
+                    // one input/cancel may name.
+                    self.onboarding.login_id.clear();
                     if let Some(transient) = self.onboarding.transients.get_mut(&kind) {
                         transient.signing_in = false;
                     }
@@ -446,7 +449,7 @@ impl Koko {
         }
         self.onboarding.last_poll_ms = now;
         if scanning {
-            self.surface_call(
+            self.surface_call_tagged(
                 store,
                 "onboarding.scan_get",
                 "sessions.scan_get",
@@ -454,7 +457,7 @@ impl Koko {
             );
         }
         if importing {
-            self.surface_call(
+            self.surface_call_tagged(
                 store,
                 "onboarding.import_get",
                 "sessions.import_get",

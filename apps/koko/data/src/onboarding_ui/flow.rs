@@ -72,7 +72,7 @@ impl Koko {
             return;
         }
         self.onboarding.projects.scan = ScanState::Scanning;
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "onboarding.scan",
             "sessions.scan_projects",
