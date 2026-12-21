@@ -153,11 +153,13 @@ const AT_KIND_CAP: usize = 3;
 const COMMAND_CAP: usize = 16;
 
 fn skill_rank(query: &str, item: &SkillInfo) -> Option<i64> {
-    let by_name = fuzzy_score(query, &item.name);
+    // Padding is not part of a name: a padded spelling
+    // must not lose the start-of-name bonus.
+    let by_name = fuzzy_score(query, item.name.trim());
     let by_display = item
         .display_name
         .as_deref()
-        .and_then(|d| fuzzy_score(query, d));
+        .and_then(|d| fuzzy_score(query, d.trim()));
     let best = match (by_name, by_display) {
         (Some(a), Some(b)) => Some(a.max(b)),
         (a, b) => a.or(b),
@@ -264,8 +266,16 @@ pub fn skill_items(
             own.push((score, item));
         }
     }
-    own.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
-    other.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    // Tied scores order by trimmed name, then path (the
+    // skill identity), never daemon order — as the plugin
+    // lane already does.
+    let by_score = |a: &(i64, &SkillInfo), b: &(i64, &SkillInfo)| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.name.trim().cmp(b.1.name.trim()))
+            .then_with(|| a.1.path.trim().cmp(b.1.path.trim()))
+    };
+    own.sort_by(by_score);
+    other.sort_by(by_score);
     let mut out: Vec<CompletionItem> = own.iter().map(|(_, i)| skill_item(i, "Skills")).collect();
     out.extend(other.iter().map(|(_, i)| skill_item(i, "Other agents")));
     out
@@ -304,8 +314,16 @@ fn skill_items_scored(
             own.push((score, item));
         }
     }
-    own.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
-    other.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.name.cmp(&b.1.name)));
+    // Tied scores order by trimmed name, then path (the
+    // skill identity), never daemon order — as the plugin
+    // lane already does.
+    let by_score = |a: &(i64, &SkillInfo), b: &(i64, &SkillInfo)| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.name.trim().cmp(b.1.name.trim()))
+            .then_with(|| a.1.path.trim().cmp(b.1.path.trim()))
+    };
+    own.sort_by(by_score);
+    other.sort_by(by_score);
     let mut out: Vec<(i64, CompletionItem)> = own
         .iter()
         .map(|(s, i)| (*s, skill_item(i, "Skills")))

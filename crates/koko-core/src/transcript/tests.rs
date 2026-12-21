@@ -2456,3 +2456,33 @@ fn assistant_block_id_escapes_segment_separator() {
     }
     assert_eq!(assistant_block("turn1", 3, "x", "c", None).id(), "x#0");
 }
+
+#[test]
+fn seed_dedupes_identified_blocks_like_prepend() {
+    // A snapshot listing one block twice (padded copy
+    // included) is one row, as in `prepend_page`; the
+    // later copy wins. Blank-id blocks have no identity
+    // to collapse on and both stay.
+    let user = |id: &str, seq: i64, text: &str| {
+        json!({"role": "user", "id": id, "turn_id": "turn1", "seq": seq,
+               "message": {"parts": [{"type": "text", "text": text}]},
+               "at": "2026-12-09T06:00:00Z"})
+    };
+    let snap = snapshot(
+        &[
+            user("m1", 1, "first copy"),
+            user(" m1 ", 1, "later copy"),
+            user("", 2, "anonymous one"),
+            user(" ", 3, "anonymous two"),
+        ],
+        3,
+    );
+    let mut state = TranscriptState::new("t1");
+    state.seed(&snap);
+    let ids: Vec<String> = state.blocks.iter().map(Block::id).collect();
+    assert_eq!(ids, vec!["user:m1", "user:", "user:"]);
+    assert!(matches!(
+        &state.blocks[0],
+        Block::User { message, .. } if format!("{:?}", message.parts).contains("later copy")
+    ));
+}

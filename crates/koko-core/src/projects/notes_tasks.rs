@@ -138,12 +138,19 @@ pub fn tasks_in_column(tasks: &[TaskItem], status: TaskStatus) -> Vec<&TaskItem>
         // rank is NaN (it sorts last) instead of comparing
         // equal to everything; equal ranks (including -0.0
         // vs 0.0) still tie-break by key, padding aside.
+        // Equal rank and key still tie-break by id, the
+        // identity left, so tied cards cannot flip with
+        // daemon order.
         if a.rank.partial_cmp(&b.rank) == Some(std::cmp::Ordering::Equal) {
-            a.key.trim().cmp(b.key.trim())
+            a.key
+                .trim()
+                .cmp(b.key.trim())
+                .then_with(|| a.id.trim().cmp(b.id.trim()))
         } else {
             a.rank
                 .total_cmp(&b.rank)
                 .then_with(|| a.key.trim().cmp(b.key.trim()))
+                .then_with(|| a.id.trim().cmp(b.id.trim()))
         }
     });
     out

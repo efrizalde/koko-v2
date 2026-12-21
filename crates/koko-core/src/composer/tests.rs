@@ -2677,3 +2677,57 @@ fn mention_items_padded_file_paths_toggle_and_offer_trimmed() {
         CompletionAction::File { path } if path == "src/lib.rs"
     ));
 }
+
+#[test]
+fn skill_items_ties_break_by_trimmed_name_then_path() {
+    // Equal scores must not flip with daemon order: the
+    // plugin lane already tie-breaks this way, the skill
+    // lane sorted on the untrimmed name alone.
+    let items = skill_items(
+        "",
+        &[
+            skill("deploy", "/skills/b-deploy"),
+            skill(" beta", "/skills/beta"),
+            skill("deploy", "/skills/a-deploy"),
+            skill("alpha", "/skills/alpha"),
+        ],
+        &[],
+    );
+    let rows: Vec<(&str, &str)> = items
+        .iter()
+        .map(|item| match &item.action {
+            CompletionAction::Skill { name, path } => (name.as_str(), path.as_str()),
+            _ => panic!("skill row expected"),
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            ("alpha", "/skills/alpha"),
+            ("beta", "/skills/beta"),
+            ("deploy", "/skills/a-deploy"),
+            ("deploy", "/skills/b-deploy"),
+        ]
+    );
+}
+
+#[test]
+fn structured_tokens_trim_picked_file_paths() {
+    // A padded picked path is the same file the mention
+    // menu offers trimmed; it must tokenize the trimmed
+    // token and carry the trimmed path on the wire part.
+    let mut refs = DraftRefs::default();
+    refs.file_paths.insert(" src/main.rs ".to_string());
+    let tokens = structured_tokens(
+        "see @src/main.rs now",
+        &ComposerDraft::default(),
+        &refs,
+        &[],
+    );
+    assert_eq!(tokens.len(), 1);
+    assert_eq!(tokens[0].kind, TokenKind::File);
+    assert!(matches!(
+        &tokens[0].part,
+        ContentPart::FileMention { path } if path == "src/main.rs"
+    ));
+}
