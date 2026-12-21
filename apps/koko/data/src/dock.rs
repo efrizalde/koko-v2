@@ -260,9 +260,17 @@ fn paths_params(ctx: &DockContext, paths: &[String]) -> GitPathsParams {
 /// press would send a real duplicate (a second stash pop
 /// pops the *next* stash, a second commit commits again,
 /// a second PR merge merges against the merged PR).
-/// Reads, idempotent stage/unstage, the confirm-consumed
-/// discard, and the version-guarded editor save count
-/// nothing.
+/// Reads, idempotent stage/unstage, and the
+/// confirm-consumed discard count nothing. The editor
+/// autosave counts per tab: editing during a save
+/// re-dirties the tab, and the next tick would dispatch
+/// a second write carrying the pre-save
+/// `expected_version`, which the daemon's version guard
+/// rejects against the version the first write just
+/// created — the newer buffer then sits failed instead
+/// of saving. The generated commit draft counts too:
+/// its answer overwrites the draft, so a second ask
+/// (or an edit meanwhile) must not race the first.
 #[must_use]
 pub fn mutation_identity(effect: &DockEffect) -> Option<(&'static str, String)> {
     Some(match effect {
@@ -293,6 +301,8 @@ pub fn mutation_identity(effect: &DockEffect) -> Option<(&'static str, String)> 
                 merge_method.as_deref().unwrap_or_default()
             ),
         ),
+        DockEffect::SaveEditor { path } => (methods::files::WRITE, format!("editor:{path}")),
+        DockEffect::CommitDraft => (methods::git::COMMIT_DRAFT, "commit-draft".to_string()),
         _ => return None,
     })
 }

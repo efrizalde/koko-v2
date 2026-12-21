@@ -132,6 +132,8 @@ mod domain_bogus_tests;
 #[cfg(test)]
 mod edge_tests;
 #[cfg(test)]
+mod editor_during_save_tests;
+#[cfg(test)]
 mod editor_save_settle_tests;
 #[cfg(test)]
 mod enum_bogus_tests;
@@ -276,11 +278,45 @@ struct M8Editor {
     /// only the list title and an empty body, so saving would
     /// write that emptiness over (or resurrect) the note.
     target_missing: bool,
+    /// A save landed while newer edits were being made, so
+    /// the editor stayed open holding them; its
+    /// revision is the pre-save one until the re-listed
+    /// row's newer revision is adopted (saving before
+    /// that would write against a stale expected
+    /// revision).
+    saved_revision_pending: bool,
+}
+
+/// The editor's editable fields at one moment: a save
+/// counts the snapshot it sent, so edits made while it
+/// was in flight are told apart from the saved draft
+/// when its answer lands.
+#[derive(PartialEq)]
+struct M8EditorSnapshot {
+    title: String,
+    body: String,
+    time: String,
+    project_id: String,
+    timing_kind: String,
+    days: String,
+    provider_kind: String,
+    provider_instance: String,
+    model: String,
+    roots: Vec<koko_protocol::projects::RootDraft>,
+}
+
+/// One editor save as counted: the (kind, id,
+/// generation) saved and the fields it sent.
+struct M8EditorSave {
+    kind: String,
+    id: String,
+    generation: u64,
+    snapshot: M8EditorSnapshot,
 }
 
 /// One counted editor-save-method call: its method and,
-/// for an editor save, the (kind, id, generation) saved.
-type M8EditorCall = (&'static str, Option<(String, String, u64)>);
+/// for an editor save, the save it counted.
+type M8EditorCall = (&'static str, Option<M8EditorSave>);
 
 /// One counted mutation call whose done settles a surface:
 /// its method, the project it was issued for, and (tidy
@@ -548,6 +584,11 @@ pub struct Koko {
     /// duplicate behind it; the answer (or failure)
     /// settles the oldest entry for its dock and method.
     dock_mutation_calls: Vec<(String, &'static str, String)>,
+    /// A generated commit draft in flight: the dock key
+    /// that asked and the draft showing then. An answer
+    /// landing after the draft was edited (or another
+    /// dock's answer) must not overwrite the newer text.
+    dock_commit_draft_asked: Vec<(String, String)>,
     /// File a diff comment is being written for ("" = closed).
     comment_path: String,
     /// Line the comment targets (0 = file-level).
@@ -679,6 +720,7 @@ impl Default for Koko {
             dock_key: String::new(),
             dock_cache: std::collections::HashMap::new(),
             dock_mutation_calls: Vec::new(),
+            dock_commit_draft_asked: Vec::new(),
             comment_path: String::new(),
             comment_line: 0,
             comment_side: "RIGHT".to_string(),
