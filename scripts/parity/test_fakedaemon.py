@@ -107,10 +107,13 @@ def seed_checks():
         ids = [t["id"] for t in fd.threads(profile)["threads"]]
         check("thread ids unique %s" % profile,
               len(ids) == len(set(ids)), str(ids))
-    # Footer times in the rich-bottom reference: 9:12..9:16.
+    # Footer times in the rich-bottom reference: 9:12..9:16
+    # (the 9:12 footer is the previous turn, framed at the top).
     stamps = [(e["role"], e["at"][11:16]) for e in fd.transcript()]
     check("transcript stamps match reference footers",
-          stamps == [("user", "09:12"), ("assistant", "09:13"),
+          stamps == [("user", "09:11"), ("assistant", "09:12"),
+                     ("turn_summary", "09:12"),
+                     ("user", "09:12"), ("assistant", "09:13"),
                      ("turn_summary", "09:13"), ("user", "09:13"),
                      ("assistant", "09:14"),
                      ("turn_summary", "09:14"), ("user", "09:14"),
@@ -190,7 +193,7 @@ def seed_checks():
           str([t["title"] for t in listed["threads"]]))
     got = fd.result("threads.get", {"thread_id": fd.tid(13)}, "full")
     check("threads.get serves the transcript fixture",
-          len(got["transcript"]) == 12
+          len(got["transcript"]) == 15
           and got["thread"]["title"] == "Transcript parity fixture",
           str(got)[:200])
 
