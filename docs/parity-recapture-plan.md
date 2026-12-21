@@ -592,6 +592,24 @@ quality40 scripts slice still dirty/in flight, not
 merged; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `0d94ce7` (round 91
+merged — docs63 `711fa8e`, tests75 `66df0fc`
+archive/undo per-thread generation slots,
+`projects.update` failure resync, onboarding sign-in
+tagged + toast, `terminals.create`/`input`/
+`subscribe` silent failures noted with error surface
+still owed, data 835 tests; testscore65 `124acf5`
+cli/netrc/webhook/presigned privacy leaks, core 623
+tests; CI run 50753219214 success 10/10; MVP run
+50748380465 success on `e4cd8d1`, superseding the
+round-90 in-progress claim; latest seeded Geist
+numbers unchanged — sidebar 94.65% / 94.58%,
+transcript 85.48% / 85.40% (~85.5%, largest parity
+gap), composer 93.45% / 93.57%, model-picker
+90.45% / 91.34% light/dark, no parity claim, nothing
+re-captured; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested,
+not release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

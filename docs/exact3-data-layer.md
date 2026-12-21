@@ -1,7 +1,21 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `4a90978`
-(CI run 50750083976 success 10/10;
+State as of 2026-12-21 at integration HEAD `0d94ce7`
+(CI run 50753219214 success 10/10;
+round 91 merged at `0d94ce7` — docs63 `711fa8e`,
+tests75 `66df0fc` (archive/undo per-thread generation
+slots, `projects.update` failure resync, onboarding
+sign-in tagged + toast; `terminals.create`/`input`/
+`subscribe` silent failures noted, error surface
+still owed; data 835 tests), testscore65 `124acf5`
+(cli/netrc/webhook/presigned privacy leaks; core 623
+tests); MVP run 50748380465 success on `e4cd8d1`
+(superseding the round-90 in-progress claim);
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero);
 round 90 merged at `4a90978` — docs62 `9947056`,
 tests74 `16936d5` (dead archive/merge/exit/revert
 answers fold; data 831 tests), testscore64
