@@ -204,6 +204,14 @@ const KEY_PREFIXES: &[&str] = &[
     "pplx-",
     "sntryu_",
     "ncryptsec1",
+    // Supabase secret keys (the `sb_publishable_…`
+    // spelling is public and stays), Brevo API keys,
+    // and PubNub secret keys (the `sub-c-`/`pub-c-`
+    // spellings are public and stay): each prefix
+    // names its provider and purpose.
+    "sb_secret_",
+    "xkeysib-",
+    "sec-c-",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -246,6 +254,19 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     ("Zprv", 40),
     ("Uprv", 40),
     ("Vprv", 40),
+    // PostHog personal API keys (`phc_…` project keys
+    // are public and stay), Pulumi access tokens,
+    // SonarQube user/global tokens, WooCommerce
+    // consumer keys/secrets, and generic `sk_…`
+    // secret keys: the prefixes open ordinary
+    // identifiers, so only a full-length body counts.
+    ("phx_", 24),
+    ("pul-", 32),
+    ("sqa_", 32),
+    ("squ_", 32),
+    ("ck_", 32),
+    ("cs_", 32),
+    ("sk_", 30),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -594,6 +615,63 @@ fn provider_named_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             });
         }
         from = marker + 6;
+    }
+    provider_named_extra_ranges(text, ranges);
+}
+
+/// Braintree and Terraform Cloud tokens, whose
+/// shape is a marker segment between id and secret.
+fn provider_named_extra_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // Braintree access tokens
+    // (`access_token$production$<id>$<secret>`):
+    // the environment component names the shape.
+    for prefix in ["access_token$production$", "access_token$sandbox$"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '$'))
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len >= 24 && body[..len].contains('$') {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // Terraform Cloud / Atlas tokens
+    // (`<id>.atlasv1.<secret>`): the marker segment
+    // names the shape, both sides are the credential.
+    let mut from = 0;
+    while let Some(at) = text[from..].find(".atlasv1.") {
+        let marker = from + at;
+        let start = text[..marker]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let body = &text[marker + ".atlasv1.".len()..];
+        let len = body
+            .char_indices()
+            .find(|(_, c)| !is_token_char(*c))
+            .map_or(body.len(), |(i, _)| i);
+        if marker - start >= 8 && len >= 20 {
+            ranges.push(SensitiveRange {
+                start,
+                end: marker + ".atlasv1.".len() + len,
+            });
+        }
+        from = marker + ".atlasv1.".len();
     }
 }
 
@@ -987,7 +1065,40 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
             .chars()
             .next()
             .is_some_and(|c| c.is_ascii_uppercase());
-    run != name && !camel_suffix && !(name == "AUTH" && run == "OAUTH")
+    // A compound name ending in `pass` under a
+    // known account prefix (`dbpass=`, `userpass=`,
+    // `loginpass:`) names the same secret as
+    // `db_pass=`; ordinary words ending the same
+    // way (`compass=`, `bypass=`) stay readable.
+    let pass_compound = name == "PASS"
+        && run.len() > name.len()
+        && run.ends_with(name)
+        && matches!(
+            &run[..run.len() - name.len()],
+            "DB" | "USER"
+                | "LOGIN"
+                | "ADMIN"
+                | "ROOT"
+                | "MYSQL"
+                | "PG"
+                | "FTP"
+                | "SMTP"
+                | "MAIL"
+                | "WIFI"
+                | "WLAN"
+                | "SYS"
+                | "APP"
+                | "NET"
+                | "VPN"
+                | "PROXY"
+                | "LDAP"
+                | "REDIS"
+                | "MONGO"
+                | "SQL"
+                | "HTTP"
+                | "BASIC"
+        );
+    run != name && !camel_suffix && !pass_compound && (name != "AUTH" || run != "OAUTH")
 }
 
 /// Separator length after a secret name in `rest`.
@@ -2038,6 +2149,254 @@ fn heredoc_value_ranges(text: &str, after_sep: &str, ranges: &mut Vec<SensitiveR
 
 /// Mask an assignment's value: scalar, quoted, collection,
 /// or block, as written after the separator.
+/// Step over char/byte array constructors
+/// (`new char[]`, `[]byte`, `vec!`, `bytes(`),
+/// returning the element list, or `None` when a
+/// quoted whole value was already masked.
+fn strip_array_prefixes<'a>(
+    text: &'a str,
+    at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<&'a str> {
+    let mut rest = &text[at..];
+    // Constructor/type prefixes, possibly nested
+    // (`new String(new char[] {…})`).
+    for _ in 0..3 {
+        let trimmed = rest.trim_start_matches([' ', '\t']);
+        let lower = trimmed.to_ascii_lowercase();
+        let prefix = [
+            "new string(",
+            "string::from_utf8(",
+            "new char[]",
+            "new byte[]",
+            "new []byte",
+            "new []rune",
+            "[]byte",
+            "[]rune",
+            "[]char",
+            "chararrayof",
+            "bytearrayof",
+            "arrayof",
+            "listof",
+            "bytearray(",
+            "bytes(",
+            "vec!",
+        ]
+        .iter()
+        .find(|prefix| lower.starts_with(*prefix));
+        if let Some(prefix) = prefix {
+            rest = trimmed[prefix.len()..].trim_start_matches([' ', '\t']);
+            // `[]byte("…")` / `bytes(b"…")`: the
+            // quoted literal is the whole value.
+            if let Some(inner) = rest.strip_prefix('(') {
+                let inner = inner.trim_start_matches([' ', '\t']);
+                let inner_at = text.len() - inner.len();
+                if let Some((start, end, _)) = quoted_segment(text, inner_at)
+                    && end - start >= 4
+                {
+                    ranges.push(SensitiveRange { start, end });
+                    return None;
+                }
+                // `charArrayOf('h','u',…)`: a short
+                // first literal means an element
+                // list, not a whole quoted value.
+                rest = inner;
+                break;
+            }
+        } else {
+            rest = trimmed;
+            break;
+        }
+    }
+    Some(rest)
+}
+
+/// A char/byte array literal as an assignment
+/// value: `['h','u',…]`, `{'h',…}`, `{104,117,…}`,
+/// behind the usual constructors (`new char[]`,
+/// `[]byte`, `vec!`, `charArrayOf`, `bytes(`).
+/// Only a list whose every element is a single
+/// character or a byte value claims it, so a list
+/// of words or ports keeps the per-element scan.
+fn char_byte_array_ranges(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let Some(rest) = strip_array_prefixes(text, at, ranges) else {
+        return true;
+    };
+    // A bare quoted-element list is the parenthesized
+    // spelling with the paren already stepped over
+    // (`password = ('h','u',…)`).
+    let bare_list = rest.starts_with(['"', '\'']);
+    let Some(open @ ('[' | '{' | '(')) = rest.chars().next().filter(|_| !bare_list) else {
+        if !bare_list {
+            return false;
+        }
+        // The element list itself, bounded by the
+        // first unquoted `)`/`;`/line end.
+        let mut end = rest.len();
+        let mut cursor = 0;
+        while cursor < rest.len() {
+            let c = rest[cursor..].chars().next().unwrap_or(' ');
+            if matches!(c, '"' | '\'') {
+                cursor += c.len_utf8();
+                while cursor < rest.len() {
+                    let next = rest[cursor..].chars().next().unwrap_or(' ');
+                    cursor += next.len_utf8();
+                    if next == '\\' {
+                        cursor += rest[cursor..].chars().next().map_or(0, char::len_utf8);
+                    } else if next == c {
+                        break;
+                    }
+                }
+            } else if matches!(c, ')' | ';' | '\n') {
+                end = cursor;
+                break;
+            } else {
+                cursor += c.len_utf8();
+            }
+        }
+        return char_element_list_ranges(&rest[..end], text.len() - rest.len(), ranges);
+    };
+    let close = match open {
+        '[' => ']',
+        '{' => '}',
+        _ => ')',
+    };
+    let inner = &rest[open.len_utf8()..];
+    // The matching close, quote-aware; a truncated
+    // list scans to the end of the line.
+    let mut end = inner.len();
+    let mut cursor = 0;
+    while cursor < inner.len() {
+        let c = inner[cursor..].chars().next().unwrap_or(' ');
+        match c {
+            '"' | '\'' => {
+                let quote = c;
+                cursor += c.len_utf8();
+                while cursor < inner.len() {
+                    let next = inner[cursor..].chars().next().unwrap_or(' ');
+                    cursor += next.len_utf8();
+                    if next == '\\' {
+                        cursor += inner[cursor..].chars().next().map_or(0, char::len_utf8);
+                    } else if next == quote {
+                        break;
+                    }
+                }
+            }
+            c if c == close => {
+                end = cursor;
+                break;
+            }
+            '\n' => {
+                end = cursor;
+                break;
+            }
+            _ => cursor += c.len_utf8(),
+        }
+    }
+    let inner = &inner[..end];
+    char_element_list_ranges(inner, text.len() - rest.len() + open.len_utf8(), ranges)
+}
+
+/// Mask `inner` when it is a list of single
+/// characters or byte values (see
+/// `char_byte_array_ranges`).
+fn char_element_list_ranges(
+    inner: &str,
+    inner_at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let elements: Vec<&str> = inner
+        .split(',')
+        .map(str::trim)
+        .filter(|element| !element.is_empty())
+        .collect();
+    let element_ok = |element: &str| {
+        // A quoted single character or escape
+        // (`'h'`, `"h"`, `'\\n'`, `'\\x68'`).
+        if element.len() >= 3
+            && element.starts_with(['"', '\''])
+            && element.ends_with(element.chars().next().unwrap_or(' '))
+        {
+            let body = &element[1..element.len() - 1];
+            return body.chars().count() == 1 || (body.starts_with('\\') && body.len() <= 6);
+        }
+        // A byte value, decimal or hex.
+        let value = element.strip_prefix("0x").map_or_else(
+            || element.parse::<u32>(),
+            |hex| u32::from_str_radix(hex, 16),
+        );
+        matches!(value, Ok(0..=255))
+    };
+    if elements.len() < 4 || !elements.iter().all(|element| element_ok(element)) {
+        return false;
+    }
+    let trimmed = inner.trim();
+    if trimmed.len() >= 4
+        && let Some(offset) = inner.find(trimmed)
+    {
+        ranges.push(SensitiveRange {
+            start: inner_at + offset,
+            end: inner_at + offset + trimmed.len(),
+        });
+    }
+    true
+}
+
+/// End of an unquoted passphrase word run
+/// (`passphrase: correct horse battery staple`):
+/// masking the first word left the rest of the
+/// phrase showing. Only the passphrase label
+/// claims the run, and only with at least two
+/// more plain words after the first, so
+/// `passphrase: hunter2 done` keeps its prose.
+fn passphrase_word_run_end(
+    text: &str,
+    name_start: usize,
+    value_start: usize,
+    end: usize,
+) -> Option<usize> {
+    // An unquoted passphrase is a word run
+    // (`passphrase: correct horse battery
+    // staple`): masking the first word left the
+    // rest of the phrase showing. Only the
+    // passphrase label claims the run, and only
+    // with at least two more plain words after
+    // the first, so `passphrase: hunter2 done`
+    // keeps its trailing prose.
+    if (text[name_start..]
+        .get(..10)
+        .is_some_and(|name| name.eq_ignore_ascii_case("passphrase"))
+        || text[name_start..].get(..11).is_some_and(|name| {
+            name.eq_ignore_ascii_case("pass-phrase") || name.eq_ignore_ascii_case("pass_phrase")
+        }))
+        && end - value_start >= 3
+        && text[value_start..end]
+            .chars()
+            .all(|c| c.is_ascii_alphabetic())
+    {
+        let mut cursor = end;
+        let mut words = 0;
+        loop {
+            let rest = &text[cursor..];
+            let Some(word) = rest.strip_prefix(' ') else {
+                break;
+            };
+            let word_len = word
+                .char_indices()
+                .find(|(_, c)| !c.is_ascii_alphabetic())
+                .map_or(word.len(), |(i, _)| i);
+            if word_len < 2 {
+                break;
+            }
+            words += 1;
+            cursor += 1 + word_len;
+        }
+        (words >= 2).then_some(cursor)
+    } else {
+        None
+    }
+}
+
 fn assignment_value_ranges(
     text: &str,
     name_start: usize,
@@ -2091,6 +2450,15 @@ fn assignment_value_ranges(
         }
     }
     let after_sep_at = text.len() - after_sep.len();
+    // A char/byte array literal spells the secret
+    // one element at a time (`password = ['h','u',…]`,
+    // `new char[] {'h',…}`, `[]byte{'h',…}`,
+    // `byte[] password = {104,117,…}`): every element
+    // is under the length floor on its own, so the
+    // whole element list masks as one value.
+    if char_byte_array_ranges(text, after_sep_at, ranges) {
+        return;
+    }
     // A format/builder call head builds the value from
     // its literal arguments (`format!("{}{}", "a", "b")`,
     // `fmt.Sprintf("a%s", "b")`, `new
@@ -2121,83 +2489,104 @@ fn assignment_value_ranges(
     {
         block_value_ranges(text, after_sep_at, ranges);
     } else {
-        // Triple-quoted and prefixed values end at
-        // their closing quote, not the second quote
-        // or the prefix: the plain scan saw an empty
-        // or truncated value and masked nothing.
-        let quoted = quoted_segment(text, after_sep_at);
-        let (value_start, end, after_value) = if let Some((start, end, after)) = quoted {
-            (start, end, after)
-        } else {
-            let value_start = after_sep_at;
-            let mut end = value_start;
-            let mut chars = after_sep.char_indices().peekable();
-            while let Some((i, c)) = chars.next() {
-                // `&`/`;` end an unquoted value too:
-                // the assignment detector also sees
-                // `token=...` inside a link, where the
-                // next parameter is not part of it.
-                // A quote with more value after it
-                // (`abc'defgh`) is part of the
-                // password; stopping there dropped
-                // the head under the length floor
-                // and masked nothing at all.
-                let quote_inside = matches!(c, '"' | '\'' | '`')
-                    && chars
-                        .peek()
-                        .is_some_and(|(_, next)| next.is_ascii_alphanumeric());
-                // A matrix parameter's value ends
-                // where the path resumes
-                // (`;jsessionid=.../home`).
-                let matrix = name_start > 0 && text.as_bytes()[name_start - 1] == b';';
-                if !quote_inside
-                    && (c.is_whitespace()
-                        || matches!(c, '"' | '\'' | '<' | '`' | '&' | ';')
-                        || (matrix && c == '/'))
-                {
-                    break;
-                }
-                end = value_start + i + c.len_utf8();
-            }
-            (value_start, end, end)
-        };
-        // The value may continue past this scalar:
-        // concatenated, spliced, line-continued, or
-        // (YAML plain scalars) folded onto indented
-        // lines. Masking only the first part left
-        // the rest of the secret showing.
-        // A punctuation-only first scalar (`secretkey==`
-        // read as a name plus `=`) claims no chain.
-        let chained = (quoted.is_some()
-            || text[value_start..end]
-                .chars()
-                .any(|c| c.is_ascii_alphanumeric()))
-            && concat_continuation_ranges(
-                text,
-                after_value,
-                quoted.is_some(),
-                parenthesized,
-                ranges,
-            );
-        if end > value_start && (end - value_start >= 4 || chained) {
-            let mask_end = if chained
-                && text[value_start..end].ends_with('\\')
-                && text[end..].starts_with('\n')
+        scalar_assignment_value_ranges(
+            text,
+            name_start,
+            after_sep_at,
+            colon,
+            parenthesized,
+            ranges,
+        );
+    }
+}
+
+/// A scalar assignment value: quoted or bare,
+/// with concat/splice/folded continuations and
+/// the passphrase word run.
+fn scalar_assignment_value_ranges(
+    text: &str,
+    name_start: usize,
+    after_sep_at: usize,
+    colon: bool,
+    parenthesized: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let after_sep = &text[after_sep_at..];
+    // Triple-quoted and prefixed values end at
+    // their closing quote, not the second quote
+    // or the prefix: the plain scan saw an empty
+    // or truncated value and masked nothing.
+    let quoted = quoted_segment(text, after_sep_at);
+    let (value_start, end, after_value) = if let Some((start, end, after)) = quoted {
+        (start, end, after)
+    } else {
+        let value_start = after_sep_at;
+        let mut end = value_start;
+        let mut chars = after_sep.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            // `&`/`;` end an unquoted value too:
+            // the assignment detector also sees
+            // `token=...` inside a link, where the
+            // next parameter is not part of it.
+            // A quote with more value after it
+            // (`abc'defgh`) is part of the
+            // password; stopping there dropped
+            // the head under the length floor
+            // and masked nothing at all.
+            let quote_inside = matches!(c, '"' | '\'' | '`')
+                && chars
+                    .peek()
+                    .is_some_and(|(_, next)| next.is_ascii_alphanumeric());
+            // A matrix parameter's value ends
+            // where the path resumes
+            // (`;jsessionid=.../home`).
+            let matrix = name_start > 0 && text.as_bytes()[name_start - 1] == b';';
+            if !quote_inside
+                && (c.is_whitespace()
+                    || matches!(c, '"' | '\'' | '<' | '`' | '&' | ';')
+                    || (matrix && c == '/'))
             {
-                end - 1
-            } else {
-                end
-            };
-            if mask_end > value_start {
-                ranges.push(SensitiveRange {
-                    start: value_start,
-                    end: mask_end,
-                });
+                break;
             }
+            end = value_start + i + c.len_utf8();
         }
-        if colon && quoted.is_none() {
-            folded_plain_ranges(text, name_start, end, ranges);
+        (value_start, end, end)
+    };
+    // The value may continue past this scalar:
+    // concatenated, spliced, line-continued, or
+    // (YAML plain scalars) folded onto indented
+    // lines. Masking only the first part left
+    // the rest of the secret showing.
+    // A punctuation-only first scalar (`secretkey==`
+    // read as a name plus `=`) claims no chain.
+    let chained = (quoted.is_some()
+        || text[value_start..end]
+            .chars()
+            .any(|c| c.is_ascii_alphanumeric()))
+        && concat_continuation_ranges(text, after_value, quoted.is_some(), parenthesized, ranges);
+    let passphrase_end = if quoted.is_none() && !chained {
+        passphrase_word_run_end(text, name_start, value_start, end)
+    } else {
+        None
+    };
+    if end > value_start && (end - value_start >= 4 || chained || passphrase_end.is_some()) {
+        let mask_end = if let Some(passphrase_end) = passphrase_end {
+            passphrase_end
+        } else if chained && text[value_start..end].ends_with('\\') && text[end..].starts_with('\n')
+        {
+            end - 1
+        } else {
+            end
+        };
+        if mask_end > value_start {
+            ranges.push(SensitiveRange {
+                start: value_start,
+                end: mask_end,
+            });
         }
+    }
+    if colon && quoted.is_none() {
+        folded_plain_ranges(text, name_start, end, ranges);
     }
 }
 
@@ -2247,15 +2636,31 @@ fn strip_type_annotation(value: &str) -> &str {
         return value;
     };
     let annotation = &value[..eq];
-    let type_shaped = !annotation.is_empty()
+    // A capitalized word glued to `=` is a base64
+    // value's padding, not a type (`password:
+    // Abcdef123456=` masked nothing when the
+    // annotation check claimed the whole value):
+    // a type is spaced from its `=`, carries type
+    // punctuation, or is a known type word, and a
+    // real value follows the `=`.
+    let trimmed = annotation.trim();
+    let type_shaped = !trimmed.is_empty()
         && annotation.len() <= 64
+        && !value[eq + 1..].trim().is_empty()
         && !annotation.contains(['\n', '"', '`', '=', ';', '{', '}'])
         && annotation
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || " _<>,&'[]|.:()".contains(c))
-        && (annotation.ends_with(' ')
-            || annotation.starts_with(|c: char| c.is_ascii_uppercase())
-            || annotation.contains(['<', '&', '[', '|']));
+            .all(|c| c.is_ascii_alphanumeric() || " _<>,&'[]|.:()*".contains(c))
+        && ((annotation.ends_with(' ')
+            && (!trimmed.contains(' ')
+                || trimmed.starts_with("const ")
+                || trimmed.starts_with("unsigned ")
+                || trimmed.starts_with("signed ")))
+            || annotation.contains(['<', '&', '[', '|', '*'])
+            || matches!(
+                trimmed,
+                "string" | "String" | "str" | "bytes" | "byte" | "rune" | "char" | "SecureString"
+            ));
     if type_shaped && !value[eq..].starts_with("==") {
         value[eq + 1..].trim_start()
     } else {
@@ -3668,6 +4073,10 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 || segment.contains("twine")
                 || segment.contains("cqlsh")
                 || segment.contains("ncftp")
+                || segment.contains("rdesktop")
+                || segment.contains("evil-winrm")
+                || segment.contains("crackmapexec")
+                || segment.contains("netexec")
                 // Registry/cloud logins define `-p` as
                 // the password only under `login`
                 // (`podman run -p 8080:80` publishes).
@@ -4765,6 +5174,99 @@ fn account_extra_ranges(
                 }
             }
         }
+        _ => return account_extra2_ranges(text, tokens, i, cmd, ranges),
+    }
+    true
+}
+
+/// Wi-Fi, scheduled-task, remote-desktop, and
+/// environment-setter commands: `wpa_passphrase`,
+/// `networksetup -setairportnetwork`, `schtasks
+/// /rp`, `xfreerdp /p:`, `setx`, `launchctl setenv`.
+fn account_extra2_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "wpa_passphrase" => {
+            // `wpa_passphrase <ssid> <passphrase>`;
+            // with no passphrase argument it prompts
+            // on stdin and the ssid stays.
+            if tokens
+                .get(i + 2)
+                .is_some_and(|t| !text[t.start..t.end].starts_with(['>', '<', '|']))
+            {
+                mask_cli_token(text, tokens, i + 2, ranges);
+            }
+        }
+        "networksetup" if net_is(text, tokens, i + 1, "-setairportnetwork") => {
+            // `networksetup -setairportnetwork <device>
+            // <ssid> <password>`; without the password
+            // it joins an open network.
+            mask_cli_token(text, tokens, i + 4, ranges);
+        }
+        "schtasks" => {
+            // `schtasks /create … /ru <user> /rp
+            // <password>` (also `/rp:<password>` and
+            // the remote-system `/p`).
+            for j in i + 1..tokens.len() {
+                let kw = net_kw(text, tokens[j]);
+                if matches!(kw.as_str(), "/rp" | "/p") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if let Some(value) =
+                    kw.strip_prefix("/rp:").or_else(|| kw.strip_prefix("/p:"))
+                    && value.len() >= 4
+                {
+                    let token = tokens[j];
+                    ranges.push(SensitiveRange {
+                        start: token.end - value.len(),
+                        end: token.end,
+                    });
+                }
+            }
+        }
+        _ if cmd.starts_with("xfreerdp") || cmd.starts_with("wlfreerdp") => {
+            // `xfreerdp /v:<host> /u:<user>
+            // /p:<password>`.
+            for token in &tokens[i + 1..] {
+                let kw = net_kw(text, *token);
+                if let Some(value) = kw.strip_prefix("/p:")
+                    && value.len() >= 4
+                {
+                    let token = *token;
+                    let raw = &text[token.start..token.end];
+                    let value = raw[3..].trim_end_matches(['\'', '"', ';', ',']);
+                    ranges.push(SensitiveRange {
+                        start: token.start + 3,
+                        end: token.start + 3 + value.len(),
+                    });
+                }
+            }
+        }
+        "setx" => {
+            // `setx <NAME> <value> [/M]`: only a
+            // secret-named variable's value masks
+            // (`setx PATH …` stays).
+            if tokens
+                .get(i + 1)
+                .is_some_and(|t| xml_secret_name(&text[t.start..t.end]))
+            {
+                mask_cli_token(text, tokens, i + 2, ranges);
+            }
+        }
+        "launchctl" if net_is(text, tokens, i + 1, "setenv") => {
+            // `launchctl setenv <NAME> <value>`, same
+            // secret-name rule as `setx`.
+            if tokens
+                .get(i + 2)
+                .is_some_and(|t| xml_secret_name(&text[t.start..t.end]))
+            {
+                mask_cli_token(text, tokens, i + 3, ranges);
+            }
+        }
         _ => return false,
     }
     true
@@ -4785,6 +5287,9 @@ fn archive_command_ranges(
             let flag = match tokens.get(i + 1).map(|t| net_kw(text, *t)).as_deref() {
                 Some("add-generic-password" | "add-internet-password") => Some("-w"),
                 Some("create-keychain" | "set-keychain-password" | "unlock-keychain") => Some("-p"),
+                // `security import cert.p12 -P <password>`
+                // / `security export … -P <password>`.
+                Some("import" | "export") => Some("-P"),
                 _ => None,
             };
             if let Some(flag) = flag {
@@ -5043,6 +5548,60 @@ fn config_command_ranges(
                 }
             }
         }
+        _ => return config_extra_ranges(text, tokens, i, cmd, ranges),
+    }
+    true
+}
+
+/// Cloud secret-set commands: `az keyvault secret
+/// set --value`, `gh secret set --body`.
+fn config_extra_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "az" if (i + 1..tokens.len()).any(|j| net_is(text, tokens, j, "keyvault"))
+            && (i + 1..tokens.len()).any(|j| net_is(text, tokens, j, "secret"))
+            && (i + 1..tokens.len()).any(|j| net_is(text, tokens, j, "set")) =>
+        {
+            // `az keyvault secret set --name <name>
+            // --value <secret>`: `--value` is only the
+            // secret under this verb.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "--value" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if let Some(value) = raw.strip_prefix("--value=")
+                    && value.len() >= 4
+                {
+                    ranges.push(SensitiveRange {
+                        start: tokens[j].start + "--value=".len(),
+                        end: tokens[j].end,
+                    });
+                }
+            }
+        }
+        "gh" if net_is(text, tokens, i + 1, "secret") && net_is(text, tokens, i + 2, "set") => {
+            // `gh secret set <NAME> --body <value>`;
+            // without `--body` it reads stdin, and
+            // `gh variable set` is plain configuration.
+            for j in i + 3..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "--body" || raw == "-b" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if let Some(value) = raw.strip_prefix("--body=")
+                    && value.len() >= 4
+                {
+                    ranges.push(SensitiveRange {
+                        start: tokens[j].start + "--body=".len(),
+                        end: tokens[j].end,
+                    });
+                }
+            }
+        }
         _ => return false,
     }
     true
@@ -5207,6 +5766,33 @@ fn positional_command_ranges(
                 }
             }
         }
+        _ if cmd.starts_with("impacket-")
+            || matches!(
+                cmd,
+                "psexec.py" | "wmiexec.py" | "smbexec.py" | "atexec.py" | "dcomexec.py"
+            ) =>
+        {
+            // `impacket-psexec <user>:<password>@<host>`
+            // (also `<domain>/<user>:<password>@<host>`
+            // and `-hashes` forms stay to their flag).
+            for token in &tokens[i + 1..] {
+                let raw = &text[token.start..token.end];
+                if raw.starts_with('-') || raw.contains("://") {
+                    continue;
+                }
+                if let Some(colon) = raw.find(':')
+                    && let Some(at) = raw[colon + 1..].find('@')
+                {
+                    let pass = &raw[colon + 1..colon + 1 + at];
+                    if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                        ranges.push(SensitiveRange {
+                            start: token.start + colon + 1,
+                            end: token.start + colon + 1 + pass.len(),
+                        });
+                    }
+                }
+            }
+        }
         _ => return login_command_ranges(text, tokens, i, cmd, ranges),
     }
     true
@@ -5325,7 +5911,7 @@ fn command_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<S
                 .is_some_and(|token| net_secret_shaped(text, *token))
         };
         match first.as_str() {
-            "auth" if tokens.len() == 2 && shaped(1) => {
+            "auth" | "pass" if tokens.len() == 2 && shaped(1) => {
                 mask_cli_token(text, tokens, 1, ranges);
             }
             "auth" | "credentials" | "login" if tokens.len() == 3 && shaped(2) => {
@@ -5340,7 +5926,38 @@ fn command_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<S
             {
                 mask_cli_token(text, tokens, 3, ranges);
             }
+            // (FTP/POP3 `PASS <password>` shares the
+            // `auth` arm above; `pass the salt` is
+            // three tokens of prose and stays.)
             _ => {}
+        }
+        // Dockerfile legacy form: `ENV <NAME>
+        // <value…>` (the whole rest of the line is
+        // the value). Only a secret-named variable
+        // claims it; `ENV PATH /usr/bin` stays, and
+        // the `ENV NAME=value` spelling is already
+        // an assignment.
+        let first_raw = &text[tokens[0].start..tokens[0].end];
+        if first_raw == "ENV"
+            && tokens.len() >= 3
+            && !text[tokens[1].start..tokens[1].end].contains('=')
+            && xml_secret_name(&text[tokens[1].start..tokens[1].end])
+        {
+            let start = tokens[2].start;
+            let end = tokens[tokens.len() - 1].end;
+            ranges.push(SensitiveRange { start, end });
+        }
+        // IRC NickServ: `/msg NickServ IDENTIFY
+        // <password>` (also `PRIVMSG NickServ
+        // :IDENTIFY …`); a bare `IDENTIFY` in other
+        // protocols names no secret here.
+        for j in 0..tokens.len() {
+            if net_kw(text, tokens[j]).trim_start_matches(':') == "identify"
+                && j > 0
+                && net_kw(text, tokens[j - 1]).trim_start_matches(':') == "nickserv"
+            {
+                mask_cli_token(text, tokens, j + 1, ranges);
+            }
         }
     }
     for i in 0..tokens.len() {
@@ -5632,6 +6249,7 @@ fn hash_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             from = start + prefix.len();
         }
     }
+    hash_encoding_ranges(text, ranges);
     ldap_hash_ranges(text, ranges);
     // MySQL password hashes (`*` + 40 uppercase hex)
     // and PostgreSQL md5 hashes (`md5` + 32 hex): the
@@ -5653,6 +6271,141 @@ fn hash_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             }
             from = start + marker.len();
         }
+    }
+}
+
+/// Werkzeug/Django, hashcat Kerberos, and Windows
+/// pwdump hash encodings (see `hash_ranges`).
+fn hash_encoding_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // Werkzeug/Django password hash encodings:
+    // `pbkdf2:sha256:600000$salt$hash`,
+    // `pbkdf2_sha256$600000$salt$hash`,
+    // `scrypt:32768:8:1$salt$hash`, and the legacy
+    // Django `md5$salt$<32 hex>` / `sha1$salt$<40
+    // hex>`. The scheme name plus `$`-separated
+    // fields is the shape; a mention (`pbkdf2 is
+    // slow`) carries no fields and stays.
+    for prefix in [
+        "pbkdf2:sha256:",
+        "pbkdf2:sha1:",
+        "pbkdf2:sha512:",
+        "pbkdf2_sha256$",
+        "pbkdf2_sha1$",
+        "scrypt:",
+    ] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| {
+                    !(c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '+' | '=' | '$' | ':'))
+                })
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && body[..len].matches('$').count() >= 2 && prefix.len() + len >= 30
+            {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    for (prefix, hex_len) in [("md5$", 32usize), ("sha1$", 40)] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            if boundary(start)
+                && let Some(dollar) = body.find('$')
+                && (1..=32).contains(&dollar)
+                && body[dollar + 1..]
+                    .get(..hex_len)
+                    .is_some_and(|hash| hash.bytes().all(|b| b.is_ascii_hexdigit()))
+                && body[dollar + 1 + hex_len..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+            {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + dollar + 1 + hex_len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    // hashcat Kerberos / cached-credential forms
+    // (`$krb5tgs$23$*user$REALM$service*$…`,
+    // `$krb5pa$…`, `$krb5asrep$…`, `$DCC2$…#user#…`,
+    // `$NT$<32 hex>`): offline-crackable material
+    // whose scheme names itself.
+    for prefix in ["$krb5tgs$", "$krb5pa$", "$krb5asrep$", "$DCC2$", "$NT$"] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(prefix) {
+            let start = from + at;
+            let body = &text[start + prefix.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| {
+                    !(c.is_ascii_alphanumeric()
+                        || matches!(
+                            c,
+                            '.' | '/' | '+' | '=' | ',' | '-' | '_' | '$' | '*' | '@' | '#'
+                        ))
+                })
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && prefix.len() + len >= 30 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + prefix.len() + len,
+                });
+            }
+            from = start + prefix.len();
+        }
+    }
+    pwdump_ranges(text, ranges);
+}
+
+/// Windows pwdump lines (`user:1000:<LM 32
+/// hex>:<NT 32 hex>:::`): both hash fields are
+/// credential material; the account name and
+/// rid stay.
+fn pwdump_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    // Windows pwdump lines
+    // (`user:1000:<LM 32 hex>:<NT 32 hex>:::`):
+    // both hash fields are credential material;
+    // the account name and rid stay.
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\n', '\r']);
+        let fields: Vec<&str> = body.split(':').collect();
+        if fields.len() >= 6
+            && !fields[0].is_empty()
+            && fields[0]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '\\'))
+            && (fields[1].is_empty() || fields[1].bytes().all(|b| b.is_ascii_digit()))
+            && fields[2].len() == 32
+            && fields[2].bytes().all(|b| b.is_ascii_hexdigit())
+            && fields[3].len() == 32
+            && fields[3].bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            let start = offset + fields[0].len() + 1 + fields[1].len() + 1;
+            ranges.push(SensitiveRange {
+                start,
+                end: start + 32 + 1 + 32,
+            });
+        }
+        offset += line.len();
     }
 }
 
@@ -6039,7 +6792,12 @@ fn xml_secret_name(name: &str) -> bool {
         || name.ends_with("Key")
         || upper
             .split(|c: char| !c.is_ascii_alphanumeric())
-            .any(|part| matches!(part, "KEY" | "AUTH" | "PASS" | "PWD" | "SESSION" | "OTP"))
+            .any(|part| {
+                matches!(
+                    part,
+                    "KEY" | "AUTH" | "PASS" | "PWD" | "SESSION" | "OTP" | "SALT"
+                )
+            })
 }
 
 /// XML values with a secret-y tag or key attribute:
@@ -6885,9 +7643,18 @@ fn setter_argument(text: &str, at: usize) -> Option<(usize, usize, usize)> {
     (len > 0).then_some((at, at + len, at + len))
 }
 fn mask_setter_value(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
-    if let Some((start, end, _)) = setter_argument(text, at) {
+    if let Some((start, end, after)) = setter_argument(text, at) {
         let value = &text[start..end];
+        let quoted = start > 0
+            && text[..start]
+                .chars()
+                .next_back()
+                .is_some_and(|c| matches!(c, '"' | '\'' | '`'));
+        // A bare call (`define('DB_PASSWORD',
+        // getenv('DB_PASSWORD'))`) names where the
+        // secret lives, not the secret.
         if end - start >= 4
+            && (quoted || !value.contains('('))
             && !value.starts_with(['$', '<', '*'])
             && !matches!(
                 value.to_ascii_lowercase().as_str(),
@@ -6895,6 +7662,12 @@ fn mask_setter_value(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
             )
         {
             ranges.push(SensitiveRange { start, end });
+            // A concatenated tail (`define('TOKEN',
+            // 'hunter' . '2secret')`) is part of the
+            // same value.
+            if quoted {
+                concat_continuation_ranges(text, after, true, false, ranges);
+            }
         }
     }
 }
@@ -6919,7 +7692,12 @@ fn setter_call_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         let last = callee.rsplit('.').next().unwrap_or(&callee);
         let setter = matches!(
             last,
-            "set"
+            // PHP `define('DB_PASSWORD', '…')` names
+            // the secret one argument over exactly as
+            // a config setter does; a non-secret name
+            // (`define('APP_NAME', …)`) stays readable.
+            "define"
+                | "set"
                 | "put"
                 | "putenv"
                 | "setenv"
@@ -6953,6 +7731,31 @@ fn setter_call_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
     index_assignment_ranges(text, ranges);
     curl_constant_ranges(text, ranges);
+    // C preprocessor: `#define API_TOKEN hunter2…`
+    // or `#define API_TOKEN "hunter2…"`. The name
+    // must be secret-named; a macro with parameters
+    // (`#define MAX(a, b) …`) or a plain constant
+    // (`#define BUFFER_SIZE 4096`) stays readable.
+    for (at, _) in text.match_indices("#define") {
+        let boundary = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c == '\n' || c.is_whitespace());
+        if !boundary {
+            continue;
+        }
+        let rest = text[at + "#define".len()..].trim_start_matches([' ', '\t']);
+        let name_len = rest
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(rest.len(), |(i, _)| i);
+        if name_len == 0 || rest[name_len..].starts_with('(') {
+            continue;
+        }
+        if setter_secret_name(&rest[..name_len]) {
+            mask_setter_value(text, text.len() - rest.len() + name_len, ranges);
+        }
+    }
 }
 
 type CallArguments = (Vec<(usize, usize)>, Vec<(usize, usize)>);
@@ -7328,9 +8131,25 @@ enum LabelKind {
     NiNumber,
     Sin,
     SecurityAnswer,
+    AccessCode,
+    NtHash,
 }
 
 const LABELLED_IDENTIFIERS: &[(&str, LabelKind)] = &[
+    ("safe combination", LabelKind::AccessCode),
+    ("combination lock", LabelKind::AccessCode),
+    ("door code", LabelKind::AccessCode),
+    ("gate code", LabelKind::AccessCode),
+    ("alarm code", LabelKind::AccessCode),
+    ("garage code", LabelKind::AccessCode),
+    ("keypad code", LabelKind::AccessCode),
+    ("entry code", LabelKind::AccessCode),
+    ("lock code", LabelKind::AccessCode),
+    ("puk code", LabelKind::AccessCode),
+    ("nt hash", LabelKind::NtHash),
+    ("lm hash", LabelKind::NtHash),
+    ("ntlm", LabelKind::NtHash),
+    ("puk", LabelKind::AccessCode),
     ("national insurance number", LabelKind::NiNumber),
     ("social insurance number", LabelKind::Sin),
     ("mother's maiden name", LabelKind::SecurityAnswer),
@@ -7554,9 +8373,12 @@ fn labelled_value_end(text: &str, rest: &str, value_at: usize, kind: LabelKind) 
                 ))
             .then_some(value_at + len)
         }
-        LabelKind::Cvv | LabelKind::NiNumber | LabelKind::Sin | LabelKind::SecurityAnswer => {
-            labelled_extra_value_end(text, rest, value_at, kind)
-        }
+        LabelKind::Cvv
+        | LabelKind::NiNumber
+        | LabelKind::Sin
+        | LabelKind::SecurityAnswer
+        | LabelKind::AccessCode
+        | LabelKind::NtHash => labelled_extra_value_end(text, rest, value_at, kind),
     }
 }
 
@@ -7647,6 +8469,23 @@ fn labelled_extra_value_end(
                     "required" | "unknown" | "missing" | "none" | "null" | "the" | "not"
                 ))
             .then_some(value_at + len)
+        }
+        LabelKind::AccessCode => {
+            // A door/gate/alarm code or safe
+            // combination: a short digit run, grouped
+            // with `-` for a combination
+            // (`12-34-56`). Prose after the label
+            // (`door code is required`) has no digits
+            // and stays.
+            let (end, digits) = digit_run(&['-']);
+            ((3..=10).contains(&digits)).then_some(end)
+        }
+        LabelKind::NtHash => {
+            // A labelled LM/NT hash is exactly 32
+            // hex characters; any other length is
+            // some other identifier.
+            let len = token(&|c| c.is_ascii_hexdigit());
+            (len == 32).then_some(value_at + len)
         }
         _ => None,
     }
@@ -11014,6 +11853,325 @@ mod tests {
             "answer: Kowalski",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn provider_command_and_define_forms_mask() {
+        for (text, expected) in [
+            (
+                "key phx_1234567890abcdefghijklmnopqrstuv here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key xkeysib-1234567890abcdefghijklmnopqrstuv here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key sb_secret_abcdefghijklmnopqrstuvwxyz0123456789 here",
+                format!("key {MASK} here"),
+            ),
+            (
+                concat!("key pul-", "abcdef0123456789abcdef0123456789abcdef01 here"),
+                format!("key {MASK} here"),
+            ),
+            (
+                "key sqa_abcdef0123456789abcdef0123456789abcdef01 here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key ck_abcdefghijklmnopqrstuvwxyz0123456789abcd here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key cs_abcdefghijklmnopqrstuvwxyz0123456789abcd here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key sec-c-12345678-1234-1234-1234-123456789012 here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key sk_abcdefghijklmnopqrstuvwxyz0123456789 here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "key access_token$production$16chars16chars16$abcdef0123456789abcdef0123456789 here",
+                format!("key {MASK} here"),
+            ),
+            (
+                "token abcdefghijklmnop.atlasv1.abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 here",
+                format!("token {MASK} here"),
+            ),
+            (
+                "wpa_passphrase mynet hunter2secret",
+                format!("wpa_passphrase mynet {MASK}"),
+            ),
+            (
+                "wpa_passphrase \"my net\" \"hunter2secret\"",
+                format!("wpa_passphrase \"my net\" \"{MASK}\""),
+            ),
+            (
+                "networksetup -setairportnetwork en0 mynet hunter2secret",
+                format!("networksetup -setairportnetwork en0 mynet {MASK}"),
+            ),
+            (
+                "schtasks /create /tn job /tr app.exe /ru bob /rp hunter2secret",
+                format!("schtasks /create /tn job /tr app.exe /ru bob /rp {MASK}"),
+            ),
+            (
+                "schtasks /create /tn job /tr app.exe /rp:hunter2secret",
+                format!("schtasks /create /tn job /tr app.exe /rp:{MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn define_and_command_forms_mask() {
+        for (text, expected) in [
+            (
+                "define('DB_PASSWORD', 'hunter2secret');",
+                format!("define('DB_PASSWORD', '{MASK}');"),
+            ),
+            (
+                "define('AUTH_KEY', 'put your unique phrase here');",
+                format!("define('AUTH_KEY', '{MASK}');"),
+            ),
+            (
+                "define('NONCE_SALT', 'abcdefghijklmnopqrstuvwxyz0123456789');",
+                format!("define('NONCE_SALT', '{MASK}');"),
+            ),
+            (
+                "define('API_TOKEN', 'hunter' . '2secret');",
+                format!("define('API_TOKEN', '{MASK}' . '{MASK}');"),
+            ),
+            (
+                "#define API_TOKEN hunter2secret",
+                format!("#define API_TOKEN {MASK}"),
+            ),
+            (
+                "#define API_TOKEN \"hunter2secret\"",
+                format!("#define API_TOKEN \"{MASK}\""),
+            ),
+            (
+                "security import cert.p12 -P hunter2secret",
+                format!("security import cert.p12 -P {MASK}"),
+            ),
+            (
+                "az keyvault secret set --vault-name kv --name app --value hunter2secret",
+                format!("az keyvault secret set --vault-name kv --name app --value {MASK}"),
+            ),
+            (
+                "gh secret set TOKEN --body hunter2secret",
+                format!("gh secret set TOKEN --body {MASK}"),
+            ),
+            (
+                "xfreerdp /v:host /u:bob /p:hunter2secret",
+                format!("xfreerdp /v:host /u:bob /p:{MASK}"),
+            ),
+            (
+                "rdesktop -u bob -p hunter2secret host",
+                format!("rdesktop -u bob -p {MASK} host"),
+            ),
+            (
+                "evil-winrm -i host -u bob -p hunter2secret",
+                format!("evil-winrm -i host -u bob -p {MASK}"),
+            ),
+            (
+                "impacket-psexec bob:hunter2secret@host",
+                format!("impacket-psexec bob:{MASK}@host"),
+            ),
+            (
+                "ENV API_TOKEN hunter2secret",
+                format!("ENV API_TOKEN {MASK}"),
+            ),
+            (
+                "setx API_TOKEN hunter2secret /M",
+                format!("setx API_TOKEN {MASK} /M"),
+            ),
+            (
+                "launchctl setenv API_TOKEN hunter2secret",
+                format!("launchctl setenv API_TOKEN {MASK}"),
+            ),
+            ("PASS hunter2secret", format!("PASS {MASK}")),
+            (
+                "/msg NickServ IDENTIFY hunter2secret",
+                format!("/msg NickServ IDENTIFY {MASK}"),
+            ),
+            (
+                "PRIVMSG NickServ :IDENTIFY hunter2secret",
+                format!("PRIVMSG NickServ :IDENTIFY {MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn public_spellings_and_bare_commands_stay() {
+        for text in [
+            // Public spellings stay readable.
+            "key phc_1234567890abcdefghijklmnopqrstuv here",
+            "key sb_publishable_abcdefghijklmnopqrstuvwxyz0123456789 here",
+            "key sub-c-12345678-1234-1234-1234-123456789012 here",
+            "wpa_passphrase mynet",
+            "networksetup -setairportnetwork en0 mynet",
+            "schtasks /query /tn job",
+            "define('APP_NAME', 'myapp');",
+            "define('DB_HOST', 'db.example.com');",
+            "define('WP_DEBUG', true);",
+            "define('DB_PASSWORD', getenv('DB_PASSWORD'));",
+            "#define BUFFER_SIZE 4096",
+            "#define MAX(a, b) ((a) > (b) ? (a) : (b))",
+            "security import cert.p12 -k login.keychain",
+            "az keyvault secret show --name app --vault-name kv",
+            "gh secret set TOKEN",
+            "gh variable set TOKEN --body hunter2secret",
+            "ENV PATH /usr/bin:/bin",
+            "setx PATH C:\\tools",
+            "launchctl getenv API_TOKEN",
+            "pass the salt please",
+            "IDENTIFY hunter2secret",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn char_array_passphrase_and_hash_forms_mask() {
+        for (text, expected) in [
+            (
+                "char[] password = {'h','u','n','t','e','r','2'};",
+                format!("char[] password = {{{MASK}}};"),
+            ),
+            (
+                "password = new char[] {'h','u','n','t','e','r','2'};",
+                format!("password = new char[] {{{MASK}}};"),
+            ),
+            (
+                "byte[] password = {104, 117, 110, 116, 101, 114, 50};",
+                format!("byte[] password = {{{MASK}}};"),
+            ),
+            (
+                "password = ['h','u','n','t','e','r','2']",
+                format!("password = [{MASK}]"),
+            ),
+            (
+                "password := []byte{'h','u','n','t','e','r','2'}",
+                format!("password := []byte{{{MASK}}}"),
+            ),
+            (
+                "password = []byte(\"hunter2secret\")",
+                format!("password = []byte(\"{MASK}\")"),
+            ),
+            (
+                "password = vec!['h','u','n','t','e','r','2']",
+                format!("password = vec![{MASK}]"),
+            ),
+            (
+                "password = charArrayOf('h','u','n','t','e','r','2')",
+                format!("password = charArrayOf({MASK})"),
+            ),
+            (
+                "password = ('h','u','n','t','e','r','2')",
+                format!("password = ({MASK})"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn passphrase_and_hash_forms_mask() {
+        for (text, expected) in [
+            (
+                "passphrase: correct horse battery staple",
+                format!("passphrase: {MASK}"),
+            ),
+            (
+                "passphrase = correct horse battery staple",
+                format!("passphrase = {MASK}"),
+            ),
+            (
+                "passphrase: correcthorse123 done",
+                format!("passphrase: {MASK} done"),
+            ),
+            ("dbpass=hunter2secret", format!("dbpass={MASK}")),
+            ("userpass: hunter2secret", format!("userpass: {MASK}")),
+            ("loginpass=hunter2secret", format!("loginpass={MASK}")),
+            // A base64 value's `=` padding is not a
+            // type annotation.
+            ("password: Abcdef123456=", format!("password: {MASK}")),
+            (
+                "token: HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw=",
+                format!("token: {MASK}"),
+            ),
+            (
+                "hash pbkdf2:sha256:600000$saltstring$stuvwxyz0123456789abcdef end",
+                format!("hash {MASK} end"),
+            ),
+            (
+                "hash pbkdf2_sha256$600000$saltstring$stuvwxyz0123456789abcdef end",
+                format!("hash {MASK} end"),
+            ),
+            (
+                "hash scrypt:32768:8:1$saltstring$stuvwxyz0123456789abcdef end",
+                format!("hash {MASK} end"),
+            ),
+            (
+                "hash md5$saltstring$5f4dcc3b5aa765d61d8327deb882cf99 end",
+                format!("hash {MASK} end"),
+            ),
+            (
+                "hash sha1$saltstring$356a192b7913b04c54574d18c28d46e6395428ab end",
+                format!("hash {MASK} end"),
+            ),
+            (
+                "bob:1000:aad3b435b51404eeaad3b435b51404ee:31d6cfe0d16ae931b73c59d7e0c089c0:::",
+                format!("bob:1000:{MASK}:::"),
+            ),
+            (
+                "ntlm: 31d6cfe0d16ae931b73c59d7e0c089c0",
+                format!("ntlm: {MASK}"),
+            ),
+            (
+                "hash $krb5tgs$23$*bob$EXAMPLE.COM$service*$abcdef0123456789abcdef0123456789$abcdef0123456789 end",
+                format!("hash {MASK} end"),
+            ),
+            ("door code: 1234", format!("door code: {MASK}")),
+            ("alarm code: 123456", format!("alarm code: {MASK}")),
+            (
+                "safe combination: 12-34-56",
+                format!("safe combination: {MASK}"),
+            ),
+            ("puk code: 12345678", format!("puk code: {MASK}")),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "username = ['b','o','b','x']",
+            "chars = ['h','u','n','t','e','r','2']",
+            "compass: north-northwest",
+            "bypass = true",
+            "passenger = alice",
+            "pbkdf2 is slow by design",
+            "md5$5 sale today",
+            "door code is required",
+            "token: String = \"abcdefgh1234\" done",
+        ] {
+            // The typed declaration masks its value
+            // but keeps the type; handled below.
+            if text.starts_with("token: String") {
+                assert_eq!(
+                    mask_sensitive_text(text),
+                    format!("token: String = \"{MASK}\" done"),
+                    "{text}"
+                );
+            } else {
+                assert_eq!(mask_sensitive_text(text), text, "{text}");
+            }
         }
     }
 
