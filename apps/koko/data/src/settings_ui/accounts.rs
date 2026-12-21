@@ -176,6 +176,13 @@ impl SettingsUi {
                 "",
             ));
         }
+        if let Some(problem) = self.account_usage_problem.get(selected) {
+            rows.push(note_row(
+                "account-usage-problem",
+                "Usage unknown",
+                &ctx.privacy.display(problem),
+            ));
+        }
         let default_key = account_default_key(doc, kind);
         let is_default = default_key == account_cross_key(account);
         let mut default_row = switch_row(

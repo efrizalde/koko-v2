@@ -197,6 +197,13 @@ while IFS= read -r line || [ -n "$line" ]; do
     *"$hg_a"*|*"$hg_b"*|*"$hg_c"*|*"$hg_d"*|*"$hg_e"*)
       line=$(printf '%s' "$line" | LC_ALL=C sed -e "$hg_sed") ;;
   esac
+  # Whatever high bytes remain are not ASCII log text: a raw
+  # invalid byte split a canonical label ("build<0xFF>_rows:
+  # 999", unitless) so no label/statistic/timed pattern
+  # matched it, and the spliced measurement passed beside
+  # the canonical medians. Drop them, joining the ASCII
+  # they split; canonical lines are pure ASCII already.
+  line=$(printf '%s' "$line" | tr -d '\200-\377')
   # Drift detection is case-insensitive: an extra measurement
   # spelled 'Median' or a 'PERF GATE: FAIL' line was ignored
   # outright, so a spliced log carrying both still passed on
@@ -237,14 +244,15 @@ while IFS= read -r line || [ -n "$line" ]; do
         continue
       fi
       # A diagnostic line spliced beside the canonical lines
-      # ('error: perf_gate panicked', 'thread ... panicked
-      # at ...', 'Traceback ...') was ignored outright, so a
-      # crashed run's log passed on the PASS alone; so was a
+      # ('error: perf_gate panicked', 'problem: ...', 'thread
+      # ... panicked at ...', 'Traceback ...') was ignored
+      # outright, so a crashed run's log passed on the PASS
+      # alone; so was a
       # labelled failure with no median in it ('build_rows:
       # FAIL'). perf_gate prints neither: any fail word
       # outside a canonical measurement/verdict line, and
       # any error-level diagnostic, is drift, never silence.
-      if [[ $trimmed =~ ^(error|fatal|panic|exception|critical|severe|alert|emergency|crit|err)([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
+      if [[ $trimmed =~ ^(error|fatal|panic|exception|critical|severe|alert|emergency|crit|err|problem)([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
          [[ $trimmed =~ ^traceback([[:space:]]*[:!.]|[[:space:]]+\() ]] ||
          [[ $lower =~ (^|[^a-z])panicked([^a-z]|$) ]]; then
         echo "perf medians: diagnostic line in perf log: $line" >&2

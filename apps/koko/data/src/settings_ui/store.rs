@@ -248,7 +248,11 @@ impl Koko {
                     methods::acp::REGISTRY_LIST,
                     json!({ "force_refresh": false }),
                 );
-                self.surface_call_tagged(store, "settings.offers", "accounts.offers", json!({}));
+                // No `accounts.offers` ask: nothing renders
+                // its answer (no offer rows, no protocol
+                // result type); the raw payload used to be
+                // stuffed into a row_status slot no row
+                // path ever matched.
                 self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
