@@ -121,7 +121,12 @@ impl Koko {
     /// subscribes the terminal, opening its tab; `focus`
     /// decides whether it also takes the panel/active tab
     /// (a superseded create keeps the newer one's focus).
-    fn shell_terminal_created(&mut self, result: &Json, focus: TerminalFocus) -> Vec<String> {
+    fn shell_terminal_created(
+        &mut self,
+        store: &Store,
+        result: &Json,
+        focus: TerminalFocus,
+    ) -> Vec<String> {
         let mut frames = Vec::new();
         // A blank id subscribes/opens nothing; a
         // padded one folds so output folds and the
@@ -151,10 +156,16 @@ impl Koko {
                     input: String::new(),
                 });
             }
+            // Tagged per terminal: a refused subscribe
+            // leaves the tab open with no output ever
+            // arriving, so its failure must name the
+            // terminal it starves (and a re-subscribe
+            // supersedes the earlier ask).
+            let tag = self.tagged_surface(&format!("terminals.subscribe:{id}"));
             frames.extend(
                 self.link
                     .surface_call(
-                        "terminals.subscribe",
+                        &tag,
                         methods::terminals::SUBSCRIBE,
                         json!({ "terminal_id": id }),
                     )
@@ -171,6 +182,21 @@ impl Koko {
                 self.shell.dock.choose_panel(ShellPanel::Activity);
                 self.shell.dock.active_tab = key;
             }
+        } else if matches!(focus, TerminalFocus::Take) {
+            // The daemon answered without naming a
+            // terminal: no tab opens, and without a
+            // word the press looks ignored. A superseded
+            // create stays silent; the newer ask owns
+            // the surface.
+            self.shell_push_toast(
+                store,
+                ToastKind::Notice,
+                "Unable to create terminal".to_string(),
+                "The daemon returned no terminal.".to_string(),
+                self.selected_id.clone(),
+                ToastAction::None,
+                Some(DEFAULT_TOAST_TTL_MS),
+            );
         }
         frames
     }
@@ -190,7 +216,7 @@ impl Koko {
             if tag.rsplit_once('#').is_some_and(|(base, generation)| {
                 base == "terminals.create" && generation.parse::<u64>().is_ok()
             }) {
-                return self.shell_terminal_created(result, TerminalFocus::Keep);
+                return self.shell_terminal_created(store, result, TerminalFocus::Keep);
             }
             return frames;
         };
@@ -561,7 +587,12 @@ impl Koko {
                 }
             }
             "terminals.create" => {
-                frames.extend(self.shell_terminal_created(result, TerminalFocus::Take));
+                frames.extend(self.shell_terminal_created(store, result, TerminalFocus::Take));
+            }
+            _ if base.starts_with("terminals.input:") => {
+                // The send landed: drop its stashed line
+                // (a failure would have restored it).
+                self.shell.terminal_pending_inputs.remove(&base);
             }
             "terminals.list" => {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {

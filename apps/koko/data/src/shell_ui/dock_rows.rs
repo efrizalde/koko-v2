@@ -5,8 +5,29 @@
 use super::*;
 
 impl Koko {
+    /// Toasts a terminal failure: the terminal pane has
+    /// no error field of its own in the contract, so the
+    /// toast (plus the resync/restore each arm does) is
+    /// the honest surface.
+    fn shell_terminal_failed_toast(&mut self, store: &Store, title: &str, body: String) {
+        self.shell_push_toast(
+            store,
+            ToastKind::Notice,
+            title.to_string(),
+            body,
+            self.selected_id.clone(),
+            ToastAction::None,
+            Some(DEFAULT_TOAST_TTL_MS),
+        );
+    }
+
     /// Folds a surface-call failure for shell tags.
-    pub fn shell_on_surface_failed(&mut self, tag: &str, message: &str) -> Vec<String> {
+    pub fn shell_on_surface_failed(
+        &mut self,
+        store: &Store,
+        tag: &str,
+        message: &str,
+    ) -> Vec<String> {
         let mut frames = Vec::new();
         // A stale failure must not clear the newer ask's
         // loading state or paint its error over it.
@@ -16,7 +37,18 @@ impl Koko {
         // Per-slot tags fold under their base name, as in
         // the success fold.
         let archive_thread = base.strip_prefix("threads.archive:").map(str::to_string);
-        let tag = if base.starts_with("delegations.worktree_remove:") {
+        // A subscribe tags its terminal, for the same
+        // per-slot reason; an input tags its send
+        // sequence and folds under its base name (the
+        // stashed line is keyed by the full tag).
+        let subscribe_terminal = base
+            .strip_prefix("terminals.subscribe:")
+            .map(str::to_string);
+        let tag = if base.starts_with("terminals.input:") {
+            "terminals.input"
+        } else if subscribe_terminal.is_some() {
+            "terminals.subscribe"
+        } else if base.starts_with("delegations.worktree_remove:") {
             "delegations.worktree_remove"
         } else if base.starts_with("github.pr.action:") {
             "github.pr.action"
@@ -168,7 +200,93 @@ impl Koko {
                 frames.extend(self.shell_tasks_fetch());
             }
             "terminals.close" => {
+                self.shell_terminal_failed_toast(
+                    store,
+                    "Unable to close terminal",
+                    message.to_string(),
+                );
                 frames.extend(self.shell_terminals_list());
+            }
+            // A refused create registered nothing locally
+            // (the terminal only enters the list on the
+            // success fold), so there is no phantom to
+            // drop; say so and resync, in case the daemon
+            // created it before refusing the answer.
+            "terminals.create" => {
+                self.shell_terminal_failed_toast(
+                    store,
+                    "Unable to create terminal",
+                    message.to_string(),
+                );
+                frames.extend(self.shell_terminals_list());
+            }
+            // The cached list stays (it may be stale, but
+            // it is not invented); the failure itself
+            // surfaces instead of reading as "no terminal
+            // yet".
+            "terminals.list" => {
+                self.shell_terminal_failed_toast(
+                    store,
+                    "Unable to load terminals",
+                    message.to_string(),
+                );
+            }
+            // The input box cleared at send time: restore
+            // the refused line when nothing new was typed
+            // over it, and name it in the toast when the
+            // box now holds newer typing (or the terminal
+            // closed meanwhile), so the command is never
+            // lost silently.
+            "terminals.input" => {
+                let pending = self.shell.terminal_pending_inputs.remove(&base);
+                let mut body = message.to_string();
+                if let Some((terminal_id, line)) = pending {
+                    let restored = self
+                        .shell
+                        .terminals
+                        .iter_mut()
+                        .find(|terminal| crate::same_id(&terminal.id, &terminal_id))
+                        .is_some_and(|terminal| {
+                            if terminal.input.is_empty() {
+                                terminal.input = line.clone();
+                                true
+                            } else {
+                                false
+                            }
+                        });
+                    if !restored && !line.is_empty() {
+                        body = format!("{message} Unsent: {line}");
+                    }
+                }
+                self.shell_terminal_failed_toast(store, "Terminal input not sent", body);
+            }
+            // The tab is open but no output will arrive:
+            // mark the terminal's own buffer (the pane
+            // would otherwise read as a dead shell) and
+            // toast. A terminal closed since the ask
+            // needs neither.
+            "terminals.subscribe" => {
+                if let Some(terminal_id) = &subscribe_terminal
+                    && let Some(terminal) = self
+                        .shell
+                        .terminals
+                        .iter_mut()
+                        .find(|terminal| crate::same_id(&terminal.id, terminal_id))
+                {
+                    let lead = if terminal.partial.is_empty() {
+                        ""
+                    } else {
+                        "\n"
+                    };
+                    let notice =
+                        format!("{lead}[koko] Unable to subscribe to terminal output: {message}\n");
+                    terminal_append(&mut terminal.lines, &mut terminal.partial, &notice);
+                    self.shell_terminal_failed_toast(
+                        store,
+                        "Unable to subscribe to terminal",
+                        message.to_string(),
+                    );
+                }
             }
             "threads.release" => {
                 self.shell.pending_release = false;

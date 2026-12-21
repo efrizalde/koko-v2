@@ -53,7 +53,7 @@ fn stale_palette_answer_and_failure_drop() {
     koko.shell_palette_edit("ab".to_string());
     assert!(koko.shell.palette.searching);
     // The first query's failure must not settle the second.
-    koko.shell_on_surface_failed("palette.search#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "palette.search#1", "boom");
     assert!(koko.shell.palette.searching);
     // Nor may its hits paint under the new query.
     koko.shell_on_surface(
@@ -121,7 +121,7 @@ fn stale_archived_page_does_not_arm_append() {
     assert!(!koko.shell.archived.loading);
     // A stale failure paints no error over a newer fetch.
     koko.shell_archived_fetch();
-    koko.shell_on_surface_failed("archived.search#3", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "archived.search#3", "boom");
     assert!(koko.shell.archived.loading);
     assert!(koko.shell.archived.error.is_empty());
 }
@@ -202,7 +202,7 @@ fn stale_dock_patch_and_diff_drop() {
     );
     assert_eq!(koko.shell.changes.patch_state, "loading");
     assert!(koko.shell.changes.patch_text.is_empty());
-    koko.shell_on_surface_failed("dock.patch#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "dock.patch#1", "boom");
     assert_eq!(koko.shell.changes.patch_state, "loading");
     koko.shell_on_surface(
         &store,
@@ -245,7 +245,7 @@ fn stale_sessions_answer_does_not_finish_fetch() {
     );
     assert!(koko.shell.sessions.partial.is_empty());
     assert_eq!(koko.shell.sessions.outstanding, 1);
-    koko.shell_on_surface_failed("sessions.list:codex#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "sessions.list:codex#1", "boom");
     assert!(koko.shell.sessions.errors.is_empty());
     assert_eq!(koko.shell.sessions.outstanding, 1);
     koko.shell_on_surface(
@@ -298,7 +298,7 @@ fn stale_fork_note_and_worktree_answers_drop() {
     assert_eq!(dialog.thread_id, "t2");
     assert!(dialog.inspection.is_none());
     assert!(dialog.busy);
-    koko.shell_on_surface_failed("worktree.inspect#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "worktree.inspect#1", "boom");
     let dialog = koko.shell.worktree.as_ref().unwrap();
     assert!(dialog.busy);
     assert!(dialog.error.is_empty());
@@ -346,7 +346,7 @@ fn stale_usage_summary_drops() {
     );
     assert!(koko.shell.usage.buckets.is_empty());
     assert!(koko.shell.usage.loading);
-    koko.shell_on_surface_failed("usage.summary#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "usage.summary#1", "boom");
     assert!(koko.shell.usage.loading);
     assert!(koko.shell.usage.error.is_empty());
     koko.shell_on_surface(

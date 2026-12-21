@@ -774,7 +774,7 @@ impl Koko {
                     } else if tag.starts_with("onboarding.") {
                         self.onboarding_surface_failed(&tag, &message);
                     } else {
-                        frames.extend(self.shell_on_surface_failed(&tag, &message));
+                        frames.extend(self.shell_on_surface_failed(store, &tag, &message));
                     }
                     self.announce();
                 }

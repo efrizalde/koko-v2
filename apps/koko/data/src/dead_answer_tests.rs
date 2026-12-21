@@ -10,7 +10,11 @@
 //! archive superseded the first's failure), the undo
 //! (bar/row cleared at ask time), the per-project update
 //! (its tag matched no failure arm), and the onboarding
-//! direct sign-in.
+//! direct sign-in. Likewise the terminal surfaces:
+//! create/list/input/subscribe failures folded nowhere
+//! (a refused input lost the typed line with the cleared
+//! box, a refused subscribe left a tab no output would
+//! ever reach).
 
 use super::*;
 
@@ -87,9 +91,9 @@ fn merge_pr_answer_toasts_once_and_drops_cached_detail() {
     assert!(koko.pr_details.contains_key(&("p1".to_string(), 8)));
     // A stale failure paints no error; the other PR's
     // failure does.
-    koko.shell_on_surface_failed(&stale, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
     assert!(koko.shell.changes.status_error.is_empty());
-    koko.shell_on_surface_failed(&other, "not mergeable");
+    koko.shell_on_surface_failed(&Store::default(), &other, "not mergeable");
     assert_eq!(
         koko.shell.changes.status_error,
         "Unable to merge pull request: not mergeable"
@@ -130,9 +134,9 @@ fn worktree_remove_answer_must_be_current_and_name_the_child() {
     );
     // Failure surfaces instead of vanishing; a stale one
     // paints nothing.
-    koko.shell_on_surface_failed(&stale, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
     assert!(koko.shell.changes.status_error.is_empty());
-    koko.shell_on_surface_failed(&current, "worktree is dirty");
+    koko.shell_on_surface_failed(&Store::default(), &current, "worktree is dirty");
     assert_eq!(
         koko.shell.changes.status_error,
         "Unable to remove worktree: worktree is dirty"
@@ -145,13 +149,13 @@ fn optimistic_mutation_failures_resync_from_the_daemon() {
     koko.selected_id = Some("t1".to_string());
     // Project remove failed after the row was dropped
     // locally: refetch the project list.
-    let frames = koko.shell_on_surface_failed("projects.remove", "boom");
+    let frames = koko.shell_on_surface_failed(&Store::default(), "projects.remove", "boom");
     assert!(
         frames.iter().any(|frame| frame.contains("projects.list")),
         "{frames:?}"
     );
     // Task stop failed: refetch the task list.
-    let frames = koko.shell_on_surface_failed("tasks.stop", "boom");
+    let frames = koko.shell_on_surface_failed(&Store::default(), "tasks.stop", "boom");
     assert!(
         frames.iter().any(|frame| frame.contains("tasks.list")),
         "{frames:?}"
@@ -159,7 +163,7 @@ fn optimistic_mutation_failures_resync_from_the_daemon() {
     assert!(koko.shell.tasks_loading);
     // Terminal close failed after the tab was dropped
     // locally: re-list so the live terminal re-registers.
-    let frames = koko.shell_on_surface_failed("terminals.close", "boom");
+    let frames = koko.shell_on_surface_failed(&Store::default(), "terminals.close", "boom");
     assert!(
         frames.iter().any(|frame| frame.contains("terminals.list")),
         "{frames:?}"
@@ -269,7 +273,7 @@ fn archive_failure_resyncs_and_other_threads_archive_supersedes_nothing() {
         "threads.archive:t2#{}",
         koko.shell.surface_generations["threads.archive:t2"]
     );
-    let frames = koko.shell_on_surface_failed(&archive_t1, "boom");
+    let frames = koko.shell_on_surface_failed(&Store::default(), &archive_t1, "boom");
     assert!(
         frames.iter().any(|frame| frame.contains("threads.list")),
         "{frames:?}"
@@ -321,7 +325,7 @@ fn unarchive_failure_keeps_bar_and_row_and_says_why() {
         "threads.unarchive:t1#{}",
         koko.shell.surface_generations["threads.archive:t1"]
     );
-    koko.shell_on_surface_failed(&unarchive, "still running");
+    koko.shell_on_surface_failed(&Store::default(), &unarchive, "still running");
     assert!(koko.shell.archived_selected.is_some());
     assert_eq!(koko.shell.archived.rows.len(), 1);
     assert_eq!(koko.shell.archived.error, "still running");
@@ -349,12 +353,12 @@ fn projects_update_failure_resyncs_the_optimistic_edit() {
     // no failure arm, so a refused edit stayed painted.
     let stale = koko.tagged_surface("projects.update:p1");
     let current = koko.tagged_surface("projects.update:p1");
-    let frames = koko.shell_on_surface_failed(&stale, "boom");
+    let frames = koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
     assert!(
         frames.is_empty(),
         "stale failure resyncs nothing: {frames:?}"
     );
-    let frames = koko.shell_on_surface_failed(&current, "name taken");
+    let frames = koko.shell_on_surface_failed(&Store::default(), &current, "name taken");
     assert!(
         frames.iter().any(|frame| frame.contains("projects.list")),
         "{frames:?}"
@@ -374,4 +378,198 @@ fn onboarding_sign_in_failure_toasts_and_stale_drops() {
     koko.onboarding_surface_failed(&current, "no browser");
     assert_eq!(koko.onboarding.toasts.len(), 1);
     assert_eq!(koko.onboarding.toasts[0].title, "Unable to sign in");
+}
+
+fn terminal(id: &str) -> shell_ui::TerminalUi {
+    shell_ui::TerminalUi {
+        id: id.to_string(),
+        thread_id: "t1".to_string(),
+        title: "Terminal".to_string(),
+        lines: Vec::new(),
+        partial: String::new(),
+        running: true,
+        input: String::new(),
+    }
+}
+
+#[test]
+fn terminal_create_failure_toasts_resyncs_and_stale_drops() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    // A superseded create's failure stays silent: the
+    // newer ask owns the surface.
+    let stale = koko.tagged_surface("terminals.create");
+    let current = koko.tagged_surface("terminals.create");
+    let frames = koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
+    assert!(frames.is_empty(), "{frames:?}");
+    assert!(koko.shell.toasts.is_empty());
+    // The current create's failure toasts and resyncs;
+    // no phantom terminal was registered.
+    let frames = koko.shell_on_surface_failed(&Store::default(), &current, "no shell");
+    assert!(
+        frames.iter().any(|frame| frame.contains("terminals.list")),
+        "{frames:?}"
+    );
+    assert!(koko.shell.terminals.is_empty());
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(koko.shell.toasts[0].title, "Unable to create terminal");
+    assert_eq!(koko.shell.toasts[0].body, "no shell");
+}
+
+#[test]
+fn terminal_create_answer_without_a_terminal_toasts() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    // A success answer naming no terminal opens nothing;
+    // it used to fold silently, so the press looked
+    // ignored.
+    let current = koko.tagged_surface("terminals.create");
+    let frames = koko.shell_on_surface(&store, &current, &json!({"id": "  "}));
+    assert!(frames.is_empty(), "{frames:?}");
+    assert!(koko.shell.terminals.is_empty());
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(koko.shell.toasts[0].title, "Unable to create terminal");
+    // A superseded create's empty answer stays silent:
+    // the newer ask owns the surface.
+    let stale = koko.tagged_surface("terminals.create");
+    let _newer = koko.tagged_surface("terminals.create");
+    koko.shell_on_surface(&store, &stale, &json!({"id": "  "}));
+    assert_eq!(koko.shell.toasts.len(), 1);
+}
+
+#[test]
+fn terminal_input_failure_restores_the_line_and_toasts() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let mut term = terminal("term1");
+    term.input = "cargo test".to_string();
+    koko.shell.terminals = vec![term];
+    let frames = koko.shell_terminal_send();
+    assert_eq!(frames.len(), 1);
+    assert!(frames[0].contains("terminals.input"), "{frames:?}");
+    assert!(
+        koko.shell.terminals[0].input.is_empty(),
+        "box clears at send"
+    );
+    assert_eq!(koko.shell.terminal_pending_inputs.len(), 1);
+    let tag = koko
+        .shell
+        .terminal_pending_inputs
+        .keys()
+        .next()
+        .unwrap()
+        .clone();
+    // The refusal restores the typed line and says why,
+    // instead of the command vanishing with the box.
+    koko.shell_on_surface_failed(&store, &tag, "terminal is closed");
+    assert_eq!(koko.shell.terminals[0].input, "cargo test");
+    assert!(koko.shell.terminal_pending_inputs.is_empty());
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(koko.shell.toasts[0].title, "Terminal input not sent");
+    assert_eq!(koko.shell.toasts[0].body, "terminal is closed");
+}
+
+#[test]
+fn terminal_input_failure_keeps_newer_typing_and_names_unsent() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    let mut term = terminal("term1");
+    term.input = "rm -rf build".to_string();
+    koko.shell.terminals = vec![term];
+    // Two sends: each is its own ask, so the first
+    // refusal surfaces even after the second send.
+    koko.shell_terminal_send();
+    koko.shell.terminals[0].input = "ls".to_string();
+    koko.shell_terminal_send();
+    assert_eq!(koko.shell.terminal_pending_inputs.len(), 2);
+    let mut tags: Vec<String> = koko.shell.terminal_pending_inputs.keys().cloned().collect();
+    tags.sort();
+    // The second send landing drops only its own stash.
+    koko.shell_on_surface(&store, &tags[1], &json!({}));
+    assert_eq!(koko.shell.terminal_pending_inputs.len(), 1);
+    assert!(koko.shell.toasts.is_empty());
+    // Newer typing in the box is not clobbered by the
+    // first refusal; the unsent line rides the toast.
+    koko.shell.terminals[0].input = "git status".to_string();
+    koko.shell_on_surface_failed(&store, &tags[0], "boom");
+    assert_eq!(koko.shell.terminals[0].input, "git status");
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(koko.shell.toasts[0].body, "boom Unsent: rm -rf build");
+}
+
+#[test]
+fn terminal_subscribe_failure_marks_buffer_and_toasts() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    // Creation registers the terminal and asks to
+    // subscribe, tagged per terminal.
+    let create = koko.tagged_surface("terminals.create");
+    let frames = koko.shell_on_surface(
+        &store,
+        &create,
+        &json!({"id": "term1", "thread_id": "t1", "command": "sh", "running": true}),
+    );
+    assert_eq!(frames.len(), 1, "{frames:?}");
+    assert!(frames[0].contains("terminals.subscribe"), "{frames:?}");
+    let subscribe = koko.tagged_surface("terminals.subscribe:term1");
+    // A superseded subscribe's failure marks nothing.
+    let stale = subscribe;
+    let current = koko.tagged_surface("terminals.subscribe:term1");
+    koko.shell_on_surface_failed(&store, &stale, "boom");
+    assert!(koko.shell.terminals[0].lines.is_empty());
+    assert!(koko.shell.toasts.is_empty());
+    // The current failure marks the buffer (no output
+    // will arrive) and toasts; the terminal itself is
+    // not faked dead.
+    koko.shell.terminals[0].partial = "prompt$".to_string();
+    koko.shell_on_surface_failed(&store, &current, "unknown terminal");
+    assert!(koko.shell.terminals[0].running);
+    assert!(
+        koko.shell.terminals[0]
+            .lines
+            .iter()
+            .any(|line| line.contains("Unable to subscribe to terminal output: unknown terminal")),
+        "{:?}",
+        koko.shell.terminals[0].lines
+    );
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(
+        koko.shell.toasts[0].title,
+        "Unable to subscribe to terminal"
+    );
+    // A subscribe failure for a terminal closed since
+    // the ask surfaces nothing.
+    let ghost = koko.tagged_surface("terminals.subscribe:ghost");
+    koko.shell_on_surface_failed(&store, &ghost, "boom");
+    assert_eq!(koko.shell.toasts.len(), 1);
+}
+
+#[test]
+fn terminal_list_and_close_failures_toast_and_keep_cache() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    koko.shell.terminals = vec![terminal("term1")];
+    // A failed list keeps the cached terminals and says
+    // so, instead of reading as an empty list.
+    let list = koko.tagged_surface("terminals.list");
+    let frames = koko.shell_on_surface_failed(&store, &list, "boom");
+    assert!(frames.is_empty(), "{frames:?}");
+    assert_eq!(koko.shell.terminals.len(), 1);
+    assert_eq!(koko.shell.toasts.len(), 1);
+    assert_eq!(koko.shell.toasts[0].title, "Unable to load terminals");
+    // A failed close toasts and resyncs (the resync
+    // alone left the reappearing terminal unexplained).
+    let frames = koko.shell_on_surface_failed(&store, "terminals.close", "still running");
+    assert!(
+        frames.iter().any(|frame| frame.contains("terminals.list")),
+        "{frames:?}"
+    );
+    assert_eq!(koko.shell.toasts.len(), 2);
+    assert_eq!(koko.shell.toasts[1].title, "Unable to close terminal");
+    assert_eq!(koko.shell.toasts[1].body, "still running");
 }

@@ -79,7 +79,7 @@ fn stale_coordinator_open_does_not_consume_newer_pending() {
         &json!({"thread": {"id": "t-winner-1", "title": "Coord"}, "created": false}),
     );
     assert!(frames.is_empty(), "{frames:?}");
-    koko.shell_on_surface_failed(&stale, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
     let kept = koko.shell.coord_pending.as_ref().unwrap();
     assert_eq!(kept.project_id, "p2");
     assert_eq!(kept.opening_text, "second");
@@ -109,7 +109,7 @@ fn stale_coordinator_switch_and_setup_share_one_slot() {
         &stale_switch,
         &json!({"id": "t-switched", "title": "Coord"}),
     );
-    koko.shell_on_surface_failed(&stale_switch, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_switch, "boom");
     assert!(koko.threads.is_empty());
     assert!(koko.shell.coord_error.is_empty());
     assert_eq!(koko.selected_id.as_deref(), Some("t0"));
@@ -124,7 +124,7 @@ fn stale_coordinator_switch_and_setup_share_one_slot() {
         &abandoned,
         &json!({"id": "t-late", "title": "Coord"}),
     );
-    koko.shell_on_surface_failed(&abandoned, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &abandoned, "boom");
     assert_eq!(koko.selected_id.as_deref(), Some("t-elsewhere"));
     assert!(koko.shell.coord_error.is_empty());
     assert!(!koko.threads.iter().any(|thread| thread.id == "t-late"));
@@ -151,7 +151,7 @@ fn stale_sessions_resume_after_close_and_reopen_drops() {
         &stale,
         &json!({"id": "t-resumed-old", "title": "Old"}),
     );
-    koko.shell_on_surface_failed(&stale, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale, "boom");
     assert!(koko.shell.sessions.open);
     assert!(koko.shell.sessions.dialog.opening);
     assert!(koko.shell.sessions.error.is_empty());
@@ -190,7 +190,7 @@ fn stale_space_answer_does_not_take_replaced_entry() {
     // settle the rename's sending flag.
     let frames = koko.shell_on_surface(&store, &stale_create, &json!({"id": "s-old"}));
     assert!(frames.is_empty(), "{frames:?}");
-    koko.shell_on_surface_failed(&stale_create, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_create, "boom");
     let entry = koko.shell.new_space.as_ref().unwrap();
     assert_eq!(entry.project_id, "p2");
     assert!(entry.sending);
@@ -231,7 +231,7 @@ fn stale_fork_confirm_and_note_after_close_and_reopen_drop() {
         &stale_confirm,
         &json!({"id": "t-forked-old", "title": "Fork"}),
     );
-    koko.shell_on_surface_failed(&stale_confirm, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_confirm, "boom");
     let fork = koko.shell.fork.as_ref().unwrap();
     assert_eq!(fork.thread_id, "t2");
     assert!(fork.note.is_empty());
@@ -312,7 +312,7 @@ fn stale_pr_commit_and_release_do_not_clear_newer_busy() {
     let stale_pr = koko.tagged_surface("github.pr.create");
     koko.shell.changes.pr_busy = true;
     let pr = koko.tagged_surface("github.pr.create");
-    koko.shell_on_surface_failed(&stale_pr, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_pr, "boom");
     assert!(koko.shell.changes.pr_busy);
     assert!(koko.shell.changes.status_error.is_empty());
     koko.shell_on_surface(&store, &stale_pr, &json!({"number": 3}));
@@ -327,7 +327,7 @@ fn stale_pr_commit_and_release_do_not_clear_newer_busy() {
     koko.shell.changes.commit_busy = true;
     let commit = koko.tagged_surface("dock.commit");
     let toasts = koko.shell.toasts.len();
-    koko.shell_on_surface_failed(&stale_commit, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_commit, "boom");
     koko.shell_on_surface(&store, &stale_commit, &json!({"message": "old"}));
     assert!(koko.shell.changes.commit_busy);
     assert!(koko.shell.changes.status_error.is_empty());
@@ -340,7 +340,7 @@ fn stale_pr_commit_and_release_do_not_clear_newer_busy() {
     let stale_release = koko.tagged_surface("threads.release");
     let release = koko.tagged_surface("threads.release");
     let toasts = koko.shell.toasts.len();
-    koko.shell_on_surface_failed(&stale_release, "boom");
+    koko.shell_on_surface_failed(&Store::default(), &stale_release, "boom");
     koko.shell_on_surface(&store, &stale_release, &json!({}));
     assert!(koko.shell.pending_release);
     assert_eq!(koko.shell.toasts.len(), toasts);
