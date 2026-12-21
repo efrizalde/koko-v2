@@ -209,6 +209,12 @@ impl Koko {
         // never answer; their counts must not stale the
         // first ask after reconnect.
         self.m8_detail_asks.clear();
+        // Cleared searches' in-flight answers died too;
+        // their stale flags must not drop the first
+        // answer after reconnect.
+        self.search_stale_answer = false;
+        self.m8_note_search_stale_answer = false;
+        self.shell.find.stale_answer = false;
         self.refresh_in_flight = false;
         self.git_graph_loading = false;
         self.m8.git_log_page_failed();
@@ -783,6 +789,13 @@ impl Koko {
                 }
             }
             LinkEvent::NotesSearch(hits) => {
+                // The cleared query's in-flight answer: it
+                // must not repopulate the search (or clear
+                // an error since raised).
+                if std::mem::take(&mut self.m8_note_search_stale_answer) {
+                    self.announce();
+                    return true;
+                }
                 self.m8_note_search = dedupe_by_id(hits.results.clone(), |hit| &mut hit.id);
                 self.m8_note_search_pending = false;
             }

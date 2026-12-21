@@ -521,6 +521,10 @@ impl Koko {
         self.shell.find.jump_key.clear();
         self.shell.find.pending_jump = false;
         if query.is_empty() {
+            // No new ask issues, so an answer still in
+            // flight would repopulate the cleared find;
+            // invalidate it here.
+            self.shell.find.stale_answer = true;
             return Vec::new();
         }
         self.shell_find_search()
@@ -564,6 +568,7 @@ impl Koko {
             to_at: None,
         };
         let value = serde_json::to_value(&params).unwrap_or(Json::Null);
+        self.shell.find.stale_answer = false;
         self.link
             .call_m8(koko_protocol::projects::methods::THREADS_FIND, value)
             .send

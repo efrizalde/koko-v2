@@ -351,18 +351,21 @@ impl WorktreeInspection {
                 .get("ignored_files")
                 .and_then(Json::as_u64)
                 .unwrap_or(0),
-            blockers: result
-                .get("blockers")
-                .and_then(Json::as_array)
-                .map(|items| {
+            // A present-but-unreadable blockers field names
+            // blockers this build cannot read; defaulting
+            // to none would enable removal past them.
+            blockers: match result.get("blockers") {
+                None => Vec::new(),
+                Some(Json::Array(items)) => {
                     let mut seen = std::collections::HashSet::new();
                     items
                         .iter()
                         .filter_map(|item| item.as_str().and_then(crate::canonical_id))
                         .filter(|blocker| seen.insert(blocker.clone()))
                         .collect()
-                })
-                .unwrap_or_default(),
+                }
+                Some(_) => vec!["Removal blockers could not be read.".to_string()],
+            },
             eligible: result
                 .get("eligible")
                 .and_then(Json::as_bool)
