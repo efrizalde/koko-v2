@@ -1639,6 +1639,49 @@ fn mention_items_plugins_rank_and_skip_disabled() {
 }
 
 #[test]
+fn mention_items_plugin_ties_break_by_name_then_path() {
+    // Equal scores (empty query) must not list in daemon
+    // order: tied plugins order by name, then path, so the
+    // popover cannot flip rows between reads.
+    let plugin = |name: &str, path: &str| {
+        let mut item = skill(name, path);
+        item.scope = SkillScope::Plugin;
+        item
+    };
+    let draft = ComposerDraft::default();
+    let refs = DraftRefs::default();
+    for skills in [
+        vec![
+            plugin("beta", "/plugins/beta"),
+            plugin("alpha", "/plugins/zeta"),
+            plugin("alpha", "/plugins/alpha"),
+        ],
+        vec![
+            plugin("alpha", "/plugins/alpha"),
+            plugin("alpha", "/plugins/zeta"),
+            plugin("beta", "/plugins/beta"),
+        ],
+    ] {
+        let items = mention_items("", AtFilter::Plugins, &[], &[], &skills, &draft, &refs);
+        let keys: Vec<(&str, &str)> = items
+            .iter()
+            .map(|item| match &item.action {
+                CompletionAction::Plugin { name, path, .. } => (name.as_str(), path.as_str()),
+                other => panic!("expected plugin row, got {other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                ("alpha", "/plugins/alpha"),
+                ("alpha", "/plugins/zeta"),
+                ("beta", "/plugins/beta"),
+            ]
+        );
+    }
+}
+
+#[test]
 fn secret_range_is_half_open_on_the_value() {
     let anthropic = format!("sk-ant-api03-{}", fake_key(88, 7));
     let text = format!("xx {anthropic} yy");

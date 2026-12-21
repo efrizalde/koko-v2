@@ -2417,3 +2417,42 @@ fn user_message_parts_fold_blank_and_padded_edges() {
     .unwrap();
     assert_eq!(system_row_text(&system), Some("ran".to_string()));
 }
+
+#[test]
+fn prepend_page_equal_seq_order_is_deterministic() {
+    let user = |id: &str, seq: i64| {
+        json!({"role": "user", "id": id, "turn_id": "turn1", "seq": seq,
+               "message": {"parts": [{"type": "text", "text": id}]},
+               "at": "2026-12-09T06:00:00Z"})
+    };
+    // Equal seqs are corrupt, but the merge must not order
+    // them by hash-map iteration: the same set lists the
+    // same way however the page and snapshot split it.
+    let mut a = TranscriptState::new("t1");
+    a.seed(&snapshot(&[user("m3", 5), user("m1", 5)], 5));
+    a.prepend_page(&snapshot(&[user("m2", 5), user("m0", 5)], 5));
+    let mut b = TranscriptState::new("t1");
+    b.seed(&snapshot(&[user("m0", 5), user("m2", 5)], 5));
+    b.prepend_page(&snapshot(&[user("m1", 5), user("m3", 5)], 5));
+    let ids = |state: &TranscriptState| state.blocks.iter().map(Block::id).collect::<Vec<_>>();
+    assert_eq!(ids(&a), ["user:m0", "user:m1", "user:m2", "user:m3"]);
+    assert_eq!(ids(&a), ids(&b));
+}
+
+#[test]
+fn assistant_block_id_escapes_segment_separator() {
+    // `x#1` segment 0 and `x` segment 1 are distinct blocks:
+    // their stable ids must not collide (dedupe/disclosure
+    // key on this string), while ordinary ids keep the
+    // established `id#segment` spelling.
+    let mut hashed = assistant_block("turn1", 1, "x#1", "a", None);
+    let mut plain = assistant_block("turn1", 2, "x", "b", None);
+    if let Block::Assistant { segment, .. } = &mut plain {
+        *segment = 1;
+    }
+    assert_ne!(hashed.id(), plain.id());
+    if let Block::Assistant { segment, .. } = &mut hashed {
+        *segment = 2;
+    }
+    assert_eq!(assistant_block("turn1", 3, "x", "c", None).id(), "x#0");
+}

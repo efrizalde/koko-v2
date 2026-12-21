@@ -33,7 +33,11 @@ impl TranscriptState {
             .iter()
             .filter_map(entry_to_block)
             .collect();
-        self.blocks.sort_by_key(Block::seq);
+        // Equal seqs tie-break by block id, matching
+        // `prepend_page`, so the same set orders the same
+        // however it was paged in.
+        self.blocks
+            .sort_by(|a, b| a.seq().cmp(&b.seq()).then_with(|| a.id().cmp(&b.id())));
         // A last_seq past i64::MAX arrives as a u64 JSON
         // number; saturate instead of reading it as 0 (which
         // would rewind the paging cursor to the beginning).
@@ -113,7 +117,10 @@ impl TranscriptState {
             }
         }
         let mut blocks: Vec<Block> = merged.into_values().chain(anonymous).collect();
-        blocks.sort_by_key(Block::seq);
+        // Equal seqs tie-break by block id: identified
+        // blocks arrive via a hash map, so seq alone would
+        // order them by hash iteration.
+        blocks.sort_by(|a, b| a.seq().cmp(&b.seq()).then_with(|| a.id().cmp(&b.id())));
         self.blocks = blocks;
         self.next_before_seq = snapshot.next_before_seq;
         self.page_in_flight = None;

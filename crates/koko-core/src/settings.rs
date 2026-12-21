@@ -708,6 +708,10 @@ pub fn account_rows(accounts: &[AccountSummary], mask: PrivacyMask) -> Vec<Accou
             .cmp(&b.kind)
             .then(b.is_default.cmp(&a.is_default))
             .then(a.name.cmp(&b.name))
+            // Instance is the identity left when names tie:
+            // rows must not flip with daemon order.
+            .then(a.instance.cmp(&b.instance))
+            .then(a.detail.cmp(&b.detail))
     });
     rows
 }
@@ -1037,6 +1041,29 @@ mod tests {
         assert_eq!(rows[0].detail, "Pro");
         assert_eq!(rows[1].name, "Home");
         assert_eq!(rows[1].detail, "Plus");
+    }
+
+    #[test]
+    fn account_rows_tie_break_by_instance() {
+        // Same kind, default flag, and name: the instance is
+        // the identity left, so rows cannot flip with daemon
+        // order between reads.
+        let account = |instance: &str| {
+            json!({"provider": {"kind": "codex", "instance": instance},
+                   "name": "Work", "status": "signed_in", "is_default": false})
+        };
+        for accounts in [
+            vec![account("b"), account("a")],
+            vec![account("a"), account("b")],
+        ] {
+            let accounts: Vec<AccountSummary> =
+                serde_json::from_value(json!(accounts)).expect("accounts");
+            let instances: Vec<String> = account_rows(&accounts, PrivacyMask::default())
+                .into_iter()
+                .map(|row| row.instance)
+                .collect();
+            assert_eq!(instances, ["a", "b"]);
+        }
     }
 
     #[test]
