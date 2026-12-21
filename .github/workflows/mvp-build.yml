@@ -353,6 +353,8 @@ jobs:
           cargo test --locked --release -p exact-linux --test pictures symbol
           cargo test --locked --release -p exact-linux --test pictures current_color
           cargo test --locked --release -p exact-windows --lib images::tests::an_http_image_fetches_then_caches
+          cargo test --locked --release -p exact-windows --lib redirect_targets_follow_the_policy
+          cargo test --locked --release -p exact-windows --lib an_http_image_follows_redirects_within_caps
           cargo test --locked --release -p exact-linux --test pixels a_native_painter_is_offered
           cargo test --locked --release -p exact-windows-editor authored_pitch
           cargo test --locked --release -p exact-windows-editor caret_advance
