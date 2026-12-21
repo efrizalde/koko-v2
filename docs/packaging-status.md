@@ -284,9 +284,11 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-76 audit at
-integration `aa73c17` (CI run 50843183185 success
-all 10 jobs); earlier round-75 audit at `40a206a`,
+fork-tests wired `5dfaffa`; round-77 audit at
+integration `8e1ba72` (CI run 50850054291 success
+all 10 jobs); earlier round-76 audit at `aa73c17`,
+CI run 50843183185 success all 10 jobs; earlier
+round-75 audit at `40a206a`,
 CI run 50833734044 (9/10 pass, macOS job failed
 with no runner/steps after 15m queue, rerun
 requested); earlier round-74
@@ -308,6 +310,22 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 104 merged at `8e1ba72` — docs76 `ed2cc46`,
+tests88 `c9d2406` (editor saves settle only on
+their own answer; data 914 tests),
+testscore78 `1762a63` (mask plist, tuple, digest,
+pgpass secret forms; core 661),
+quality50 `ef1177c` (escaped YAML keys decoded in
+perf coverage; test-scripts 1362);
+transcript-delta `373199a` (spacer, bubble pitch,
+icon size/colour) already landed in round 103,
+transcript parity still not re-captured after it
+(last seeded ~85.5% remains the largest gap);
+CI run 50850054291 success all 10 jobs at
+`8e1ba72`; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 103 merged at `aa73c17` — docs75 `eb1385a`,
 tests87 `7866b5f` (uploads settle by copy path, not
 reused label; data 902->907 on its branch),

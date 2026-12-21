@@ -796,7 +796,22 @@ composer ~93.5, model picker ~90.5-91.3),
 transcript ~85.5% largest gap; device test still
 zero, unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at `8e1ba72` (round 104
+merged — docs76 `ed2cc46`, tests88 `c9d2406`
+editor saves settle only on their own answer,
+data 914; testscore78 `1762a63` mask plist,
+tuple, digest, pgpass secret forms, core 661;
+quality50 `ef1177c` escaped YAML keys decoded in
+perf coverage, test-scripts 1362; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50850054291 success all
+10 jobs at `8e1ba72`; latest seeded Geist numbers
+are still the pre-delta ones (sidebar ~94.6,
+transcript ~85.5, composer ~93.5, model picker
+~90.5-91.3), transcript ~85.5% largest gap;
+device test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
