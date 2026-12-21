@@ -160,14 +160,14 @@ fn transcript_value_table_cells_and_spacer_height() {
     let body: Vec<&str> = table[1].cells.iter().map(|c| c.text.as_str()).collect();
     assert_eq!(body, ["alpha", "3"]);
     // Non-table rows carry no cells; the tail spacer reserves
-    // composer room (196 + overlay extra, idle here).
+    // composer room (188 + overlay extra, idle here).
     assert!(
         rows.iter()
             .filter(|r| r.kind != "tablerow")
             .all(|r| r.cells.is_empty())
     );
     let spacer = rows.iter().find(|r| r.kind == "spacer").unwrap();
-    assert_eq!(spacer.height, 196.0);
+    assert_eq!(spacer.height, 188.0);
     assert!(
         rows.iter()
             .filter(|r| r.kind != "spacer")

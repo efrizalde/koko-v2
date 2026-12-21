@@ -230,7 +230,7 @@ impl Koko {
         let mut missing = None;
         // Bottom spacer room: the composer floats over the tail;
         // the request stack and queue tray float with it.
-        let spacer_height = 196.0 + self.composer_overlay_extra();
+        let spacer_height = 188.0 + self.composer_overlay_extra();
         // Find highlights: hit block seq -> current hit offset
         // in that block. Rows of a hit block render word
         // segments with painted matches (atoms do not paint on

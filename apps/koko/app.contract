@@ -2408,7 +2408,7 @@ component Koko
                                     button press=transcriptAction("retry-earlier", "", r.key) testId="earlier-retry" height="24px" border-radius="8px" background-color="fill.hover" border="none" padding="0 10px"
                                       text r.extra font-size="12px"
                               elif r.kind == "spacer"
-                                column height=(r.height > 0 ? `${r.height}px` : "196px")
+                                column height=(r.height > 0 ? `${r.height}px` : "188px")
                               elif r.kind == "date"
                                 row display="flex" align-items="center" gap=12 padding="16px 0" testId="date-sep"
                                   column flex=1 height="1px" background-color="border.hairline"
@@ -2430,39 +2430,39 @@ component Koko
                               elif r.kind == "caption"
                                 text r.text color="text.tertiary" font-size="12px" padding="2px 0 6px 0" testId="code-caption"
                               elif r.kind == "user"
-                                column display="flex" flex-direction="column" align-items="flex-end" position="relative" padding="2px 0 17px 0" testId="user-bubble-wrap"
+                                column display="flex" flex-direction="column" align-items="flex-end" position="relative" padding="2px 0 14px 0" testId="user-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
                                       for name in r.detail.slice(0, 8192).split("\n") key=name
                                         row height="28px" border-radius="14px" border="1px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
-                                          image "symbol:document" width="15px" height="15px"
+                                          image "symbol:document" color="text.tertiary" width="15px" height="15px"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.bubble" border-radius="12.8px" padding="6px 12px" testId="user-bubble"
                                     if r.findSegs.length > 0
                                       row display="flex" flex-wrap="wrap" testId="user-text"
                                         for seg, si in r.findSegs key=si
-                                          text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
+                                          text seg.text markup="markdown" font-size="14px" line-height="23px" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                     else
-                                      text r.text font-size="14px" line-height="20px" testId="user-text"
+                                      text r.text font-size="14px" line-height="23px" testId="user-text"
                                   if hoveredRow == r.key
                                     row display="flex" align-items="center" justify-content="flex-end" gap=4 height="28px" position="absolute" right="0" bottom="-25px" z-index=5 testId="user-footer"
                                       text r.meta color="text.tertiary" font-size="11px" testId="user-footer-time"
                                       if r.canCopy
                                         button press=copyRow(r.detailText) testId="user-copy" aria-label="Copy" width="24px" height="24px" background-color="transparent" border="none"
-                                          image "symbol:copy" width="15px" height="15px"
+                                          image "symbol:copy" color="text.tertiary" width="15px" height="15px"
                                       if r.canSave
                                         button press=transcriptAction("save-note", "", r.key) testId="user-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
-                                          image "symbol:bookmark" width="15px" height="15px"
+                                          image "symbol:bookmark" color="text.tertiary" width="15px" height="15px"
                               elif r.kind == "pendinguser"
-                                column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 17px 0" opacity=0.7 testId="pending-bubble-wrap"
+                                column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 14px 0" opacity=0.7 testId="pending-bubble-wrap"
                                   if r.detail != ""
                                     row display="flex" gap=8 padding="0 0 6px 0"
                                       for name in r.detail.slice(0, 8192).split("\n") key=name
                                         row height="28px" border-radius="14px" border="1px solid" border-color="border.hairline" padding="0 10px" display="flex" align-items="center" gap=6
-                                          image "symbol:document" width="15px" height="15px"
+                                          image "symbol:document" color="text.tertiary" width="15px" height="15px"
                                           text name font-size="12px"
                                   column max-width="80%" background-color="surface.bubble" border-radius="12.8px" padding="6px 12px" testId="pending-bubble"
-                                    text r.text testId="pending-text"
+                                    text r.text font-size="14px" line-height="23px" testId="pending-text"
                               elif r.kind == "sendfailed"
                                 column display="flex" flex-direction="column" align-items="flex-end" padding="2px 0 8px 0" gap=4 testId="send-failed"
                                   text r.text color="status.red" font-size="12px" text-align="right" testId="send-failed-text"
@@ -2627,9 +2627,9 @@ component Koko
                                     text r.extra color="text.secondary" font-family="family.mono" font-size="11px" testId="code-lang"
                                     column flex=1
                                     button press=toggleDisclosure(r.toggle, r.expanded) testId="code-wrap" aria-label="Toggle wrap" width="24px" height="24px" border-radius="6px" background-color=(r.expanded ? "fill.hover" : "transparent") border="none"
-                                      image "symbol:reorder" width="15px" height="15px"
+                                      image "symbol:reorder" color="text.tertiary" width="15px" height="15px"
                                     button press=copyRow(r.text) testId="code-copy" aria-label="Copy code" width="24px" height="24px" background-color="transparent" border="none"
-                                      image "symbol:copy" width="15px" height="15px"
+                                      image "symbol:copy" color="text.tertiary" width="15px" height="15px"
                                   scroll overflow-y="hidden" padding="2px 10px 8px 10px"
                                     text r.text font-family="family.mono" font-size="13px" white-space=(r.expanded ? "pre-wrap" : "pre") testId="code-text"
                               elif r.kind == "diff"
@@ -2638,7 +2638,7 @@ component Koko
                                     text (r.extra == "" ? "diff" : r.extra) color="text.secondary" font-family="family.mono" font-size="11px"
                                     column flex=1
                                     button press=copyRow(r.text) testId="diff-copy" aria-label="Copy diff" width="24px" height="24px" background-color="transparent" border="none"
-                                      image "symbol:document" width="15px" height="15px"
+                                      image "symbol:document" color="text.tertiary" width="15px" height="15px"
                               elif r.kind == "diffrun"
                                 text r.text font-family="family.mono" font-size="12px" padding="0 10px" background-color=(r.extra == "added" ? "diff.addedBg" : r.extra == "removed" ? "diff.removedBg" : "surface.code") color=(r.extra == "added" ? "status.green" : r.extra == "removed" ? "status.red" : r.extra == "hunk" ? "text.tertiary" : "text.primary") testId="diff-run"
                               elif r.kind == "tablerow"
@@ -2650,7 +2650,7 @@ component Koko
                                 if r.findSegs.length > 0
                                   row display="flex" flex-wrap="wrap" padding="4px 0 0 0" testId="prose"
                                     for seg, si in r.findSegs key=si
-                                      text seg.text markup="markdown" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
+                                      text seg.text markup="markdown" font-size="14px" line-height="23px" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
                                   text r.text markup="markdown" padding="4px 0 0 0" font-size="14px" line-height="23px" testId="prose"
                               elif r.kind == "image"
@@ -2769,9 +2769,9 @@ component Koko
                               elif r.kind == "footer"
                                 row display="flex" align-items="center" gap=8 padding="0 0 10px 0" testId="turn-footer"
                                   button press=copyRow(r.text) testId="footer-copy" aria-label="Copy answer" width="24px" height="24px" background-color="transparent" border="none"
-                                    image "symbol:copy" width="15px" height="15px"
+                                    image "symbol:copy" color="text.tertiary" width="15px" height="15px"
                                   button press=transcriptAction("save-note", "", r.key) testId="footer-save-note" aria-label="Save to note" width="24px" height="24px" background-color="transparent" border="none"
-                                    image "symbol:bookmark" width="15px" height="15px"
+                                    image "symbol:bookmark" color="text.tertiary" width="15px" height="15px"
                                   text r.meta color="text.tertiary" font-size="12px" testId="footer-time"
                               elif r.kind == "divider"
                                 row display="flex" align-items="center" gap=12 padding="12px 0" testId="divider"
@@ -2827,7 +2827,7 @@ component Koko
                         button press=toTranscriptTail testId="scroll-to-bottom" aria-label="Scroll to bottom" width="32px" height="32px" border-radius="999px" background-color="surface.composer" border="1px solid" border-color="border.hairline"
                           svg width="12px" height="12px" viewBox="0 0 24 24"
                             path d="M6 9l6 6 6-6" fill="none" stroke="text.tertiary" stroke-width=2.5 stroke-linecap="round" stroke-linejoin="round"
-                    column position="absolute" left="0" right="0" bottom="0" display="flex" flex-direction="column" align-items="center" padding="0 24px 20px 24px"
+                    column position="absolute" left="0" right="0" bottom="0" display="flex" flex-direction="column" align-items="center" padding="0 24px 17px 24px"
                       if shellArchivedBar.visible
                         column width="736px" max-width="100%" box-sizing="border-box" margin="0 0 8px 0" background-color="surface.popover" border-radius="12px" border="1px solid" border-color="border.hairline" padding="10px 14px" testId="archived-bar"
                           row display="flex" align-items="center" gap=8
@@ -3307,9 +3307,9 @@ component Koko
                               text composer.feedback color="status.red" font-size="12px" testId="composer-feedback"
                             row display="flex" align-items="center" gap=6
                               button press=toggleAddMenu testId="thread-composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                                image "symbol:add" width="15px" height="15px"
+                                image "symbol:add" color="text.secondary" width="15px" height="15px"
                               button press=stashToggle testId="stash-toggle" aria-label="Stash prompt" height="28px" border-radius="999px" background-color="transparent" border="none" padding="0 6px" display="flex" align-items="center" gap=4
-                                image "symbol:document" width="15px" height="15px"
+                                image "symbol:document" color="text.secondary" width="15px" height="15px"
                                 if composer.stashCount > 0
                                   text `${composer.stashCount}` color="text.secondary" font-size="11px" testId="stash-count"
                               button press=togglePermission testId="thread-composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
@@ -3334,7 +3334,7 @@ component Koko
                                     text composer.effortLabel line-clamp=1 max-width="100px" color="text.secondary" font-size="13px" testId="thread-composer-effort-label"
                               button press=toggleModel testId="thread-composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary") width="15px" height="15px"
                                   if !shellDock.open
                                     text composer.modelLabel line-clamp=1 max-width="160px" font-size="13px" testId="thread-composer-model-label"
                                     svg width="12px" height="12px" viewBox="0 0 24 24"
@@ -3688,9 +3688,9 @@ component Koko
                               text composer.feedback color="status.red" font-size="12px" testId="composer-feedback"
                             row display="flex" align-items="center" gap=6
                               button press=toggleAddMenu testId="composer-add" aria-label="Add" width="28px" height="28px" border-radius="999px" background-color="transparent" border="none"
-                                image "symbol:add" width="15px" height="15px"
+                                image "symbol:add" color="text.secondary" width="15px" height="15px"
                               button press=stashToggle testId="stash-toggle" aria-label="Stash prompt" height="28px" border-radius="999px" background-color="transparent" border="none" padding="0 6px" display="flex" align-items="center" gap=4
-                                image "symbol:document" width="15px" height="15px"
+                                image "symbol:document" color="text.secondary" width="15px" height="15px"
                                 if composer.stashCount > 0
                                   text `${composer.stashCount}` color="text.secondary" font-size="11px" testId="stash-count"
                               button press=togglePermission testId="composer-approval" height="28px" border-radius="999px" padding="0 8px" background-color=(permissionOpen ? "fill.selected" : "transparent") border="none"
@@ -3715,7 +3715,7 @@ component Koko
                                     text composer.effortLabel line-clamp=1 max-width="100px" color="text.secondary" font-size="13px" testId="composer-effort-label"
                               button press=toggleModel testId="composer-model" height="28px" border-radius="999px" padding="0 8px" background-color="transparent" border="none"
                                 row display="flex" align-items="center" gap=4
-                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary")
+                                  image (composer.providerKind == "acp" ? "symbol:person" : composer.providerKind == "codex" ? "symbol:search" : "symbol:sparkles") color=(composer.providerKind == "claude-code" ? "provider.claude" : "text.secondary") width="15px" height="15px"
                                   if !shellDock.open
                                     text composer.modelLabel line-clamp=1 max-width="160px" font-size="13px" testId="composer-model-label"
                                     svg width="12px" height="12px" viewBox="0 0 24 24"
