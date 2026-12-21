@@ -418,6 +418,35 @@ count_summary() { # <warning|error>
       }
       return v
     }
+    # Roman-numeral summary value, or 0 when the token is not
+    # a well-formed numeral (a repeated v/l/d, four repeats
+    # of i/x/c/m, or a subtractive pair outside iv/ix/xl/xc/
+    # cd/cm): "warnings: V" read as the one diagnostic the
+    # colon spelling counts, so five passed a ceiling of 1.
+    function romanval(s,   v, i, c, n, prev, run) {
+      v = 0; prev = 0; run = 0
+      for (i = length(s); i >= 1; i--) {
+        c = substr(s, i, 1)
+        n = (c == "i") ? 1 : (c == "v") ? 5 : (c == "x") ? 10 : \
+            (c == "l") ? 50 : (c == "c") ? 100 : \
+            (c == "d") ? 500 : 1000
+        if (n < prev) {
+          if (!((n == 1 && (prev == 5 || prev == 10)) || \
+                (n == 10 && (prev == 50 || prev == 100)) || \
+                (n == 100 && (prev == 500 || prev == 1000))))
+            return 0
+          v -= n; run = 0
+        } else {
+          run = (n == prev) ? run + 1 : 1
+          if (run > 3) return 0
+          if (run > 1 && (n == 5 || n == 50 || n == 500))
+            return 0
+          v += n
+        }
+        prev = n
+      }
+      return v
+    }
     function parse_num(s,   n, tok, i, total, cur, started) {
       n = split(s, tok, /[^a-z]+/)
       total = 0; cur = 0; started = 0
@@ -481,7 +510,7 @@ count_summary() { # <warning|error>
         rest = substr(rest, RSTART + RLENGTH)
       }
       rest = line
-      while (match(rest, "(^|[^a-z])" word "s?[ \t]+(total|count)[ \t]*[:=][ \t]*([0-9]+)")) {
+      while (match(rest, "(^|[^a-z])" word "s?[ \t]+(total|count|tally)[ \t]*[:=][ \t]*([0-9]+)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
           num = substr(seg, RSTART, RLENGTH)
@@ -501,9 +530,13 @@ count_summary() { # <warning|error>
         rest = substr(rest, RSTART + RLENGTH)
       }
       # "warnings found: 5" is the same summary with the count
-      # after a participle instead of directly after the word.
+      # after a participle instead of directly after the word;
+      # the other participles a summary prints (emitted,
+      # reported, detected, generated, raised, produced,
+      # logged, issued) and the tally label ("warning tally:
+      # 5") counted zero in every labelled form.
       rest = line
-      while (match(rest, "(^|[^a-z])" word "(s|\\(s\\))?[ \t]+found[ \t]*[:=][ \t]*\\(?([0-9]+)")) {
+      while (match(rest, "(^|[^a-z])" word "(s|\\(s\\))?[ \t]+(found|emitted|reported|detected|generated|raised|produced|logged|issued)[ \t]*[:=][ \t]*\\(?([0-9]+)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
           num = substr(seg, RSTART, RLENGTH)
@@ -561,7 +594,7 @@ count_summary() { # <warning|error>
       }
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "(s|\\(s\\))?[ \t]+found[ \t]*[:=][ \t]*" \
+                   "(s|\\(s\\))?[ \t]+(found|emitted|reported|detected|generated|raised|produced|logged|issued)[ \t]*[:=][ \t]*" \
                    "\\(?[ \t]*" num_re "([^a-z]|$)")) {
         v = parse_num(substr(rest, RSTART, RLENGTH))
         if (v > best) best = v
@@ -574,7 +607,7 @@ count_summary() { # <warning|error>
       # spelling passed any ceiling.
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "(s|\\(s\\))?[ \t]+(total|count|found)" \
+                   "(s|\\(s\\))?[ \t]+(total|count|tally|found|emitted|reported|detected|generated|raised|produced|logged|issued)" \
                    "[ \t]*[:=]?[ \t]*(is[ \t]+)?" \
                    num_re "([^a-z]|$)")) {
         v = parse_num(substr(rest, RSTART, RLENGTH))
@@ -756,7 +789,7 @@ count_summary() { # <warning|error>
       }
       rest = line
       while (match(rest, "(^|[^a-z])" word \
-                   "s?[ \t]+(total|count|found)[ \t]+" \
+                   "s?[ \t]+(total|count|tally|found|emitted|reported|detected|generated|raised|produced|logged|issued)[ \t]+" \
                    "(is[ \t]+)?([0-9]+)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
@@ -815,7 +848,7 @@ count_summary() { # <warning|error>
       rest = line
       while (match(rest, "(^|[^a-z])" word \
                    "s?[ \t]*([:=][ \t]*)?\\([ \t]*" \
-                   "(total|count)[ \t]*[:=]?[ \t]*" \
+                   "(total|count|tally)[ \t]*[:=]?[ \t]*" \
                    "([0-9]+)[ \t]*\\)")) {
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+/)) {
@@ -831,6 +864,39 @@ count_summary() { # <warning|error>
         seg = substr(rest, RSTART, RLENGTH)
         if (match(seg, /[0-9]+$/)) {
           num = substr(seg, RSTART, RLENGTH)
+          v = (length(num) > 9) ? 999999999 : num + 0
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # A roman-numeral summary ("warnings: V", "errors:
+      # XII") matched no decimal/spelled pattern and read as
+      # the one diagnostic the colon spelling counts. Plural
+      # only: the singular is a diagnostic message, and
+      # "warning: x" is a message, not ten warnings.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "s[ \t]*[:=][ \t]*([ivxlcdm]+)([^a-z]|$)")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[ivxlcdm]+[^a-z]?$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          sub(/[^ivxlcdm].*$/, "", num)
+          v = romanval(num)
+          if (v > best) best = v
+        }
+        rest = substr(rest, RSTART + RLENGTH)
+      }
+      # A repeat count in words ("warning: x (repeated 5
+      # times)", "warning repeated 5 times: x") is the
+      # "(x5)" summary spelled out; it read as the one
+      # diagnostic printed, so five passed a ceiling of 1.
+      rest = line
+      while (match(rest, "(^|[^a-z])" word \
+                   "[^0-9]*repeated[ \t]+([0-9]+)[ \t]+times")) {
+        seg = substr(rest, RSTART, RLENGTH)
+        if (match(seg, /[0-9]+[ \t]+times$/)) {
+          num = substr(seg, RSTART, RLENGTH)
+          sub(/[^0-9].*$/, "", num)
           v = (length(num) > 9) ? 999999999 : num + 0
           if (v > best) best = v
         }
@@ -870,6 +936,28 @@ fails=$(count_diag fail)
 failures=$(count_diag failure)
 faileds=$(count_diag failed)
 problems=$(count_diag problem)
+# Danger/hazard are the error level in alert vocabularies,
+# and aborted/crash/timeout the verdict a killed check
+# prints: a log in only those spellings passed the ceiling
+# exactly like a problem-only log did.
+dangers=$(count_diag danger)
+hazards=$(count_diag hazard)
+aborteds=$(count_diag aborted)
+crashes=$(count_diag crash)
+timeouts=$(count_diag timeout)
+# A bare verdict with no separator ("check failed", "BUILD
+# FAILED", a lone "FAILED" line) matched no diagnostic
+# spelling, which all want punctuation after the word, and
+# passed the ceiling with zero of everything counted above.
+bare_verdicts=$(printf '%s\n' "$clean" | awk '
+  {
+    line = tolower($0)
+    while (match(line, "(^|[^a-z])(check|build|gate|exact|compilation|tests?)[ \t]+(failed|failure)([^a-z]|$)|^[ \t]*(failed|failure)[ \t]*[.!]?$")) {
+      n++
+      line = substr(line, RSTART + RLENGTH)
+    }
+  }
+  END { print n + 0 }')
 # A crashed check saved to a log ("panic: ...", "thread ...
 # panicked at ...") has no error diagnostic either and passed
 # the ceiling exactly like a fatal-only log.
@@ -884,7 +972,8 @@ panics=$(printf '%s\n' "$clean" | awk '
   END { print n + 0 }')
 errors=$((errors + fatals + errs + criticals + crits + severes \
   + alerts + emergencies + exceptions + fails + failures \
-  + faileds + problems + panics))
+  + faileds + problems + dangers + hazards + aborteds \
+  + crashes + timeouts + bare_verdicts + panics))
 error_summary=$(count_summary error)
 [ "$error_summary" -gt "$errors" ] && errors=$error_summary
 if [ "$errors" -gt 0 ]; then
@@ -900,7 +989,11 @@ warns=$(count_diag warn)
 # exactly like a warn-only log did.
 cautions=$(count_diag caution)
 notices=$(count_diag notice)
-count=$((count + warns + cautions + notices))
+# Advisory is the warning level in security/lint
+# vocabularies: an advisory-only log passed the ceiling
+# exactly like a caution-only log did.
+advisories=$(count_diag advisory)
+count=$((count + warns + cautions + notices + advisories))
 warning_summary=$(count_summary warning)
 # The warn abbreviation got per-diagnostic counting but no
 # summary floor: "warns: 5" / "warn count: 5" / "5 warns"
@@ -911,10 +1004,18 @@ warn_summary=$(count_summary warn)
   warning_summary=$warn_summary
 caution_summary=$(count_summary caution)
 notice_summary=$(count_summary notice)
+# The plural is advisories, not advisorys: scan both stems
+# so "advisories: 5" floors like "advisory: x" counts.
+advisory_summary=$(count_summary advisory)
+advisories_summary=$(count_summary advisorie)
+[ "$advisories_summary" -gt "$advisory_summary" ] && \
+  advisory_summary=$advisories_summary
 [ "$caution_summary" -gt "$warning_summary" ] && \
   warning_summary=$caution_summary
 [ "$notice_summary" -gt "$warning_summary" ] && \
   warning_summary=$notice_summary
+[ "$advisory_summary" -gt "$warning_summary" ] && \
+  warning_summary=$advisory_summary
 [ "$warning_summary" -gt "$count" ] && count=$warning_summary
 echo "exact check warnings: $count (ceiling $ceiling)"
 if [ "$count" -gt "$ceiling" ]; then
