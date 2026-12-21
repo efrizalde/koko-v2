@@ -153,12 +153,13 @@ impl Koko {
                     return frames;
                 }
                 if !message_id.is_empty() {
-                    // A failed steer settles its overlay:
-                    // the failed bubble carries the text,
-                    // and the daemon row (still queued)
-                    // returns on the next list instead of
-                    // being suppressed forever.
-                    self.clear_queue_pending(&message_id);
+                    // A failed steer keeps its overlay as
+                    // suppression: the failed bubble
+                    // carries the text while the daemon
+                    // row is still queued, and clearing
+                    // the record returned that row on the
+                    // next list beside the bubble.
+                    self.fail_queue_pending(&message_id);
                     self.pending_sends.fail(&message_id, fallback);
                 }
                 self.announce();
@@ -510,6 +511,13 @@ impl Koko {
                 if let Some(message_id) = canonical_id(&message_id) {
                     self.pending_sends.remove(&message_id);
                     self.composer.queue.remove(&message_id);
+                    // Delivered: any pending op for it
+                    // settles here. An add delivered
+                    // before any list or queue event was
+                    // seen otherwise stayed recorded and
+                    // overlaid the next (empty) list as
+                    // a ghost row.
+                    self.clear_queue_pending(&message_id);
                 }
             }
             TranscriptEvent::MessageQueued { message }
@@ -522,13 +530,24 @@ impl Koko {
                 {
                     message.thread_id = thread_id.clone();
                     self.settle_queue_pending_event(&message);
-                    self.composer.queue.upsert(message);
+                    // A steered row stays suppressed while
+                    // its bubble stands (sending, or
+                    // failed): upserting the daemon row
+                    // here returned it beside the bubble
+                    // the list overlay keeps hidden.
+                    if !self.queue_steer_suppressed(&message.id) {
+                        self.composer.queue.upsert(message);
+                    }
                     self.announce();
                 }
             }
             TranscriptEvent::MessageRemoved { message_id } => {
                 if let Some(message_id) = canonical_id(&message_id) {
                     self.composer.queue.remove(&message_id);
+                    // Gone daemon-side: a pending add for
+                    // it must not overlay the next list
+                    // back as a ghost.
+                    self.clear_queue_pending(&message_id);
                     self.announce();
                 }
             }

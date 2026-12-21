@@ -493,6 +493,25 @@ pub struct SettingsUi {
     pub loading: bool,
     /// Per-device prefs have been read from app storage.
     pub prefs_loaded: bool,
+    /// The prefs read has been issued: a re-ask while it
+    /// is in flight answers from memory instead of
+    /// issuing a second read whose parse would reload
+    /// the file over edits made since (as the sidebar
+    /// state load).
+    pub prefs_load_requested: bool,
+    /// The mask was set before the prefs loaded: the
+    /// live choice is newer than the file's and the
+    /// load must not replace it (including a choice
+    /// returned to the default, which a value merge
+    /// could not tell from untouched).
+    pub privacy_touched: bool,
+    /// The icon set was picked before the prefs loaded,
+    /// as `privacy_touched`.
+    pub icons_touched: bool,
+    /// A pre-load edit owes a persist once the load
+    /// lands: writing before then would replace the
+    /// file with the not-yet-loaded other field.
+    pub prefs_persist_owed: bool,
 }
 
 impl SettingsUi {
@@ -505,8 +524,16 @@ impl SettingsUi {
     }
 
     fn load_prefs(&mut self, text: Option<&str>) {
+        // Only the first parse loads: a second read
+        // issued before the first landed would reload
+        // the file over edits made since.
+        if self.prefs_loaded {
+            return;
+        }
         // Absent file = defaults (mask off, Anime). A file that is
         // present but unreadable fails closed: masking on (#1130).
+        // A field edited while the read was in flight is
+        // newer than the file and stands either way.
         match text {
             None => {}
             Some(text) => match serde_json::from_str::<Value>(text) {
@@ -519,29 +546,58 @@ impl SettingsUi {
                         && v.get("privacyMask").is_none_or(Value::is_boolean)
                         && v.get("iconSet").is_none_or(Value::is_string) =>
                 {
-                    self.privacy = PrivacyMask::from_saved(
-                        v.get("privacyMask").and_then(Value::as_bool),
-                        PrefsReadability::Readable,
-                    );
-                    // A padded saved pack names the pack it
-                    // pads; resolving it verbatim would fall
-                    // back to the default set every restart.
-                    let saved = v.get("iconSet").and_then(Value::as_str).map(str::trim);
-                    self.icons = IconSelection::resolve(saved, BTreeSet::new());
+                    if !self.privacy_touched {
+                        self.privacy = PrivacyMask::from_saved(
+                            v.get("privacyMask").and_then(Value::as_bool),
+                            PrefsReadability::Readable,
+                        );
+                    }
+                    if !self.icons_touched {
+                        // A padded saved pack names the pack it
+                        // pads; resolving it verbatim would fall
+                        // back to the default set every restart.
+                        let saved = v.get("iconSet").and_then(Value::as_str).map(str::trim);
+                        self.icons = IconSelection::resolve(saved, BTreeSet::new());
+                    }
                 }
                 _ => {
-                    self.privacy = PrivacyMask::from_saved(None, PrefsReadability::Unreadable);
+                    if !self.privacy_touched {
+                        self.privacy = PrivacyMask::from_saved(None, PrefsReadability::Unreadable);
+                    }
                 }
             },
         }
         self.prefs_loaded = true;
     }
 
-    fn persist_prefs(&self) -> Answer {
+    /// The prefs read, issued once.
+    fn load_prefs_request(&mut self) -> Answer {
+        self.prefs_load_requested = true;
         Answer::Later(crate::host::storage_request(
-            "fs.atomicWriteFile",
-            json!({ "path": SETTINGS_UI_STATE_PATH, "text": self.prefs_json() }),
+            "fs.readFile",
+            json!({ "path": SETTINGS_UI_STATE_PATH }),
         ))
+    }
+
+    fn persist_prefs(&mut self) -> Answer {
+        if self.prefs_loaded {
+            return Answer::Later(crate::host::storage_request(
+                "fs.atomicWriteFile",
+                json!({ "path": SETTINGS_UI_STATE_PATH, "text": self.prefs_json() }),
+            ));
+        }
+        // Never write before the prefs load: the file
+        // carries both fields, so writing the
+        // not-yet-loaded one (mask off, Anime) over the
+        // saved value loses it. The write stays owed
+        // and flushes from the load's parse; an edit
+        // before any ask issues the read itself.
+        self.prefs_persist_owed = true;
+        if self.prefs_load_requested {
+            Answer::Now(shapes::Reply { ok: true }.to_value())
+        } else {
+            self.load_prefs_request()
+        }
     }
 }
 
@@ -870,11 +926,8 @@ impl Koko {
         match source {
             "settingsPanel" => {
                 store.observe_topic(crate::TOPIC);
-                if !self.settings_panel.prefs_loaded {
-                    return Ok(Answer::Later(crate::host::storage_request(
-                        "fs.readFile",
-                        json!({ "path": SETTINGS_UI_STATE_PATH }),
-                    )));
+                if !self.settings_panel.prefs_loaded && !self.settings_panel.prefs_load_requested {
+                    return Ok(self.settings_panel.load_prefs_request());
                 }
                 Ok(Answer::Now(self.settings_panel_value()))
             }
@@ -928,6 +981,7 @@ impl Koko {
                 } else {
                     MaskState::Unmasked
                 }) {
+                    self.settings_panel.privacy_touched = true;
                     return Ok(self.settings_panel.persist_prefs());
                 }
                 reply()
@@ -942,6 +996,7 @@ impl Koko {
                     return reply();
                 };
                 self.settings_panel.icons.select(&id);
+                self.settings_panel.icons_touched = true;
                 Ok(self.settings_panel.persist_prefs())
             }
             _ => Err(DataError::UnknownSource(source.into())),
@@ -955,23 +1010,38 @@ impl Koko {
         outcome: Outcome,
     ) -> Result<Answer, DataError> {
         match source {
-            "settingsPanel" => {
-                let text = crate::host::storage_response(outcome)
-                    .ok()
-                    .and_then(|result| {
-                        result
-                            .get("base64")
-                            .and_then(|b| b.as_str())
-                            .and_then(|b64| crate::base64_decode(b64).ok())
-                            .and_then(|bytes| String::from_utf8(bytes).ok())
-                    });
-                self.settings_panel.load_prefs(text.as_deref());
-                Ok(Answer::Now(self.settings_panel_value()))
-            }
-            // Persist write landed (or storage absent; in-memory stands).
-            "setPrivacyMask" | "pickIconPack" => {
-                let _ = crate::host::storage_response(outcome);
-                Ok(Answer::Now(shapes::Reply { ok: true }.to_value()))
+            "settingsPanel" | "setPrivacyMask" | "pickIconPack" => {
+                if !self.settings_panel.prefs_loaded {
+                    // The prefs read landed (issued by the
+                    // panel ask or by a pre-load edit):
+                    // merge it under any edits made while
+                    // it was in flight, then flush the
+                    // persist those edits owed. The write
+                    // parses back here with the prefs
+                    // loaded and answers below.
+                    let text = crate::host::storage_response(outcome)
+                        .ok()
+                        .and_then(|result| {
+                            result
+                                .get("base64")
+                                .and_then(|b| b.as_str())
+                                .and_then(|b64| crate::base64_decode(b64).ok())
+                                .and_then(|bytes| String::from_utf8(bytes).ok())
+                        });
+                    self.settings_panel.load_prefs(text.as_deref());
+                    if self.settings_panel.prefs_persist_owed {
+                        self.settings_panel.prefs_persist_owed = false;
+                        return Ok(self.settings_panel.persist_prefs());
+                    }
+                }
+                // Persist write landed (or storage absent;
+                // in-memory stands), or a second read
+                // parse after the load: nothing reloads.
+                if source == "settingsPanel" {
+                    Ok(Answer::Now(self.settings_panel_value()))
+                } else {
+                    Ok(Answer::Now(shapes::Reply { ok: true }.to_value()))
+                }
             }
             _ => Err(DataError::UnknownSource(source.into())),
         }

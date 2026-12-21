@@ -42,6 +42,40 @@ impl Koko {
             .retain(|op| !same_id(&op.row.id, message_id));
     }
 
+    /// Drops only the steer record for one message
+    /// (its failed bubble was resolved into the draft,
+    /// so the daemon row may return on the next list).
+    pub(crate) fn clear_queue_steer_pending(&mut self, message_id: &str) {
+        self.composer
+            .queue_pending
+            .retain(|op| !(op.kind == QueuePendingKind::Steer && same_id(&op.row.id, message_id)));
+    }
+
+    /// A send failure settles every pending op for the
+    /// message except a steer: the failed bubble
+    /// carries the steered text while the daemon row
+    /// is still queued, so the steer record stays as
+    /// its suppression — clearing it let the row
+    /// return on the next list beside the bubble, to
+    /// deliver on its own and duplicate a retry. The
+    /// record settles when the bubble does (retry
+    /// answer, edit into the draft, delivery event).
+    pub(crate) fn fail_queue_pending(&mut self, message_id: &str) {
+        self.composer
+            .queue_pending
+            .retain(|op| op.kind == QueuePendingKind::Steer || !same_id(&op.row.id, message_id));
+    }
+
+    /// Whether a steer record suppresses this message's
+    /// daemon row (steer in flight, or failed with its
+    /// bubble still standing).
+    pub(crate) fn queue_steer_suppressed(&self, message_id: &str) -> bool {
+        self.composer
+            .queue_pending
+            .iter()
+            .any(|op| op.kind == QueuePendingKind::Steer && same_id(&op.row.id, message_id))
+    }
+
     /// Folds an authoritative `queue.list` for the open
     /// thread under the pending overlay: ops the list
     /// already reflects settle, the rest re-apply in

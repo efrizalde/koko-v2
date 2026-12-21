@@ -470,8 +470,31 @@ impl Koko {
         // Queue mutations in flight died too, outcome
         // unknown: their overlays must not fight the
         // reconnect queue list, which is authoritative
-        // for what actually landed.
-        self.composer.queue_pending.clear();
+        // for what actually landed. A steer whose
+        // bubble still stands (sending, about to fail
+        // below, or already failed) keeps its record
+        // as suppression: clearing it returned the
+        // still-queued daemon row on the reconnect
+        // list beside the failed bubble. If the steer
+        // did land, the row is absent from that list
+        // and the record settles there.
+        let standing: Vec<String> = self
+            .pending_sends
+            .sends
+            .iter()
+            .filter(|send| {
+                matches!(
+                    send.state,
+                    koko_core::composer::PendingState::Sending
+                        | koko_core::composer::PendingState::Failed { .. }
+                )
+            })
+            .map(|send| send.message_id.clone())
+            .collect();
+        self.composer.queue_pending.retain(|op| {
+            op.kind == crate::composer::QueuePendingKind::Steer
+                && standing.iter().any(|id| same_id(id, &op.row.id))
+        });
         // A generated commit draft in flight died too;
         // its stale-answer guard must not drop the next
         // ask's answer after reconnect.
