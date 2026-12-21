@@ -197,15 +197,76 @@ struct.pack_into("<II16sQQQQiiII", data, 32,
 open(path, "wb").write(bytes(data))
 PYEOF
 }
+# make_font <path> <bytes>: a structurally real sfnt face
+# (offset table, required tables inside the file, table and
+# whole-font checksums correct), padded through the glyf
+# table to <bytes>. Four magic bytes over padding is the
+# garbage face the gates now refuse, so fixtures must not be
+# that.
+make_font() {
+  mkdir -p "$(dirname "$1")"
+  python3 - "$1" "$2" <<'PYEOF'
+import struct, sys
+path, size = sys.argv[1], int(sys.argv[2])
+
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+
+head = bytearray(54)
+struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
+struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
+maxp = bytearray(32)
+struct.pack_into(">IH", maxp, 0, 0x00010000, 1)  # version, glyphs
+cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + b"\0" * 4
+tables = [
+    (b"OS/2", bytes(96)),
+    (b"cmap", cmap),
+    (b"glyf", b""),  # padded below to reach the size floor
+    (b"head", bytes(head)),
+    (b"hhea", bytes(36)),
+    (b"hmtx", bytes(4)),
+    (b"loca", bytes(8)),
+    (b"maxp", bytes(maxp)),
+    (b"name", struct.pack(">HHH", 0, 0, 6)),
+    (b"post", bytes(32)),
+]
+num = len(tables)
+dir_end = 12 + 16 * num
+fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
+glyf_len = max(4, size - dir_end - fixed)
+tables = [(tag, bytes(glyf_len) if tag == b"glyf" else raw)
+          for tag, raw in tables]
+data = bytearray()
+entry_selector = num.bit_length() - 1
+search_range = 16 * (1 << entry_selector)
+data += struct.pack(">IHHHH", 0x00010000, num, search_range,
+                    entry_selector, 16 * num - search_range)
+offset = dir_end
+records = []
+for tag, raw in tables:
+    records.append((tag, offset, raw))
+    offset += (len(raw) + 3) & ~3
+for tag, table_off, raw in records:
+    data += struct.pack(">4sIII", tag, checksum(raw),
+                        table_off, len(raw))
+for tag, table_off, raw in records:
+    data += raw + b"\0" * ((-len(raw)) % 4)
+# checkSumAdjustment makes the whole font sum to 0xB1B0AFBA.
+head_off = next(off for tag, off, _ in records if tag == b"head")
+adjustment = (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF
+struct.pack_into(">I", data, head_off + 8, adjustment)
+open(path, "wb").write(bytes(data))
+PYEOF
+}
 # make_win_fonts <dir>: the Geist faces a real windows-exact
 # artifact must ship in fonts/ beside the exes.
 make_win_fonts() {
   for font in Geist-Regular.ttf Geist-Medium.ttf \
               Geist-SemiBold.ttf Geist-Bold.ttf \
               GeistMono-Regular.ttf; do
-    make_file "$1/fonts/$font" 130000
-    printf '\000\001\000\000' |
-      dd of="$1/fonts/$font" bs=1 conv=notrunc 2>/dev/null
+    make_font "$1/fonts/$font" 130000
   done
   make_text "$1/fonts/OFL.txt" "SIL Open Font License"
 }
@@ -1049,19 +1110,16 @@ echo "== bundle-windows-exe =="
 # all bundled exit 0 into a koko.exe that only failed on the
 # tester's machine, and the workflow only logs the bundle step.
 bs=$TMP/bundle-src
-make_file "$bs/host.exe" 100000 MZ
-make_file "$bs/app.plan" 50000
-make_file "$bs/koko_logic.dll" 50000 MZ
-make_file "$bs/fonts/Geist-Regular.ttf" 70000
-printf '\000\001\000\000' |
-  dd of="$bs/fonts/Geist-Regular.ttf" bs=1 conv=notrunc 2>/dev/null
-make_text "$bs/fonts/OFL.txt" "SIL Open Font License"
+make_file "$bs/host.exe" 1100000 MZ
+make_file "$bs/app.plan" 200000
+make_file "$bs/koko_logic.dll" 200000 MZ
+make_win_fonts "$bs"
 bundle() { run python3 "$ROOT/scripts/bundle-windows-exe.py" "$@"; }
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/koko.exe"
 expect_status "bundle happy path" 0
 expect_file "bundle output written" "$bs/koko.exe"
-expect_contains "bundle reports entries" "4 bundled entries"
+expect_contains "bundle reports entries" "8 bundled entries"
 # Re-bundling a bundle buries a stale payload under the new one.
 bundle "$bs/koko.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/koko2.exe"
@@ -1072,11 +1130,11 @@ bundle "$bs/host.exe" "$bs/empty.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle empty plan rejected" 2
 expect_no_file "empty plan writes no output" "$bs/out.exe"
-make_file "$bs/bad.dll" 50000 ZZ
+make_file "$bs/bad.dll" 200000 ZZ
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/bad.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle non-MZ dll rejected" 2
-make_file "$bs/bad.exe" 100000 ZZ
+make_file "$bs/bad.exe" 1100000 ZZ
 bundle "$bs/bad.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle non-MZ host rejected" 2
@@ -1164,13 +1222,13 @@ bundle "$bs/host.exe"
 expect_status "bundle usage rejected" 2
 # MZ alone is a DOS stub, not a PE: host and dll both bundled
 # exit 0 and only failed on the tester's machine.
-head -c 100000 /dev/zero > "$bs/mz-only.exe"
+head -c 1100000 /dev/zero > "$bs/mz-only.exe"
 printf 'MZ' | dd of="$bs/mz-only.exe" bs=1 conv=notrunc 2>/dev/null
 bundle "$bs/mz-only.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
   "$bs/fonts" "$bs/out.exe"
 expect_status "bundle MZ-only host rejected" 2
 expect_contains "MZ-only host named" "not a PE image"
-head -c 50000 /dev/zero > "$bs/mz-only.dll"
+head -c 200000 /dev/zero > "$bs/mz-only.dll"
 printf 'MZ' | dd of="$bs/mz-only.dll" bs=1 conv=notrunc 2>/dev/null
 bundle "$bs/host.exe" "$bs/app.plan" "$bs/mz-only.dll" \
   "$bs/fonts" "$bs/out.exe"
@@ -1228,7 +1286,12 @@ for spec in specs:
     exe_image = size.endswith(":exeimg")
     if exe_image:
         size = size[:-7]
+    garbage_font = size.endswith(":garbagefont")
+    if garbage_font:
+        size = size[:-12]
     data = bytearray(int(size))
+    if name.endswith((".txt", ".md")):
+        data = bytearray(b"x" * int(size))
     if name.endswith(".dll"):
         data[0:2] = b"MZ"
         if not mz_only and len(data) >= 512:
@@ -1245,7 +1308,62 @@ for spec in specs:
             data[328:336] = b".text\0\0\0"
             struct.pack_into("<II", data, 344, len(data) - 512, 512)
     if name.endswith((".ttf", ".otf", ".ttc")):
-        data[0:4] = b"\x00\x01\x00\x00"
+        if garbage_font:
+            # Magic over padding: the face that verified real
+            # before the sfnt structure gate.
+            data[0:4] = b"\x00\x01\x00\x00"
+        else:
+            # Same structurally real sfnt make_font writes.
+            def checksum(raw):
+                raw += b"\0" * ((-len(raw)) % 4)
+                return sum(struct.unpack(
+                    ">%dI" % (len(raw) // 4), raw)) & 0xFFFFFFFF
+            head = bytearray(54)
+            struct.pack_into(">I", head, 12, 0x5F0F3CF5)
+            struct.pack_into(">H", head, 18, 1000)
+            maxp = bytearray(32)
+            struct.pack_into(">IH", maxp, 0, 0x00010000, 1)
+            tables = [
+                (b"OS/2", bytes(96)),
+                (b"cmap", struct.pack(">HHHHI", 0, 1, 3, 1, 12)
+                 + b"\0" * 4),
+                (b"glyf", b""),
+                (b"head", bytes(head)),
+                (b"hhea", bytes(36)),
+                (b"hmtx", bytes(4)),
+                (b"loca", bytes(8)),
+                (b"maxp", bytes(maxp)),
+                (b"name", struct.pack(">HHH", 0, 0, 6)),
+                (b"post", bytes(32)),
+            ]
+            num = len(tables)
+            dir_end = 12 + 16 * num
+            fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
+            glyf_len = max(4, len(data) - dir_end - fixed)
+            tables = [(tag, bytes(glyf_len) if tag == b"glyf"
+                       else raw) for tag, raw in tables]
+            font = bytearray()
+            entry_selector = num.bit_length() - 1
+            search_range = 16 * (1 << entry_selector)
+            font += struct.pack(
+                ">IHHHH", 0x00010000, num, search_range,
+                entry_selector, 16 * num - search_range)
+            offset = dir_end
+            records = []
+            for tag, raw in tables:
+                records.append((tag, offset, raw))
+                offset += (len(raw) + 3) & ~3
+            for tag, table_off, raw in records:
+                font += struct.pack(">4sIII", tag, checksum(raw),
+                                    table_off, len(raw))
+            for tag, table_off, raw in records:
+                font += raw + b"\0" * ((-len(raw)) % 4)
+            head_off = next(off for tag, off, _ in records
+                            if tag == b"head")
+            struct.pack_into(
+                ">I", font, head_off + 8,
+                (0xB1B0AFBA - checksum(bytes(font))) & 0xFFFFFFFF)
+            data[:len(font)] = font
     entries.append((name, bytes(data)))
 payload = b""
 for name, data in entries:
@@ -5254,6 +5372,136 @@ cp "$TMP/clean61.png" "$TMP/clean61-copy.png"
 run python3 "$ROOT/scripts/parity/compare.py" pair \
   "$TMP/clean61.png" "$TMP/clean61-copy.png"
 expect_status "well-formed text chunk passes" 0
+
+echo "== silent-pass gates (round 61) =="
+# Font faces were four magic bytes over padding: a truncated
+# or bit-flipped Geist bundled and verified as a real face
+# while DirectWrite silently fell back to Segoe UI, a bundle
+# missing four of five faces verified real, and the bundler
+# accepted sub-floor plan/dll/host its own verifier rejects.
+cp -R "$bs/fonts" "$bs/garbage-face-fonts"
+make_file "$bs/garbage-face-fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$bs/garbage-face-fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/garbage-face-fonts" "$bs/out.exe"
+expect_status "bundle magic-over-padding face rejected" 2
+expect_contains "garbage face named" \
+  "not a structurally valid font"
+cp -R "$bs/fonts" "$bs/flipped-face-fonts"
+printf '\377' | dd of="$bs/flipped-face-fonts/Geist-Bold.ttf" \
+  bs=1 seek=60000 conv=notrunc 2>/dev/null
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/flipped-face-fonts" "$bs/out.exe"
+expect_status "bundle bit-flipped face rejected" 2
+expect_contains "bit-flipped face named" "checksum mismatch"
+cp -R "$bs/fonts" "$bs/missing-face-fonts"
+rm "$bs/missing-face-fonts/Geist-Bold.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/missing-face-fonts" "$bs/out.exe"
+expect_status "bundle missing Geist-Bold rejected" 2
+expect_contains "missing face named" "missing shipped faces"
+cp -R "$bs/fonts" "$bs/no-licence-fonts"
+rm "$bs/no-licence-fonts/OFL.txt"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/no-licence-fonts" "$bs/out.exe"
+expect_status "bundle missing OFL rejected" 2
+expect_contains "missing licence named" "no non-blank OFL.txt"
+make_file "$bs/stub.plan" 50000
+bundle "$bs/host.exe" "$bs/stub.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor plan rejected" 2
+expect_contains "sub-floor plan named" "under the 102400-byte floor"
+make_file "$bs/stub.dll" 50000 MZ
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/stub.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor dll rejected" 2
+make_file "$bs/stub-host.exe" 100000 MZ
+bundle "$bs/stub-host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/fonts" "$bs/out.exe"
+expect_status "bundle sub-floor host rejected" 2
+# The verifier bundle gate mirrors it: forged bundles with a
+# garbage face, a missing face, or no licence are not real,
+# and a complete forged set still is.
+forge_faces="fonts/Geist-Regular.ttf=130000 \
+fonts/Geist-Medium.ttf=130000 fonts/Geist-SemiBold.ttf=130000 \
+fonts/Geist-Bold.ttf=130000 fonts/GeistMono-Regular.ttf=130000"
+cp -R "$TMP/win-real" "$TMP/win-garbage-face-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-garbage-face-bundle/koko.exe" \
+  "$TMP/win-garbage-face-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/Geist-Bold.ttf=130000:garbagefont \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-garbage-face-bundle"
+expect_status "windows-exact garbage bundled face invalid" 1
+expect_contains "garbage bundled face named" "bad-font-structure"
+cp -R "$TMP/win-real" "$TMP/win-missing-face-bundle"
+forge_bundle "$TMP/win-missing-face-bundle/koko.exe" \
+  "$TMP/win-missing-face-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-missing-face-bundle"
+expect_status "windows-exact missing bundled face invalid" 1
+expect_contains "missing bundled face named" \
+  "missing-font-face-Geist-Bold.ttf"
+cp -R "$TMP/win-real" "$TMP/win-no-licence-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-no-licence-bundle/koko.exe" \
+  "$TMP/win-no-licence-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 $forge_faces
+verify windows-exact "$TMP/win-no-licence-bundle"
+expect_status "windows-exact licence-less bundle invalid" 1
+expect_contains "licence-less bundle named" "missing-font-licence"
+cp -R "$TMP/win-real" "$TMP/win-full-forge-bundle"
+# shellcheck disable=SC2086
+forge_bundle "$TMP/win-full-forge-bundle/koko.exe" \
+  "$TMP/win-full-forge-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 $forge_faces \
+  fonts/OFL.txt=100
+verify windows-exact "$TMP/win-full-forge-bundle"
+expect_status "windows-exact complete forged bundle real" 0
+# Loose staged face: magic over padding beside a valid bundle.
+cp -R "$TMP/win-real" "$TMP/win-garbage-loose-face"
+make_file "$TMP/win-garbage-loose-face/fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$TMP/win-garbage-loose-face/fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-garbage-loose-face"
+expect_status "windows-exact garbage loose face invalid" 1
+expect_contains "garbage loose face named" \
+  "bad-font-structure:fonts/Geist-Bold.ttf"
+# Dry-run mirrors both: garbage loose face, and a bundle
+# missing a face with sums/manifest regenerated so only the
+# bundle gate can fail it.
+cp -R "$TMP/win-real" "$TMP/dry-garbage-face"
+make_file "$TMP/dry-garbage-face/fonts/Geist-Bold.ttf" 130000
+printf '\000\001\000\000' |
+  dd of="$TMP/dry-garbage-face/fonts/Geist-Bold.ttf" bs=1 \
+    conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-garbage-face"
+update_manifest_hash "$TMP/dry-garbage-face" fonts/Geist-Bold.ttf
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-garbage-face"
+expect_status "dry-run garbage loose face rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-missing-face"
+forge_bundle "$TMP/dry-missing-face/koko.exe" \
+  "$TMP/dry-missing-face/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+regen_sums "$TMP/dry-missing-face"
+update_manifest_hash "$TMP/dry-missing-face" koko.exe
+koko_new_size=$(wc -c < "$TMP/dry-missing-face/koko.exe" | tr -d ' ')
+sed -i "s|^  koko.exe  [0-9]* bytes|  koko.exe  $koko_new_size bytes|" \
+  "$TMP/dry-missing-face/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-missing-face"
+expect_status "dry-run missing bundled face rejected" 1
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

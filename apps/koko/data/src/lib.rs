@@ -190,6 +190,8 @@ mod shell_rows_tests;
 #[cfg(test)]
 mod shell_text_bogus_tests;
 #[cfg(test)]
+mod stale_clear_tests;
+#[cfg(test)]
 mod stale_confirm_tests;
 #[cfg(test)]
 mod stale_dialog_tests;
@@ -283,6 +285,12 @@ pub struct Koko {
     search_cursor: Option<String>,
     /// The in-flight history search is a cursor page to append.
     search_append: bool,
+    /// The palette search was cleared with an answer still
+    /// in flight: clearing issues no new ask for the link
+    /// to stale-drop against, so the next history-search
+    /// answer (or failure) is the cleared query's and
+    /// drops here. Any new ask clears this first.
+    search_stale_answer: bool,
     /// Last M8 call failure, shown on its surface.
     m8_error: String,
     /// Commit-graph search text (Changes panel, M8).
@@ -305,6 +313,10 @@ pub struct Koko {
     m8_note_search: Vec<koko_protocol::projects::NoteSearchHit>,
     m8_note_search_query: String,
     m8_note_search_pending: bool,
+    /// As `search_stale_answer`, for the notes search:
+    /// cleared with an answer in flight, so that answer
+    /// (or its failure) drops instead of repopulating.
+    m8_note_search_stale_answer: bool,
     /// Last notes tidy offer and the project it was asked for
     /// (the result carries no project id); `m8_tidy_note` is a
     /// local outcome line (tidy started) shown instead.
@@ -480,6 +492,7 @@ impl Default for Koko {
             search_tab: koko_core::projects::PaletteTab::Active,
             search_cursor: None,
             search_append: false,
+            search_stale_answer: false,
             m8_error: String::new(),
             git_graph_query: String::new(),
             git_graph_loading: false,
@@ -491,6 +504,7 @@ impl Default for Koko {
             m8_note_search: Vec::new(),
             m8_note_search_query: String::new(),
             m8_note_search_pending: false,
+            m8_note_search_stale_answer: false,
             m8_tidy_offer: None,
             m8_tidy_project: String::new(),
             m8_tidy_note: String::new(),

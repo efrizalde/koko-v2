@@ -168,6 +168,13 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::HistorySearch(page) => {
+                    // The cleared palette query's in-flight
+                    // answer must not repopulate its results
+                    // or cursor.
+                    if std::mem::take(&mut self.search_stale_answer) {
+                        self.announce();
+                        continue;
+                    }
                     let hits = dedupe_by_id(
                         page.threads
                             .into_iter()
@@ -332,7 +339,18 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::M8CallFailed { method, message } => {
-                    if method == koko_protocol::projects::methods::GIT_LOG {
+                    // A cleared search's in-flight failure
+                    // settles nothing and paints no error
+                    // over the cleared surface.
+                    if (method == koko_protocol::projects::methods::NOTES_SEARCH
+                        && std::mem::take(&mut self.m8_note_search_stale_answer))
+                        || (method == koko_protocol::projects::methods::THREADS_SEARCH
+                            && std::mem::take(&mut self.search_stale_answer))
+                        || (method == koko_protocol::projects::methods::THREADS_FIND
+                            && std::mem::take(&mut self.shell.find.stale_answer))
+                    {
+                        self.announce();
+                    } else if method == koko_protocol::projects::methods::GIT_LOG {
                         // Clear loading; paging keeps has_more
                         // and its offset, so the footer retries
                         // the same page.
@@ -894,8 +912,11 @@ impl Koko {
                 }
                 LinkEvent::ThreadFind { thread_id, result } => {
                     // Typed path folds into the same find state the
-                    // surface call uses; stale threads are dropped.
-                    if same_id(&self.shell.find.thread_id, &thread_id)
+                    // surface call uses; stale threads are dropped,
+                    // as is the cleared query's in-flight answer.
+                    if std::mem::take(&mut self.shell.find.stale_answer) {
+                        self.announce();
+                    } else if same_id(&self.shell.find.thread_id, &thread_id)
                         || self
                             .selected_id
                             .as_deref()
@@ -914,7 +935,10 @@ impl Koko {
                     result,
                 } => {
                     // Append only; the current hit stays put.
-                    if self.fold_thread_find_page_event(&thread_id, offset, &result) {
+                    // The cleared query's page drops likewise.
+                    if std::mem::take(&mut self.shell.find.stale_answer)
+                        || self.fold_thread_find_page_event(&thread_id, offset, &result)
+                    {
                         self.announce();
                     }
                 }

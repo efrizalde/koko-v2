@@ -14,8 +14,15 @@ a non-PE dll, an empty/garbage fonts dir, or an output path that
 aliases an input used to bundle silently into a koko.exe that
 only failed on the tester's machine (the workflow logs the
 bundle step and relies on verify-mvp-artifact.sh to gate, and
-that gate now parses the bundle footer too). Exit 2 on any
-invalid input, with no output file written or replaced.
+that gate now parses the bundle footer too). The size floors
+and the required Geist face set mirror that gate: a sub-floor
+plan/dll/host or a fonts dir missing faces bundled exit 0 into
+a koko.exe the verifier then rejected (or, for a missing face,
+one that silently fell back to Segoe UI for that weight), and
+a font face was four magic bytes over padding -- a truncated
+or bit-flipped Geist bundled and verified as a real face while
+DirectWrite refused it. Exit 2 on any invalid input, with no
+output file written or replaced.
 """
 
 import os
@@ -28,6 +35,23 @@ MAGIC = b"EXACTBNDL1\0\0\0\0\0\0"
 FOOTER_LEN = len(MAGIC) + 8 + 4 + 8
 FONT_MAGICS = (b"\x00\x01\x00\x00", b"true", b"OTTO", b"ttcf")
 FONT_SUFFIXES = (".ttf", ".otf", ".ttc")
+# Floors and the shipped face set mirror verify-mvp-artifact.sh
+# (MIN_EXE/MIN_PLAN/MIN_LIB/MIN_FONT and its Geist list): the
+# bundler must not produce a koko.exe its own gate rejects, and
+# a bundle missing a face is not the single-file build even
+# when every entry present is well-formed.
+MIN_EXE = 1048576
+MIN_PLAN = 102400
+MIN_LIB = 102400
+MIN_FONT = 65536
+REQUIRED_FACES = (
+    "Geist-Regular.ttf",
+    "Geist-Medium.ttf",
+    "Geist-SemiBold.ttf",
+    "Geist-Bold.ttf",
+    "GeistMono-Regular.ttf",
+)
+FONT_LICENCE = "OFL.txt"
 # Non-face companions the staged fonts dir carries (OFL.txt).
 # Anything else -- an .exe/.dll dropped into fonts/ -- would be
 # extracted under LocalAppData beside the real module.
@@ -188,6 +212,107 @@ def check_pe(data: bytes, label: str, path: Path,
     return machine
 
 
+def _font_checksum(data: bytes) -> int:
+    data += b"\0" * ((-len(data)) % 4)
+    return sum(struct.unpack(f">{len(data) // 4}I", data)) \
+        & 0xFFFFFFFF
+
+
+def _check_sfnt(data: bytes, base: int) -> str | None:
+    """One sfnt face at base; None when structurally a font.
+
+    Magic alone counted four bytes over padding (or a truncated
+    Geist padded back to size, or a bit-flipped table) as a
+    shipped face: the bundle verified real and DirectWrite
+    silently fell back. The table directory must fit, every
+    table must lie inside the file past the directory, the
+    tables a text face cannot render without must be present,
+    and every table checksum (plus the whole-font checksum
+    for a standalone face) must match, which is exactly the
+    evidence a truncation or bit flip destroys.
+    """
+    if len(data) < base + 12:
+        return "truncated offset table"
+    sfnt, num_tables = struct.unpack_from(">IH", data, base)
+    if sfnt not in (0x00010000, 0x74727565, 0x4F54544F):
+        return "bad sfnt version"
+    if not 1 <= num_tables <= 256:
+        return "bad table count"
+    dir_end = base + 12 + 16 * num_tables
+    if dir_end > len(data):
+        return "table directory outside file"
+    tables: dict[bytes, tuple[int, int, int]] = {}
+    for i in range(num_tables):
+        tag, checksum, offset, length = struct.unpack_from(
+            ">4sIII", data, base + 12 + 16 * i)
+        if any(c < 0x20 or c > 0x7E for c in tag):
+            return "non-printable table tag"
+        if tag in tables:
+            return f"duplicate table {tag!r}"
+        if offset < dir_end or offset + length > len(data):
+            return f"table {tag!r} outside file"
+        tables[tag] = (checksum, offset, length)
+    required = {b"head", b"hhea", b"maxp", b"hmtx", b"cmap",
+                b"name", b"post", b"OS/2"}
+    missing = sorted(required - tables.keys())
+    if missing:
+        return f"missing tables {missing}"
+    if not {b"glyf", b"CFF ", b"CFF2"} & tables.keys():
+        return "no outline table"
+    if b"glyf" in tables and b"loca" not in tables:
+        return "glyf without loca"
+    for tag, (checksum, offset, length) in tables.items():
+        raw = data[offset:offset + length]
+        if tag == b"head":
+            if length < 54:
+                return "short head table"
+            if struct.unpack_from(">I", raw, 12)[0] != 0x5F0F3CF5:
+                return "bad head magic"
+            # checkSumAdjustment is zeroed for the table sum.
+            raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+        if _font_checksum(raw) != checksum:
+            return f"table {tag!r} checksum mismatch"
+    _, maxp_off, maxp_len = tables[b"maxp"]
+    if maxp_len < 6 or struct.unpack_from(
+            ">H", data, maxp_off + 4)[0] == 0:
+        return "maxp declares no glyphs"
+    _, cmap_off, cmap_len = tables[b"cmap"]
+    if cmap_len < 4 or struct.unpack_from(
+            ">H", data, cmap_off + 2)[0] == 0:
+        return "cmap declares no subtables"
+    if base == 0 and _font_checksum(data) != 0xB1B0AFBA:
+        return "whole-font checksum mismatch"
+    return None
+
+
+def check_font(data: bytes, label: str, path: Path) -> None:
+    problem = None
+    if data[:4] == b"ttcf":
+        if len(data) < 12:
+            problem = "truncated TTC header"
+        else:
+            version, num_fonts = struct.unpack_from(">II", data, 4)
+            if version not in (0x00010000, 0x00020000) \
+                    or not 1 <= num_fonts <= 64:
+                problem = "bad TTC header"
+            elif 12 + 4 * num_fonts > len(data):
+                problem = "TTC offset table outside file"
+            else:
+                for i in range(num_fonts):
+                    (offset,) = struct.unpack_from(
+                        ">I", data, 12 + 4 * i)
+                    problem = _check_sfnt(data, offset)
+                    if problem:
+                        problem = f"TTC face {i}: {problem}"
+                        break
+    else:
+        problem = _check_sfnt(data, 0)
+    if problem:
+        raise BundleError(
+            f"{label} is not a structurally valid font "
+            f"({problem}): {path}")
+
+
 def check_entry_name(name: str) -> None:
     # A filename that is not valid UTF-8 arrives with surrogate
     # escapes; bundle() encodes names strictly, so it used to
@@ -228,7 +353,8 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
         raise BundleError(f"fonts dir is not a directory: {fonts_dir}")
     entries: list[tuple[str, bytes]] = []
     seen: set[str] = set()
-    font_count = 0
+    faces: set[str] = set()
+    have_licence = False
     for child in sorted(fonts_dir.iterdir(), key=lambda p: p.name):
         # A subdirectory (or fifo/broken symlink) used to be
         # skipped silently: a nested font simply never shipped.
@@ -257,7 +383,12 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
             if not data.startswith(FONT_MAGICS):
                 raise BundleError(
                     f"font entry {child.name} has no TTF/OTF/TTC magic")
-            font_count += 1
+            if len(data) < MIN_FONT:
+                raise BundleError(
+                    f"font entry {child.name} is {len(data)} bytes, "
+                    f"under the {MIN_FONT}-byte face floor")
+            check_font(data, f"font entry {child.name}", child)
+            faces.add(child.name)
         elif child.suffix.lower() not in COMPANION_SUFFIXES \
                 and not (child.suffix == ""
                          and child.stem.lower() in COMPANION_STEMS):
@@ -269,11 +400,23 @@ def collect_fonts(fonts_dir: Path) -> list[tuple[str, bytes]]:
             raise BundleError(
                 f"fonts dir entry is not a font face or licence/"
                 f"readme companion: {child}")
+        if child.name == FONT_LICENCE and data.strip():
+            have_licence = True
         entries.append((name, data))
-    if font_count == 0:
+    # The shipped set, not any one face: a staging copy that
+    # dropped Geist-Bold (or the licence) bundled exit 0 and
+    # the missing weight silently fell back on the tester.
+    missing = [face for face in REQUIRED_FACES if face not in faces]
+    if missing:
         raise BundleError(
-            f"fonts dir holds no .ttf/.otf/.ttc face: {fonts_dir} "
-            "(the plan would silently fall back to Segoe UI)")
+            f"fonts dir is missing shipped faces {missing}: "
+            f"{fonts_dir} (the plan would silently fall back "
+            "to Segoe UI for those weights)")
+    if not have_licence:
+        raise BundleError(
+            f"fonts dir holds no non-blank {FONT_LICENCE}: "
+            f"{fonts_dir} (the faces ship under the OFL; the "
+            "licence travels with them)")
     return entries
 
 
@@ -312,15 +455,28 @@ def main(argv: list[str]) -> int:
 
         exe = read_input(exe_path, "host exe")
         exe_machine = check_pe(exe, "host exe", exe_path)
+        if len(exe) < MIN_EXE:
+            raise BundleError(
+                f"host exe is {len(exe)} bytes, under the "
+                f"{MIN_EXE}-byte floor: {exe_path}")
         if len(exe) >= FOOTER_LEN and \
                 exe[-FOOTER_LEN:-FOOTER_LEN + len(MAGIC)] == MAGIC:
             raise BundleError(
                 f"host exe is already a bundle: {exe_path} "
                 "(bundling it again buries a stale payload)")
         plan = read_input(plan_path, "app.plan")
+        if len(plan) < MIN_PLAN:
+            raise BundleError(
+                f"app.plan is {len(plan)} bytes, under the "
+                f"{MIN_PLAN}-byte floor: {plan_path} (a stub "
+                "plan is not Koko's UI)")
         dll = read_input(dll_path, "koko_logic.dll")
         dll_machine = check_pe(dll, "koko_logic.dll", dll_path,
                                want_dll=True)
+        if len(dll) < MIN_LIB:
+            raise BundleError(
+                f"koko_logic.dll is {len(dll)} bytes, under the "
+                f"{MIN_LIB}-byte floor: {dll_path}")
         if dll_machine != exe_machine:
             raise BundleError(
                 f"koko_logic.dll machine 0x{dll_machine:04x} does not "

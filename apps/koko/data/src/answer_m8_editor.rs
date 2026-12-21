@@ -487,6 +487,7 @@ impl Koko {
                     params.cursor = Some(cursor);
                     if let Ok(value) = serde_json::to_value(&params) {
                         self.search_append = true;
+                        self.search_stale_answer = false;
                         let out = self
                             .link
                             .call_m8(koko_protocol::projects::methods::THREADS_SEARCH, value);

@@ -16,24 +16,29 @@ impl Koko {
         match base.as_str() {
             LOGIN_HANDOFF_TAG => self.login_on_handoff(result),
             "secrets.target" => {
-                self.requests.secret_check = Some(SecretTargetCheck {
-                    exists: result
-                        .get("exists")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    ignored: result
-                        .get("ignored")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    tracked: result
-                        .get("tracked")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                    replaces: result
-                        .get("replaces")
-                        .and_then(serde_json::Value::as_bool)
-                        .unwrap_or(false),
-                });
+                // A malformed verdict names no target state:
+                // defaulting `tracked` to false would bless
+                // storing into a git-tracked file, and the
+                // other defaults would clobber a known check
+                // with invented ones. Settle like the failure
+                // fold instead: surface the error, keep the
+                // check already on file.
+                let field = |name: &str| result.get(name).and_then(serde_json::Value::as_bool);
+                if let (Some(exists), Some(ignored), Some(tracked), Some(replaces)) = (
+                    field("exists"),
+                    field("ignored"),
+                    field("tracked"),
+                    field("replaces"),
+                ) {
+                    self.requests.secret_check = Some(SecretTargetCheck {
+                        exists,
+                        ignored,
+                        tracked,
+                        replaces,
+                    });
+                } else {
+                    self.requests.error = "Couldn't check that file. Try again.".to_string();
+                }
             }
             "secrets.store" => {
                 if self.requests.manual_secret {
