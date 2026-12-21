@@ -2653,7 +2653,12 @@ component Koko
                                     for seg, si in r.findSegs key=si
                                       text seg.text markup="markdown" font-size="14px" line-height="23px" background-color=(seg.mark == "2" ? "light-dark(#a9affd, #6066b5)" : seg.mark == "1" ? "light-dark(#ced0f0, #34375b)" : "transparent") border-radius="2px" padding=(seg.mark == "0" ? "0" : "0 1px") white-space="pre-wrap"
                                 else
-                                  text r.text markup="markdown" padding="7px 0 0 0" margin="0 0 -3px 0" font-size="14px" line-height="23px" testId="prose"
+                                  // Padding on the text itself does not
+                                  // move the painted glyphs (the label
+                                  // paints at its box origin), so the
+                                  // baseline pad rides a wrapper column.
+                                  column padding="7px 0 0 0" margin="0 0 -3px 0" testId="prose"
+                                    text r.text markup="markdown" font-size="14px" line-height="23px"
                               elif r.kind == "image"
                                 column margin="6px 0" testId="image-card"
                                   if r.icon == "ready"
