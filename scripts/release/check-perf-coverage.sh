@@ -106,6 +106,89 @@ need_count() { # <file> <fixed-string> <count> <what>
   fi
 }
 
+# YAML double-quoted escapes in a key are still that key:
+# "continue\u002don\u002derror": true, "i\U00000066": false,
+# a workflow env "BASH\x5fENV", or a second "per\u0066": job
+# decode to the guarded spellings for the YAML reader while
+# every key grep below saw a different word -- the job was
+# neutralized (or replaced under a last-wins reader) with all
+# guarded text intact. Normalize ci.yml once, decoding
+# \xXX / \uXXXX / \UXXXXXXXX escapes that yield a key
+# character ([A-Za-z0-9_-]) inside double-quoted strings
+# only: single-quoted strings have no escapes, and escapes
+# yielding punctuation stay encoded (a \u003a inside a quoted
+# key is part of that key, not its colon). A quote only opens
+# a string where YAML allows one to start, so an apostrophe
+# in a plain scalar (don't) cannot suppress decoding of a
+# later key on the line. All checks below read the
+# normalized copy; an honest escaped spelling of a guarded
+# value (runs-on: "ubuntu\u002d24.04") decodes to the
+# canonical text it actually names.
+ci_norm=""
+trap '[ -n "$ci_norm" ] && rm -f "$ci_norm"' EXIT
+if [ -f "$ci" ]; then
+  ci_norm=$(mktemp "${TMPDIR:-/tmp}/koko-perf-ci.XXXXXX") || ci_norm=""
+  if [ -z "$ci_norm" ] || ! awk '
+    function hexval(s,   v, i, q) {
+      v = 0
+      for (i = 1; i <= length(s); i++) {
+        q = index("0123456789abcdef", tolower(substr(s, i, 1)))
+        if (q == 0) return -1
+        v = v * 16 + q - 1
+      }
+      return v
+    }
+    function decode(s,   out, i, c, n, w, code, prev, q) {
+      out = ""; i = 1
+      while (i <= length(s)) {
+        c = substr(s, i, 1)
+        prev = (i > 1) ? substr(s, i - 1, 1) : ""
+        if ((c == "\"" || c == "\047") &&
+            (prev == "" || prev ~ /[ \t\[{,:-]/)) {
+          q = c; out = out c; i++
+          while (i <= length(s)) {
+            c = substr(s, i, 1)
+            if (q == "\"" && c == "\\") {
+              n = substr(s, i + 1, 1)
+              w = (n == "x") ? 2 : (n == "u") ? 4 : \
+                  (n == "U") ? 8 : 0
+              if (w > 0) {
+                code = hexval(substr(s, i + 2, w))
+                if (code >= 48 && code <= 57 || \
+                    code >= 65 && code <= 90 || \
+                    code >= 97 && code <= 122 || \
+                    code == 45 || code == 95) {
+                  out = out sprintf("%c", code)
+                  i += 2 + w; continue
+                }
+              }
+              out = out substr(s, i, 2); i += 2; continue
+            }
+            out = out c; i++
+            if (c == q) {
+              # Doubled single quote is an escaped quote, not
+              # the end of the string.
+              if (q == "\047" && substr(s, i, 1) == "\047") {
+                out = out "\047"; i++; continue
+              }
+              break
+            }
+          }
+          continue
+        }
+        out = out c; i++
+      }
+      return out
+    }
+    { print decode($0) }
+  ' "$ci" > "$ci_norm"; then
+    echo "perf coverage: cannot normalize ci.yml; gate keys unverified" >&2
+    fail=1
+  else
+    ci=$ci_norm
+  fi
+fi
+
 # The workflow must trigger on pull requests: dropping the
 # pull_request trigger keeps every job/step text below while
 # the gate never runs on the changes it exists to gate.
