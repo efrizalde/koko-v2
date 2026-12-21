@@ -32,7 +32,8 @@
 #
 # Usage: check-perf-medians.sh [perf-gate-log]   (default stdin)
 # Exit 1: a median over its ceiling, a missing/duplicate/
-# unknown measurement, a FAIL line, or no final PASS line.
+# unknown measurement, a missing/duplicate/drifted fixture
+# line, a FAIL line, or no final PASS line.
 # Exit 2: usage error or unreadable input.
 set -u
 
@@ -114,6 +115,18 @@ hg_d=$(printf '\316'); hg_e=$(printf '\317')
 fail=0
 seen=""
 pass_line=0
+fixture_line=0
+# The fixture counts are part of the claim the ceilings were
+# calibrated against (500 turns = 1500 entries/blocks, 1000
+# messages): check-perf-coverage guards TURNS in the source,
+# but this checker reads a log, and a log from a shrunk
+# fixture (an older/local binary, a spliced run) kept every
+# label and budget while its medians measured a smaller
+# thing -- the fixture line was ignored outright, so shrunk,
+# missing, duplicated, and case-drifted spellings all passed
+# on the five canonical medians. Exactly one canonical line,
+# before the measurements it describes.
+canonical_fixture='fixture: 1500 entries, 1500 blocks (500 turns, 1000 messages)'
 while IFS= read -r line || [ -n "$line" ]; do
   # A log saved on Windows arrives CRLF; the CR is not part of
   # the verdict and must not make every line unparseable.
@@ -215,6 +228,40 @@ while IFS= read -r line || [ -n "$line" ]; do
   # '  perf gate: FAIL' spliced beside the canonical PASS was
   # ignored outright, so the log passed on the PASS alone.
   trimmed=$(printf '%s' "$lower" | sed 's/^[[:space:]]*//')
+  if [ "$line" = "$canonical_fixture" ]; then
+    if [ "$fixture_line" -ne 0 ]; then
+      echo "perf medians: duplicate fixture line" >&2
+      fail=1
+    fi
+    if [ -n "$seen" ] || [ "$pass_line" -ne 0 ]; then
+      # perf_gate prints the fixture before measuring; one
+      # arriving after measurements/the verdict is spliced
+      # from another run, however canonical its counts.
+      echo "perf medians: fixture line after measurements" >&2
+      fail=1
+    fi
+    fixture_line=1
+    continue
+  fi
+  case "$line" in
+    *": median "*" ms, budget "*" ms, "*) ;;
+    *)
+      # Any other fixture-shaped line is drift, never silence:
+      # shrunk/grouped counts, a case/indented/suffixed
+      # spelling, or the counts with the word fixture dropped
+      # ('3 entries, 3 blocks (1 turns, 2 messages)' spliced
+      # beside the canonical line). Canonical median labels
+      # carry counts too ('(1000 messages)'), hence the
+      # median-pattern exemption above; a drifted median
+      # carrying a count fails here instead, still closed.
+      if [[ $lower == *fixture* ]] ||
+         [[ $lower =~ [0-9][[:space:]]*(entries|blocks|turns|messages)([^a-z]|$) ]] ||
+         [[ $lower =~ (^|[^a-z])(entries|blocks|turns|messages)[[:space:]]*[:=][[:space:]]*[0-9] ]]; then
+        echo "perf medians: unparseable fixture line: $line" >&2
+        fail=1
+        continue
+      fi ;;
+  esac
   case "$line" in
     "perf gate: PASS"|"perf gate: FAIL") ;;
     *)
@@ -423,6 +470,10 @@ $ceilings
 EOF
 if [ "$pass_line" -ne 1 ]; then
   echo "perf medians: no 'perf gate: PASS' line (truncated or failed run)" >&2
+  fail=1
+fi
+if [ "$fixture_line" -ne 1 ]; then
+  echo "perf medians: no fixture line (fixture scale unproven)" >&2
   fail=1
 fi
 

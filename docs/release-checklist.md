@@ -1,8 +1,22 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `9a114dd`
+State at 2026-12-21, integration HEAD `40a206a`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 102 merged at `40a206a` — docs74 `6107ad5`,
+tests86 `8aa2ac8` (settle wrong-slot map, split
+shared problem lines; data 902 tests),
+testscore76 `17fb5fb` (mask operator, call,
+command, labelled secret forms; core 654),
+quality48 `aa7b60b` (installer version defaults
+gated in check-version);
+CI run 50833734044 (9/10 pass, macOS job failed
+with no runner/steps after 15m queue, rerun
+requested) at `40a206a`; transcript ~85.5%
+remains the largest parity gap; honest estimate
+~89-90%, not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 101 merged at `9a114dd` — docs73 `475ddb6`,
 tests85 `eaa1f74` (account.usage failures settle,
 dead accounts.offers slot deleted; data 897 tests),

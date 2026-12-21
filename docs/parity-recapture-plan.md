@@ -763,7 +763,23 @@ transcript ~85.5, composer ~93.5, model picker
 ~90.5-91.3), transcript ~85.5% largest gap, nothing
 re-captured; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
-honest estimate ~89-90%, not verified 90++)
+honest estimate ~89-90%, not verified 90++), and again at
+`40a206a` (round 102 merged — docs74 `6107ad5`,
+tests86 `8aa2ac8` settle wrong-slot map, split
+shared problem lines, data 902 tests;
+testscore76 `17fb5fb` mask operator, call,
+command, labelled secret forms, core 654;
+quality48 `aa7b60b` installer version defaults
+gated in check-version; CI run 50833734044
+(9/10 pass, macOS job failed with no runner/steps
+after 15m queue, rerun requested) at `40a206a`;
+latest seeded Geist numbers unchanged (sidebar
+~94.6, transcript ~85.5, composer ~93.5, model
+picker ~90.5-91.3), transcript ~85.5% largest
+gap, nothing re-captured; device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
+verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
