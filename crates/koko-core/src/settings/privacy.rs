@@ -1077,14 +1077,65 @@ fn assignment_command_value(suffix: &str, value: &str) -> bool {
     if !helper {
         return false;
     }
-    let value = value.trim_start_matches([' ', '\t']);
-    let value = value.strip_prefix(['"', '\'']).unwrap_or(value);
-    let value = value.strip_prefix('!').unwrap_or(value).trim_start();
-    let word_len = value
-        .char_indices()
-        .find(|(_, c)| !c.is_ascii_alphanumeric())
-        .map_or(value.len(), |(i, _)| i);
-    matches!(&value[..word_len], "echo" | "printf" | "yes" | "cat")
+    let mut rest = value.trim_start_matches([' ', '\t']);
+    rest = rest.strip_prefix(['"', '\'']).unwrap_or(rest);
+    rest = rest.strip_prefix('!').unwrap_or(rest).trim_start();
+    // Skip prefixes and assignments (`env
+    // FOO=bar python3 -c …`, `sudo -u root
+    // echo …`, `/usr/bin/python3 -c …`) to the
+    // producer word itself.
+    for _ in 0..8 {
+        let word_len = rest
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(rest.len(), |(i, _)| i);
+        let word = rest[..word_len].trim_matches(['"', '\'', ';', ')', '}']);
+        let name = word.rsplit('/').next().unwrap_or(word);
+        if producer_word(name) {
+            return true;
+        }
+        let assignment = word.split_once('=').is_some_and(|(key, _)| {
+            !key.is_empty()
+                && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                && key.chars().next().is_some_and(|c| !c.is_ascii_digit())
+        });
+        if assignment
+            || matches!(
+                name,
+                "command"
+                    | "builtin"
+                    | "exec"
+                    | "env"
+                    | "nice"
+                    | "nohup"
+                    | "busybox"
+                    | "toybox"
+                    | "sudo"
+                    | "doas"
+                    | "timeout"
+                    | "stdbuf"
+                    | "xargs"
+            )
+        {
+            rest = rest[word_len..].trim_start();
+            continue;
+        }
+        if word.starts_with('-') {
+            // A prefix flag; a value flag takes
+            // the next word with it.
+            rest = rest[word_len..].trim_start();
+            if matches!(word, "-u" | "-g" | "-h" | "-p" | "-n" | "-k" | "-s") {
+                let value_len = rest
+                    .char_indices()
+                    .find(|(_, c)| c.is_whitespace())
+                    .map_or(rest.len(), |(i, _)| i);
+                rest = rest[value_len..].trim_start();
+            }
+            continue;
+        }
+        return false;
+    }
+    false
 }
 
 /// A command-substitution assignment value
@@ -8751,6 +8802,83 @@ fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange
     }
 }
 
+/// Skip a command prefix's own flags (and
+/// timeout's duration) after the prefix word:
+/// `(rest, base)` at the next word.
+fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a str, usize) {
+    // The prefix's own flags ride
+    // along; a value flag takes the
+    // next word with it, and timeout
+    // takes its duration.
+    let value_flags: &[&str] = match name {
+        "env" => &["-u", "--unset"],
+        "sudo" | "doas" => &[
+            "-u", "-g", "-h", "-p", "-C", "-T", "-t", "--user", "--group", "--host", "--prompt",
+        ],
+        "nice" => &["-n", "--adjustment"],
+        "timeout" => &["-k", "-s", "--kill-after", "--signal"],
+        "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+        "xargs" => &[
+            "-I",
+            "-i",
+            "-n",
+            "-P",
+            "-d",
+            "-a",
+            "-E",
+            "-s",
+            "-L",
+            "--replace",
+            "--max-args",
+            "--max-procs",
+            "--delimiter",
+            "--arg-file",
+            "--eof",
+            "--max-chars",
+            "--max-lines",
+        ],
+        _ => &[],
+    };
+    loop {
+        let trimmed = rest.trim_start();
+        let skipped = rest.len() - trimmed.len();
+        let flag_len = trimmed
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(trimmed.len(), |(i, _)| i);
+        let flag = &trimmed[..flag_len];
+        if !flag.starts_with('-') || flag == "-" {
+            break;
+        }
+        base += skipped + flag_len;
+        rest = &trimmed[flag_len..];
+        if flag == "--" {
+            break;
+        }
+        if value_flags.contains(&flag) {
+            let trimmed = rest.trim_start();
+            let skipped = rest.len() - trimmed.len();
+            let value_len = trimmed
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace())
+                .map_or(trimmed.len(), |(i, _)| i);
+            base += skipped + value_len;
+            rest = &trimmed[value_len..];
+        }
+    }
+    if name == "timeout" {
+        let trimmed = rest.trim_start();
+        let skipped = rest.len() - trimmed.len();
+        let duration_len = trimmed
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace())
+            .map_or(trimmed.len(), |(i, _)| i);
+        base += skipped + duration_len;
+        rest = &trimmed[duration_len..];
+    }
+    (rest, base)
+}
+
 /// Mask the literal arguments of an `echo`/`printf`
 /// producer segment: what it prints is what the
 /// consumer reads as its secret. Variables and
@@ -8804,49 +8932,164 @@ fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usi
             })
             .map_or(rest.len(), |(i, _)| i);
         let word = &rest[..word_len];
-        let name = word.rsplit('/').next().unwrap_or(word);
+        let name = word
+            .rsplit('/')
+            .next()
+            .unwrap_or(word)
+            .trim_matches(['"', '\'']);
         let assignment = word.split_once('=').is_some_and(|(key, _)| {
             !key.is_empty()
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
                 && key.chars().next().is_some_and(|c| !c.is_ascii_digit())
         });
-        if matches!(name, "command" | "builtin" | "exec" | "env") || assignment {
+        // Prefixes that still print the same
+        // literal (`env FOO=bar echo …`, `sudo -u
+        // root python3 -c …`, `timeout 5 echo …`,
+        // `busybox echo …`).
+        let prefix = matches!(
+            name,
+            "command"
+                | "builtin"
+                | "exec"
+                | "env"
+                | "nice"
+                | "nohup"
+                | "busybox"
+                | "toybox"
+                | "sudo"
+                | "doas"
+                | "timeout"
+                | "stdbuf"
+                | "xargs"
+        );
+        if prefix || assignment {
             base += word_len;
             rest = &rest[word_len..];
-            if name == "env" {
-                // `env -i FOO=bar echo …`: env's own
-                // flags ride along; `-u NAME` takes
-                // the next word with it.
-                loop {
-                    let trimmed = rest.trim_start();
-                    let skipped = rest.len() - trimmed.len();
-                    let flag_len = trimmed
-                        .char_indices()
-                        .find(|(_, c)| c.is_whitespace())
-                        .map_or(trimmed.len(), |(i, _)| i);
-                    let flag = &trimmed[..flag_len];
-                    if !flag.starts_with('-') || flag == "-" {
-                        break;
-                    }
-                    base += skipped + flag_len;
-                    rest = &trimmed[flag_len..];
-                    if flag == "-u" {
-                        let trimmed = rest.trim_start();
-                        let skipped = rest.len() - trimmed.len();
-                        let value_len = trimmed
-                            .char_indices()
-                            .find(|(_, c)| c.is_whitespace())
-                            .map_or(trimmed.len(), |(i, _)| i);
-                        base += skipped + value_len;
-                        rest = &trimmed[value_len..];
-                    }
-                }
+            if prefix {
+                (rest, base) = skip_prefix_flags(name, rest, base);
             }
             continue;
         }
         break name.to_string();
     };
     (cmd, segment, at, rest, base)
+}
+
+/// Producer pieces of a compound command,
+/// split at top-level `;`, newline, `|`, `&&`,
+/// `||`, and a space-bounded group `{`, quoted
+/// separators staying inside their literal
+/// (`python3 -c 'print("a;b")'`). Each piece
+/// that prints contributes its own literal:
+/// a git helper body, a pipeline, a sequence.
+fn producer_pieces(segment: &str) -> Vec<(usize, usize)> {
+    let bytes = segment.as_bytes();
+    let mut pieces = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut start = 0;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == b'\\' && q == b'"' {
+                    i += 1;
+                }
+            }
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'\\' => i += 1,
+                b';' | b'\n' => {
+                    pieces.push((start, i));
+                    start = i + 1;
+                }
+                b'|' => {
+                    pieces.push((start, i));
+                    if bytes.get(i + 1) == Some(&b'|') {
+                        i += 1;
+                    }
+                    start = i + 1;
+                }
+                b'&' if bytes.get(i + 1) == Some(&b'&') => {
+                    pieces.push((start, i));
+                    i += 1;
+                    start = i + 1;
+                }
+                b'{' if (i == 0 || matches!(bytes[i - 1], b' ' | b'\t'))
+                    && bytes
+                        .get(i + 1)
+                        .is_some_and(|next| matches!(next, b' ' | b'\t')) =>
+                {
+                    pieces.push((start, i));
+                    start = i + 1;
+                }
+                _ => {}
+            },
+        }
+        i += 1;
+    }
+    pieces.push((start, segment.len()));
+    pieces
+        .into_iter()
+        .filter(|(start, end)| !segment[*start..*end].trim().is_empty())
+        .collect()
+}
+
+/// Whether `text` reads the environment
+/// variable `name` (`$NAME`, `${NAME}`,
+/// `os.environ["NAME"]`, `process.env.NAME`).
+fn env_referenced(text: &str, name: &str) -> bool {
+    let dollar = format!("${name}");
+    let mut from = 0;
+    while let Some(found) = text[from..].find(&dollar) {
+        let after = from + found + dollar.len();
+        if text[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+        {
+            return true;
+        }
+        from = after;
+    }
+    text.contains(&format!("${{{name}}}"))
+        || text.contains(&format!("\"{name}\""))
+        || text.contains(&format!("'{name}'"))
+        || text.contains(&format!(".{name}"))
+            && (text.contains("environ") || text.contains("env") || text.contains("ENV"))
+}
+
+/// A prefix assignment feeding the producer
+/// (`FOO=… echo $FOO`, `env FOO=…
+/// python3 -c 'print(os.environ["FOO"])'`):
+/// the value is the literal the producer
+/// prints, whatever the variable is called.
+fn prefix_assignment_ranges(
+    segment: &str,
+    at: usize,
+    base: usize,
+    rest: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    if base <= at {
+        return;
+    }
+    let prefix = &segment[..base - at];
+    for span in shell_token_spans(prefix, at) {
+        let text = arg_text(segment, at, span);
+        let Some((name, _)) = text.split_once('=') else {
+            continue;
+        };
+        if !name.is_empty()
+            && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && name.chars().next().is_some_and(|c| !c.is_ascii_digit())
+            && env_referenced(rest, name)
+        {
+            mask_assign_value(segment, at, span, 0, ranges);
+        }
+    }
 }
 
 fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
@@ -8864,17 +9107,79 @@ fn stdin_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRan
             from = inner_at;
         }
     }
-    let (cmd, segment, at, rest, base) = producer_command(segment, at);
-    if !matches!(cmd.as_str(), "echo" | "printf" | "yes") {
-        // `cat <<< …`, `base64 -d <<< …`, `rev
-        // <<< …`: the herestring literal is what
-        // reaches the consumer, decoded or not.
-        if let Some(found) = rest.find("<<<") {
-            herestring_word_ranges(&rest[found + 3..], base + found + 3, ranges);
+    // A compound command prints from each of
+    // its pieces (`f() { echo …; }; f`,
+    // `python3 -c '…' | cat`, `FOO=…; echo
+    // $FOO`): claim each producer piece, and
+    // an assignment an earlier piece exports
+    // into a later one.
+    let pieces = producer_pieces(segment);
+    if pieces.len() > 1 {
+        let mut env: Vec<(String, (usize, usize))> = Vec::new();
+        for (start, end) in pieces {
+            let piece = &segment[start..end];
+            for (name, span) in &env {
+                if env_referenced(piece, name) {
+                    mask_assign_value(segment, at, *span, 0, ranges);
+                }
+            }
+            for span in shell_token_spans(piece, at + start) {
+                let text = arg_text(segment, at, span);
+                if matches!(
+                    text,
+                    "export" | "local" | "declare" | "typeset" | "readonly"
+                ) {
+                    continue;
+                }
+                let Some((name, _)) = text.split_once('=') else {
+                    break;
+                };
+                if name.is_empty()
+                    || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    || name.chars().next().is_some_and(|c| c.is_ascii_digit())
+                {
+                    break;
+                }
+                match env.iter_mut().find(|(var, _)| var == name) {
+                    Some((_, existing)) => *existing = span,
+                    None => env.push((name.to_string(), span)),
+                }
+            }
+            // An assignment-shaped echo piece
+            // (`echo username=alice`) is left to
+            // the assignment claim for its
+            // secret names.
+            let (cmd, piece_segment, piece_at, rest, base) = producer_command(piece, at + start);
+            if matches!(cmd.as_str(), "echo" | "printf" | "yes" | "cat") {
+                let first_arg = shell_arg_spans(rest, base)
+                    .into_iter()
+                    .map(|span| arg_text(piece_segment, piece_at, span))
+                    .find(|arg| !arg.starts_with('-'));
+                if first_arg.is_some_and(|arg| arg.contains('=')) {
+                    continue;
+                }
+            }
+            stdin_producer_ranges(piece, at + start, ranges);
         }
         return;
     }
-    producer_arg_ranges(&cmd, segment, at, rest, base, ranges);
+    let (cmd, segment, at, rest, base) = producer_command(segment, at);
+    if producer_word(&cmd) {
+        prefix_assignment_ranges(segment, at, base, rest, ranges);
+    }
+    if matches!(cmd.as_str(), "echo" | "printf" | "yes") {
+        producer_arg_ranges(&cmd, segment, at, rest, base, ranges);
+        return;
+    }
+    if interpreter_producer_ranges(&cmd, segment, at, rest, base, ranges) {
+        return;
+    }
+    // `cat <<< …`, `base64 -d <<< …`, `rev
+    // <<< …`: the herestring literal is what
+    // reaches the consumer, decoded or not.
+    if let Some(found) = rest.find("<<<") {
+        herestring_word_ranges(&rest[found + 3..], base + found + 3, ranges);
+    }
 }
 
 /// Token spans after the producer command word.
@@ -9015,6 +9320,2059 @@ fn producer_arg_ranges(
                 end: value_end,
             });
         }
+    }
+}
+
+/// An interpreter producer: the command prints
+/// what its inline code prints, so a literal
+/// the code outputs is the secret the same way
+/// an `echo` literal is (`python3 -c
+/// 'print("…")'`, `sh -c 'echo …'`, `awk
+/// 'BEGIN{print "…"}'`, `jq -n '"…"'`). Code
+/// reading the secret from a file, the
+/// environment, or argv names no literal and
+/// stays readable.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ProducerKind {
+    Shell,
+    PowerShell,
+    Cmd,
+    Eval,
+    Code,
+    Awk,
+    Jq,
+    Osascript,
+}
+
+/// Whether inline code is a program whose
+/// output calls print, or an expression whose
+/// value prints (`node -p '…'`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeMode {
+    Program,
+    Expression,
+}
+
+/// Whether an output call is printf-style,
+/// whose first literal is a format template.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum OutputKind {
+    Plain,
+    Printf,
+}
+
+/// Whether an output expression is bare
+/// (`print "…"`, ends at a separator or
+/// modifier) or nested in parentheses or an
+/// expression, where operators continue it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExprShape {
+    Bare,
+    Nested,
+}
+
+/// The producer kind and normalized language
+/// of a command word (`python3.11`, `php8.2`,
+/// `cmd.exe` all normalize), if it is an
+/// interpreter that can print a literal.
+fn producer_kind(cmd: &str) -> Option<(ProducerKind, String)> {
+    let lower = cmd.to_ascii_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let lang = base
+        .trim_end_matches(|c: char| c.is_ascii_digit() || c == '.')
+        .to_string();
+    let kind = match lang.as_str() {
+        "sh" | "bash" | "zsh" | "dash" | "ash" | "ksh" | "mksh" | "pdksh" | "tcsh" | "csh"
+        | "fish" | "nu" | "nushell" | "elvish" | "xonsh" | "yash" | "oil" | "osh" => {
+            ProducerKind::Shell
+        }
+        "pwsh" | "powershell" => ProducerKind::PowerShell,
+        "cmd" => ProducerKind::Cmd,
+        "eval" => ProducerKind::Eval,
+        "awk" | "gawk" | "mawk" | "nawk" => ProducerKind::Awk,
+        "jq" => ProducerKind::Jq,
+        "osascript" => ProducerKind::Osascript,
+        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" | "perl" | "raku"
+        | "ruby" | "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" | "php" | "lua"
+        | "rscript" | "r" | "julia" | "groovy" | "scala" | "swift" | "kotlin" => ProducerKind::Code,
+        _ => return None,
+    };
+    Some((kind, lang))
+}
+
+/// Whether a command word is a producer whose
+/// literal the producer claim masks: `echo`
+/// and friends, or any interpreter.
+fn producer_word(cmd: &str) -> bool {
+    matches!(cmd, "echo" | "printf" | "yes" | "cat") || producer_kind(cmd).is_some()
+}
+
+/// Shell token spans in `text` (absolute, from
+/// `offset`), quote- and escape-aware, stopping
+/// at an unquoted operator or comment.
+fn shell_token_spans(text: &str, offset: usize) -> Vec<(usize, usize)> {
+    let bytes = text.as_bytes();
+    let mut tokens = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if i >= bytes.len() || matches!(bytes[i], b';' | b'&' | b'|' | b'<' | b'>' | b'\n' | b'#') {
+            break;
+        }
+        let start = i;
+        let mut quote: Option<u8> = None;
+        while i < bytes.len() {
+            let c = bytes[i];
+            match quote {
+                Some(b'\'') => {
+                    if c == b'\'' {
+                        quote = None;
+                    }
+                }
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    } else if c == b'\\' {
+                        i += 1;
+                    }
+                }
+                None => match c {
+                    b'\'' | b'"' => quote = Some(c),
+                    b'\\' => i += 1,
+                    b' ' | b'\t' | b';' | b'&' | b'|' | b'<' | b'>' | b'\n' => break,
+                    _ => {}
+                },
+            }
+            i += 1;
+        }
+        tokens.push((offset + start, offset + i));
+    }
+    tokens
+}
+
+/// Argument token spans after the producer
+/// command word in `rest` (which starts at the
+/// command word, at `base`).
+fn shell_arg_spans(rest: &str, base: usize) -> Vec<(usize, usize)> {
+    let mut tokens = shell_token_spans(rest, base);
+    if !tokens.is_empty() {
+        tokens.remove(0);
+    }
+    tokens
+}
+
+fn arg_text(segment: &str, at: usize, span: (usize, usize)) -> &str {
+    &segment[span.0 - at..span.1 - at]
+}
+
+/// The inner range of an argument after a
+/// `prefix` (`-c`, `--eval=`): outer shell
+/// quotes stripped, so the code inside is what
+/// the interpreter runs.
+fn arg_inner_range(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+) -> (usize, usize) {
+    let start = span.0 + prefix;
+    let text = &segment[start - at..span.1 - at];
+    let text = text
+        .strip_prefix('$')
+        .filter(|tail| tail.starts_with(['"', '\'']))
+        .map_or(text, |tail| tail);
+    let start = span.1 - text.len();
+    let Some(quote @ ('"' | '\'')) = text.chars().next() else {
+        return (start, span.1);
+    };
+    let inner = &text[quote.len_utf8()..];
+    let close = if quote == '\'' {
+        inner.find('\'')
+    } else {
+        let bytes = inner.as_bytes();
+        let mut found = None;
+        let mut i = 0;
+        while i < bytes.len() {
+            match bytes[i] {
+                b'\\' => i += 1,
+                b'"' => {
+                    found = Some(i);
+                    break;
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+        found
+    };
+    match close {
+        Some(close) => (start + 1, start + 1 + close),
+        None => (start + 1, span.1),
+    }
+}
+
+fn mask_arg_inner(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let (start, end) = arg_inner_range(segment, at, span, prefix);
+    if end > start {
+        ranges.push(SensitiveRange { start, end });
+    }
+}
+
+/// Mask the value part of a `name=value`
+/// argument after `prefix` (`awk -v pw=…`,
+/// a prefix assignment): the name stays.
+fn mask_assign_value(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let text = arg_text(segment, at, span);
+    if let Some(eq) = text[prefix..].find('=') {
+        mask_arg_inner(segment, at, span, prefix + eq + 1, ranges);
+    }
+}
+
+/// Scan inline interpreter code in `range`.
+fn scan_code_range(
+    segment: &str,
+    at: usize,
+    range: (usize, usize),
+    kind: ProducerKind,
+    lang: &str,
+    mode: CodeMode,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    scan_interpreter_code(
+        &segment[range.0 - at..range.1 - at],
+        range.0,
+        kind,
+        lang,
+        mode,
+        ranges,
+    );
+}
+
+/// Scan an inline-code argument (after a
+/// `prefix` like `-c` or `--eval=`), returning
+/// its inner range for argv checks.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "producer scan context rides along"
+)]
+fn scan_arg(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+    kind: ProducerKind,
+    lang: &str,
+    mode: CodeMode,
+    ranges: &mut Vec<SensitiveRange>,
+) -> (usize, usize) {
+    let inner = arg_inner_range(segment, at, span, prefix);
+    scan_code_range(segment, at, inner, kind, lang, mode, ranges);
+    inner
+}
+/// Positional arguments the inline code prints
+/// (`sh -c 'echo $1' name …`, `python3 -c
+/// 'print(sys.argv[1])' …`, `node -e
+/// 'console.log(process.argv[2])' …`): the
+/// literal sits in argv, not the code. An
+/// argv the code never prints stays readable.
+fn mask_argv_literals(
+    segment: &str,
+    at: usize,
+    code: &str,
+    argv: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    if argv.is_empty() {
+        return;
+    }
+    let mask = |index: usize, ranges: &mut Vec<SensitiveRange>| {
+        if let Some(span) = argv.get(index) {
+            mask_arg_inner(segment, at, *span, 0, ranges);
+        }
+    };
+    if matches!(
+        lang,
+        "sh" | "bash"
+            | "zsh"
+            | "dash"
+            | "ash"
+            | "ksh"
+            | "mksh"
+            | "pdksh"
+            | "tcsh"
+            | "csh"
+            | "fish"
+            | "nu"
+            | "nushell"
+            | "elvish"
+            | "xonsh"
+            | "yash"
+            | "oil"
+            | "osh"
+    ) {
+        // argv[0] is $0; $1 is argv[1].
+        if code.contains("$@") || code.contains("$*") || code.contains("${@}") {
+            for index in 1..argv.len() {
+                mask(index, ranges);
+            }
+        }
+        for digit in 1..=9usize {
+            if code.contains(&format!("${digit}")) || code.contains(&format!("${{{digit}}}")) {
+                mask(digit, ranges);
+            }
+        }
+        return;
+    }
+    // (pattern, index base): the printed index
+    // minus the base is the argv position.
+    let patterns: &[(&str, usize)] = match lang {
+        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" => &[("sys.argv", 1)],
+        "node" | "nodejs" | "ts-node" | "tsx" => &[("process.argv", 2)],
+        "deno" => &[("Deno.args", 0), ("process.argv", 2)],
+        "bun" => &[("process.argv", 2), ("Bun.argv", 2)],
+        "ruby" | "perl" | "raku" => &[("ARGV", 0)],
+        "php" => &[("$argv", 1)],
+        "lua" => &[("arg", 1)],
+        "julia" => &[("ARGS", 1)],
+        "groovy" | "scala" | "swift" | "kotlin" => &[("args", 0)],
+        _ => &[],
+    };
+    for (pattern, base) in patterns {
+        let mut from = 0;
+        while let Some(found) = code[from..].find(pattern) {
+            let start = from + found;
+            from = start + pattern.len();
+            let boundary = code[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if !boundary {
+                continue;
+            }
+            let rest = code[start + pattern.len()..].trim_start();
+            let index = rest.strip_prefix('[').and_then(|tail| {
+                let digits: String = tail.chars().take_while(char::is_ascii_digit).collect();
+                (!digits.is_empty() && tail[digits.len()..].starts_with(']'))
+                    .then(|| digits.parse::<usize>().ok())
+                    .flatten()
+            });
+            match index {
+                Some(index) if index >= *base => mask(index - base, ranges),
+                // A bare argv print (`print(sys.argv)`)
+                // prints every argument; `arg` alone
+                // is too ordinary a word for that.
+                None if *pattern != "arg" && *pattern != "args" => {
+                    for index in 0..argv.len() {
+                        mask(index, ranges);
+                    }
+                }
+                Some(_) | None => {}
+            }
+        }
+    }
+}
+
+fn shell_producer_ranges(
+    _kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        if matches!(arg, "-c" | "--command" | "--commands" | "-command") {
+            let Some(code) = args.get(i + 1) else {
+                return false;
+            };
+            let inner = arg_inner_range(segment, at, *code, 0);
+            stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            mask_argv_literals(
+                segment,
+                at,
+                &segment[inner.0 - at..inner.1 - at],
+                &args[i + 2..],
+                lang,
+                ranges,
+            );
+            return true;
+        }
+        if let Some(code) = arg.strip_prefix("--command=") {
+            let prefix = arg.len() - code.len();
+            let inner = arg_inner_range(segment, at, args[i], prefix);
+            stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            return true;
+        }
+        if arg.starts_with('-') && !arg.starts_with("--") {
+            // A flag cluster carrying -c
+            // (`bash -lc '…'`, `fish -C '…'`
+            // init command), code attached
+            // or in the next argument.
+            let cluster = &arg[1..];
+            let code_at = cluster
+                .find('c')
+                .or_else(|| (lang == "fish").then(|| cluster.find('C')).flatten());
+            if let Some(pos) = code_at {
+                let after = &cluster[pos + 1..];
+                if after.is_empty() || after.chars().all(|c| c.is_ascii_alphabetic()) {
+                    let Some(code) = args.get(i + 1) else {
+                        return false;
+                    };
+                    let inner = arg_inner_range(segment, at, *code, 0);
+                    stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    mask_argv_literals(
+                        segment,
+                        at,
+                        &segment[inner.0 - at..inner.1 - at],
+                        &args[i + 2..],
+                        lang,
+                        ranges,
+                    );
+                    return true;
+                }
+                if after.starts_with(['\'', '"']) {
+                    let inner = arg_inner_range(segment, at, args[i], pos + 2);
+                    stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    return true;
+                }
+            }
+            i += 1;
+            continue;
+        }
+        // A script file names where the
+        // secret lives; its argv is the
+        // caller's business.
+        return false;
+    }
+    false
+}
+
+fn powershell_producer_ranges(
+    kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let segment_end = at + segment.len();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        let lower = arg.to_ascii_lowercase();
+        if matches!(lower.as_str(), "-command" | "-c" | "--command") {
+            let Some(code) = args.get(i + 1) else {
+                return false;
+            };
+            // A quoted command is one
+            // argument; a bare one runs to
+            // the end of the segment.
+            let range = if arg_text(segment, at, *code).starts_with(['"', '\'']) {
+                arg_inner_range(segment, at, *code, 0)
+            } else {
+                (code.0, segment_end)
+            };
+            scan_code_range(segment, at, range, kind, lang, CodeMode::Program, ranges);
+            return true;
+        }
+        if lower.starts_with("-command:") || lower.starts_with("-c:") {
+            let prefix = lower.find(':').map_or(0, |colon| colon + 1);
+            let inner = arg_inner_range(segment, at, args[i], prefix);
+            scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+            return true;
+        }
+        if matches!(lower.as_str(), "-encodedcommand" | "-enc" | "-e" | "-ec") {
+            // The encoded command is the
+            // literal, base64 and all.
+            if let Some(code) = args.get(i + 1) {
+                mask_arg_inner(segment, at, *code, 0, ranges);
+                return true;
+            }
+            return false;
+        }
+        if matches!(lower.as_str(), "-file" | "-f") {
+            return false;
+        }
+        if arg.starts_with('-') {
+            // Flags taking a value ride
+            // along (`-ExecutionPolicy
+            // Bypass -Command …`).
+            i += if matches!(
+                lower.as_str(),
+                "-executionpolicy"
+                    | "-windowstyle"
+                    | "-workingdirectory"
+                    | "-inputformat"
+                    | "-outputformat"
+                    | "-configurationname"
+                    | "-version"
+            ) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        // A bare command is the code
+        // (`pwsh Write-Output …`).
+        scan_code_range(
+            segment,
+            at,
+            (args[i].0, segment_end),
+            kind,
+            lang,
+            CodeMode::Program,
+            ranges,
+        );
+        return true;
+    }
+    false
+}
+
+fn cmd_eval_producer_ranges(
+    kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    _lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let segment_end = at + segment.len();
+    // `cmd /c echo …`, `eval "echo …"`:
+    // the rest is shell code again.
+    let start = if kind == ProducerKind::Cmd {
+        let Some(flag) = args.iter().position(|span| {
+            matches!(
+                arg_text(segment, at, *span).to_ascii_lowercase().as_str(),
+                "/c" | "/k"
+            )
+        }) else {
+            return false;
+        };
+        args[flag].1
+    } else {
+        let Some(first) = args.first() else {
+            return false;
+        };
+        first.0
+    };
+    let text = &segment[start - at..];
+    let trimmed = text.trim_start_matches([' ', '\t']);
+    let start = segment_end - trimmed.len();
+    let trimmed = trimmed.trim_end();
+    let (start, end) = if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        (start + 1, start + trimmed.len() - 1)
+    } else {
+        (start, start + trimmed.len())
+    };
+    if end > start {
+        stdin_producer_ranges(&segment[start - at..end - at], start, ranges);
+        return true;
+    }
+    false
+}
+
+fn awk_producer_ranges(
+    kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut claimed = false;
+    let mut program = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        if matches!(arg, "-f" | "--file") || arg.starts_with("--file=") {
+            return claimed;
+        }
+        if matches!(arg, "--source" | "-e") {
+            if let Some(code) = args.get(i + 1) {
+                let inner = arg_inner_range(segment, at, *code, 0);
+                scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+                claimed = true;
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(code) = arg.strip_prefix("--source=") {
+            let prefix = arg.len() - code.len();
+            let inner = arg_inner_range(segment, at, args[i], prefix);
+            scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+            claimed = true;
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "-v" | "--assign") {
+            // `awk -v pw=… 'BEGIN{print pw}'`:
+            // the value is the literal.
+            if let Some(value) = args.get(i + 1) {
+                mask_assign_value(segment, at, *value, 0, ranges);
+                claimed = true;
+            }
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("--assign=") {
+            mask_assign_value(segment, at, args[i], "--assign=".len(), ranges);
+            claimed = true;
+            i += 1;
+            continue;
+        }
+        if arg.starts_with("-v") && arg.len() > 2 {
+            mask_assign_value(segment, at, args[i], 2, ranges);
+            claimed = true;
+            i += 1;
+            continue;
+        }
+        if matches!(arg, "-F" | "--field-separator" | "-W") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        if !program {
+            let inner = arg_inner_range(segment, at, args[i], 0);
+            scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+            claimed = true;
+            program = true;
+        } else if arg.contains('=') {
+            // An operand assignment after
+            // the program (`awk '…' pw=…`).
+            mask_assign_value(segment, at, args[i], 0, ranges);
+        }
+        i += 1;
+    }
+    claimed
+}
+
+fn jq_producer_ranges(
+    _kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    _lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut claimed = false;
+    let mut program: Option<(usize, usize)> = None;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        if matches!(arg, "-f" | "--from-file") || arg.starts_with("--from-file=") {
+            return claimed;
+        }
+        if matches!(arg, "--arg" | "--argjson") {
+            // `jq -n --arg pw … '$pw'`:
+            // the value is the literal.
+            if let Some(value) = args.get(i + 2) {
+                mask_arg_inner(segment, at, *value, 0, ranges);
+                claimed = true;
+            }
+            i += 3;
+            continue;
+        }
+        if matches!(arg, "--slurpfile" | "--rawfile") {
+            i += 3;
+            continue;
+        }
+        if matches!(arg, "--args" | "--jsonargs") {
+            break;
+        }
+        if matches!(arg, "-L" | "--indent") {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') && arg != "--" {
+            if !arg.starts_with("--") && arg[1..].contains('f') {
+                return claimed;
+            }
+            i += if !arg.starts_with("--") && arg.ends_with('L') {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if program.is_none() {
+            program = Some(args[i]);
+        }
+        i += 1;
+    }
+    if let Some(program) = program {
+        let inner = arg_inner_range(segment, at, program, 0);
+        scan_jq_program(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+        claimed = true;
+    }
+    claimed
+}
+
+fn osascript_producer_ranges(
+    kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let mut claimed = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        if arg == "-e" {
+            if let Some(code) = args.get(i + 1) {
+                let inner = arg_inner_range(segment, at, *code, 0);
+                scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+                claimed = true;
+            }
+            i += 2;
+            continue;
+        }
+        if arg.starts_with("-e") && arg.len() > 2 {
+            let inner = arg_inner_range(segment, at, args[i], 2);
+            scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+            claimed = true;
+            i += 1;
+            continue;
+        }
+        if arg == "-l" {
+            i += 2;
+            continue;
+        }
+        if arg.starts_with('-') {
+            i += 1;
+            continue;
+        }
+        return claimed;
+    }
+    claimed
+}
+
+/// Whether the language is a JavaScript
+/// runtime (`node -p` prints its expression).
+fn is_js_lang(lang: &str) -> bool {
+    matches!(lang, "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx")
+}
+
+/// Inline-code and value flag letters by
+/// language, so a code-flag letter inside
+/// a flag value (`-MEncode`, `-Dprop=…`) is
+/// not mistaken for inline code.
+fn code_flag_tables(lang: &str) -> (&'static [char], &'static [char]) {
+    let code_flags: &[char] = match lang {
+        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" => &['c'],
+        "perl" | "raku" => &['e', 'E'],
+        "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" => &['e', 'p'],
+        "php" => &['r'],
+        _ => &['e'],
+    };
+    // Flags whose value rides in the
+    // same token or the next one, so a
+    // code-flag letter inside the value
+    // (`-MEncode`, `-Dprop=…`) is not
+    // mistaken for inline code.
+    let value_flags: &[char] = match lang {
+        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" => &['W', 'X'],
+        "perl" | "raku" => &['M', 'm', 'I', 'x'],
+        "ruby" => &['r', 'I', 'C', 'E', 'K'],
+        "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" => &['r'],
+        "php" => &['d', 'c', 'z'],
+        "lua" => &['l'],
+        "julia" => &['L', 't', 'p', 'O'],
+        "groovy" => &['D'],
+        "swift" => &['I', 'L', 'F'],
+        _ => &[],
+    };
+    (code_flags, value_flags)
+}
+
+/// A long flag in code-producer arguments:
+/// `Ok` carries the inline code of
+/// `--eval`/`--print`/`--command` and where
+/// argv starts; `Err` is how many arguments
+/// another long flag (and its value) skips.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "producer scan context rides along"
+)]
+fn long_code_flag(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    i: usize,
+    kind: ProducerKind,
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Result<(Option<(usize, usize)>, usize), usize> {
+    use CodeMode::{Expression, Program};
+    let arg = arg_text(segment, at, args[i]);
+    let Some(flag) = arg.strip_prefix("--") else {
+        return Err(1);
+    };
+    let (name, attached) = match flag.split_once('=') {
+        Some((name, _)) => (name, true),
+        None => (flag, false),
+    };
+    if matches!(name, "eval" | "print" | "command") {
+        let mut code = None;
+        let mut argv_from = args.len();
+        let mode = if name == "print" { Expression } else { Program };
+        if attached {
+            let prefix = arg.len() - flag.split_once('=').map_or(0, |(_, v)| v.len());
+            code = Some(scan_arg(
+                segment, at, args[i], prefix, kind, lang, mode, ranges,
+            ));
+            argv_from = i + 1;
+        } else if let Some(span) = args.get(i + 1) {
+            code = Some(scan_arg(segment, at, *span, 0, kind, lang, mode, ranges));
+            argv_from = i + 2;
+        }
+        return Ok((code, argv_from));
+    }
+    Err(
+        if !attached
+            && matches!(
+                name,
+                "require"
+                    | "input-type"
+                    | "conditions"
+                    | "project"
+                    | "sysimage"
+                    | "threads"
+                    | "classpath"
+                    | "check-hash-based-pycs"
+                    | "define"
+            )
+        {
+            2
+        } else {
+            1
+        },
+    )
+}
+
+/// The inline-code flag position in a short
+/// flag cluster, and whether a value flag
+/// consumes the next argument instead.
+fn code_flag_pos(arg: &str, code_flags: &[char], value_flags: &[char]) -> (Option<usize>, bool) {
+    for (pos, ch) in arg.char_indices().skip(1) {
+        if code_flags.contains(&ch) {
+            return (Some(pos), false);
+        }
+        if value_flags.contains(&ch) {
+            return (None, pos + ch.len_utf8() == arg.len());
+        }
+    }
+    (None, false)
+}
+
+fn code_producer_ranges(
+    kind: ProducerKind,
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    use CodeMode::{Expression, Program};
+    let (code_flags, value_flags) = code_flag_tables(lang);
+    let mut claimed = false;
+    let mut codes: Vec<(usize, usize)> = Vec::new();
+    let mut rest_from = args.len();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = arg_text(segment, at, args[i]);
+        if matches!(lang, "deno" | "bun") && arg == "eval" {
+            if let Some(code) = args.get(i + 1) {
+                codes.push(scan_arg(segment, at, *code, 0, kind, lang, Program, ranges));
+                rest_from = i + 2;
+                claimed = true;
+            }
+            break;
+        }
+        if arg == "--" {
+            break;
+        }
+        if arg.starts_with("--") {
+            match long_code_flag(segment, at, args, i, kind, lang, ranges) {
+                Ok((code, next_rest)) => {
+                    if let Some(inner) = code {
+                        codes.push(inner);
+                    }
+                    rest_from = next_rest;
+                    claimed = true;
+                    break;
+                }
+                Err(skip) => {
+                    i += skip;
+                    continue;
+                }
+            }
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            // `node -pe '…'` prints the
+            // expression; both letters are
+            // flags, the code follows.
+            if is_js_lang(lang) && matches!(arg, "-pe" | "-ep") {
+                if let Some(code) = args.get(i + 1) {
+                    codes.push(scan_arg(
+                        segment, at, *code, 0, kind, lang, Expression, ranges,
+                    ));
+                    rest_from = i + 2;
+                    claimed = true;
+                }
+                break;
+            }
+            let (found, consumed_next) = code_flag_pos(arg, code_flags, value_flags);
+            if let Some(pos) = found {
+                let mode = if arg[pos..].starts_with('p') && is_js_lang(lang) {
+                    Expression
+                } else {
+                    Program
+                };
+                if pos + 1 < arg.len() {
+                    let span = args[i];
+                    codes.push(scan_arg(
+                        segment,
+                        at,
+                        span,
+                        pos + 1,
+                        kind,
+                        lang,
+                        mode,
+                        ranges,
+                    ));
+                    rest_from = i + 1;
+                    claimed = true;
+                } else if let Some(code) = args.get(i + 1) {
+                    codes.push(scan_arg(segment, at, *code, 0, kind, lang, mode, ranges));
+                    rest_from = i + 2;
+                    claimed = true;
+                    i += 1;
+                }
+                // Perl and Ruby take several
+                // -e pieces; the rest run one.
+                if matches!(lang, "perl" | "raku" | "ruby") {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            i += if consumed_next { 2 } else { 1 };
+            continue;
+        }
+        // A script file names where the
+        // secret lives.
+        break;
+    }
+    if claimed {
+        for inner in &codes {
+            let text = &segment[inner.0 - at..inner.1 - at];
+            let rest = &args[rest_from.min(args.len())..];
+            mask_argv_literals(segment, at, text, rest, lang, ranges);
+        }
+    }
+    claimed
+}
+
+/// An interpreter producer segment: find its
+/// inline code and mask what the code prints.
+/// Returns whether inline code was claimed;
+/// a script file or a herestring-fed program
+/// returns false so the herestring claim
+/// still sees the data literal.
+fn interpreter_producer_ranges(
+    cmd: &str,
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let Some((kind, lang)) = producer_kind(cmd) else {
+        return false;
+    };
+    let args = shell_arg_spans(rest, base);
+    match kind {
+        ProducerKind::Shell => shell_producer_ranges(kind, segment, at, &args, &lang, ranges),
+        ProducerKind::PowerShell => {
+            powershell_producer_ranges(kind, segment, at, &args, &lang, ranges)
+        }
+        ProducerKind::Cmd | ProducerKind::Eval => {
+            cmd_eval_producer_ranges(kind, segment, at, &args, &lang, ranges)
+        }
+        ProducerKind::Awk => awk_producer_ranges(kind, segment, at, &args, &lang, ranges),
+        ProducerKind::Jq => jq_producer_ranges(kind, segment, at, &args, &lang, ranges),
+        ProducerKind::Osascript => {
+            osascript_producer_ranges(kind, segment, at, &args, &lang, ranges)
+        }
+        ProducerKind::Code => code_producer_ranges(kind, segment, at, &args, &lang, ranges),
+    }
+}
+
+/// A string literal in interpreter code at
+/// `i`: `(content_start, content_end, after)`,
+/// relative to `code`. Plain and shell-escaped
+/// quotes (`print(\"…\")` inside a double-quoted
+/// command), triple quotes, template literals,
+/// and Perl/Ruby `q(…)`/`%q{…}` spellings.
+fn code_string_at(code: &str, i: usize) -> Option<(usize, usize, usize)> {
+    let rest = &code[i..];
+    let boundary = code[..i]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    // Perl q(…)/qq{…}, Ruby %q(…)/%(…).
+    let q_prefix = if boundary && (rest.starts_with("qq") || rest.starts_with('q')) {
+        let len = if rest.starts_with("qq") { 2 } else { 1 };
+        rest[len..]
+            .chars()
+            .next()
+            .filter(|c| !c.is_ascii_alphanumeric() && !c.is_whitespace())
+            .map(|delim| (len, delim))
+    } else if let Some(after) = rest.strip_prefix('%') {
+        let len = if after.starts_with(['q', 'Q', 'w', 'W', 'i', 'I']) {
+            2
+        } else {
+            1
+        };
+        rest[len..]
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '(' | '{' | '[' | '<' | '|' | '/' | '!' | '#'))
+            .map(|delim| (len, delim))
+    } else {
+        None
+    };
+    if let Some((prefix, delim)) = q_prefix {
+        let close = match delim {
+            '(' => ')',
+            '{' => '}',
+            '[' => ']',
+            '<' => '>',
+            other => other,
+        };
+        let paired = close != delim;
+        let start = i + prefix + delim.len_utf8();
+        let mut depth = 1usize;
+        let mut j = start;
+        while j < code.len() {
+            let c = code[j..].chars().next().unwrap_or(' ');
+            if c == '\\' {
+                j += 1 + code[j + 1..].chars().next().map_or(0, char::len_utf8);
+                continue;
+            }
+            if paired && c == delim {
+                depth += 1;
+            } else if c == close {
+                depth -= 1;
+                if depth == 0 {
+                    return Some((start, j, j + close.len_utf8()));
+                }
+            }
+            j += c.len_utf8();
+        }
+        return Some((start, code.len(), code.len()));
+    }
+    let quote = rest
+        .chars()
+        .next()
+        .filter(|c| matches!(c, '"' | '\'' | '`'))?;
+    if quote != '`' && rest.starts_with(&quote.to_string().repeat(3)) {
+        let start = i + 3;
+        return Some(match code[start..].find(&quote.to_string().repeat(3)) {
+            Some(close) => (start, start + close, start + close + 3),
+            None => (start, code.len(), code.len()),
+        });
+    }
+    let bytes = code.as_bytes();
+    let escaped =
+        |at: usize| at > 0 && bytes[at - 1] == b'\\' && (at < 2 || bytes[at - 2] != b'\\');
+    let escaped_opener = escaped(i);
+    let mut j = i + 1;
+    while j < bytes.len() {
+        if bytes[j] == b'\n' && quote != '`' {
+            break;
+        }
+        if bytes[j] == quote as u8 && escaped(j) == escaped_opener {
+            let end = if escaped_opener { j - 1 } else { j };
+            return Some((i + 1, end.max(i + 1), j + 1));
+        }
+        j += 1;
+    }
+    Some((i + 1, j, j))
+}
+
+/// The end of a code comment at `i`, if one
+/// starts there (`#`, `//`, `/* */`, `AppleScript`
+/// `--`). A commented-out print prints nothing.
+fn code_comment_end(code: &str, i: usize, kind: ProducerKind, lang: &str) -> Option<usize> {
+    let rest = &code[i..];
+    let line_end = rest.find('\n').map_or(code.len(), |at| i + at);
+    let slash_lang = matches!(
+        lang,
+        "node"
+            | "nodejs"
+            | "deno"
+            | "bun"
+            | "ts-node"
+            | "tsx"
+            | "php"
+            | "groovy"
+            | "scala"
+            | "swift"
+            | "kotlin"
+    );
+    if slash_lang && rest.starts_with("//") {
+        return Some(line_end);
+    }
+    if slash_lang && rest.starts_with("/*") {
+        return Some(rest[2..].find("*/").map_or(code.len(), |at| i + 2 + at + 2));
+    }
+    if kind == ProducerKind::Osascript && rest.starts_with("--") {
+        return Some(line_end);
+    }
+    if rest.starts_with('#')
+        && !matches!(lang, "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx")
+        && code[..i]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || c == ';')
+    {
+        return Some(line_end);
+    }
+    None
+}
+
+fn ident_at(code: &str, i: usize) -> Option<(usize, usize)> {
+    let rest = &code[i..];
+    let prefix = usize::from(rest.starts_with(['$', '@', '%']));
+    let name = &rest[prefix..];
+    if !name
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        return None;
+    }
+    let len = name
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+        .map_or(name.len(), |(at, _)| at);
+    Some((i + prefix, i + prefix + len))
+}
+
+/// The literal text of a code string outside
+/// its interpolations (`` `${secret}` ``,
+/// `f"{secret}"`, `"\(secret)"`).
+fn literal_text_outside_interpolation(code: &str, start: usize, content: &str) -> String {
+    // Interpolation/placeholder only
+    // (`` `${secret}` ``, `f"{secret}"`,
+    // `"%s"`): the literal text is syntax.
+    let mut literal_text = String::new();
+    {
+        let mut rest = content;
+        loop {
+            let opener = ["${", "#{", "\\(", "{"]
+                .iter()
+                .filter_map(|opener| rest.find(opener).map(|at| (at, *opener)))
+                .min_by_key(|(at, _)| *at);
+            let Some((at, opener)) = opener else {
+                literal_text.push_str(rest);
+                break;
+            };
+            // A bare `{` only interpolates in an
+            // f-string; elsewhere it is text.
+            if opener == "{"
+                && !code[..start]
+                    .trim_end_matches(['"', '\'', '`'])
+                    .ends_with(['f', 'F'])
+            {
+                literal_text.push_str(rest);
+                break;
+            }
+            literal_text.push_str(&rest[..at]);
+            let close = if opener == "\\(" { ')' } else { '}' };
+            match rest[at + opener.len()..].find(close) {
+                Some(close_at) => rest = &rest[at + opener.len() + close_at + 1..],
+                None => break,
+            }
+        }
+    }
+    literal_text
+}
+
+/// Assignment-shaped lines inside a printed
+/// literal (`"username=alice\npassword=…"`):
+/// the secret values to mask, and whether the
+/// whole literal is a non-secret label.
+fn code_literal_assignment_ranges(
+    code_at: usize,
+    start: usize,
+    content: &str,
+) -> (Vec<SensitiveRange>, bool) {
+    // Assignment-shaped lines inside the
+    // literal (`"username=alice\npassword=…"`).
+    let mut secret_values: Vec<SensitiveRange> = Vec::new();
+    let mut nonsecret_label = false;
+    let mut offset = 0;
+    for line in content.split('\n') {
+        let line_start = offset;
+        offset += line.len() + 1;
+        let lead = line.len() - line.trim_start().len();
+        let line = line.trim();
+        let Some(sep) = line.find(['=', ':']) else {
+            continue;
+        };
+        let name = line[..sep].trim();
+        let value = line[sep + 1..].trim();
+        if name.is_empty()
+            || value.is_empty()
+            || value.starts_with("//")
+            || !name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+        {
+            continue;
+        }
+        if xml_secret_name(name) {
+            let value_at = line_start + lead + (line.len() - line[sep + 1..].trim_start().len());
+            secret_values.push(SensitiveRange {
+                start: code_at + start + value_at,
+                end: code_at + start + value_at + value.len(),
+            });
+        } else if matches!(
+            name.to_ascii_lowercase().as_str(),
+            "username"
+                | "user"
+                | "login"
+                | "name"
+                | "account"
+                | "host"
+                | "hostname"
+                | "url"
+                | "uri"
+                | "path"
+                | "file"
+                | "protocol"
+                | "scheme"
+                | "method"
+                | "status"
+                | "type"
+                | "label"
+                | "title"
+                | "message"
+                | "realm"
+                | "domain"
+                | "port"
+                | "address"
+        ) && content.trim() == line
+        {
+            nonsecret_label = true;
+        }
+    }
+    (secret_values, nonsecret_label)
+}
+
+/// Mask one printed code literal. An
+/// assignment-shaped literal keeps its label
+/// (`print("username=alice")` stays,
+/// `print("password=…")` masks the value); a
+/// variable-only or interpolation-only literal
+/// names where the secret lives and stays.
+fn mask_code_literal(
+    code: &str,
+    code_at: usize,
+    start: usize,
+    end: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let content = &code[start..end];
+    let trimmed = content.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    // A variable alone (`"$SECRET"`, `"${SECRET}"`,
+    // `"%SECRET%"`) is a locator.
+    let var_only = {
+        let inner = trimmed
+            .strip_prefix("${")
+            .and_then(|tail| tail.strip_suffix('}'))
+            .or_else(|| trimmed.strip_prefix('$'))
+            .or_else(|| {
+                trimmed
+                    .strip_prefix('%')
+                    .and_then(|tail| tail.strip_suffix('%'))
+            });
+        inner.is_some_and(|name| {
+            !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        })
+    };
+    if var_only {
+        return;
+    }
+    let literal_text = literal_text_outside_interpolation(code, start, content);
+    if literal_text
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .count()
+        == 0
+        && (content.contains("${")
+            || content.contains("#{")
+            || content.contains("\\(")
+            || content.contains('%'))
+    {
+        return;
+    }
+    let (secret_values, nonsecret_label) = code_literal_assignment_ranges(code_at, start, content);
+    if !secret_values.is_empty() {
+        ranges.extend(secret_values);
+        return;
+    }
+    if nonsecret_label {
+        return;
+    }
+    ranges.push(SensitiveRange {
+        start: code_at + start,
+        end: code_at + end,
+    });
+}
+
+/// The literal parts of an assignment's
+/// right-hand side at `rhs`, and where it
+/// ends: top-level literals (or a list
+/// literal's) are the value; a literal inside
+/// a call names where the secret lives.
+fn assignment_rhs_literals(code: &str, rhs: usize) -> (Vec<(usize, usize)>, usize) {
+    let list = code[rhs..].trim_start().starts_with(['[', '{']);
+    let mut literals: Vec<(usize, usize)> = Vec::new();
+    let mut depth = 0usize;
+    let mut k = rhs;
+    while k < code.len() {
+        if let Some((start, end, after)) = code_string_at(code, k) {
+            let key = code[after..].trim_start().starts_with(':')
+                && !code[after..].trim_start().starts_with("::");
+            if (depth == 0 || (list && depth == 1)) && !key {
+                literals.push((start, end));
+            }
+            k = after.max(k + 1);
+            continue;
+        }
+        match code.as_bytes()[k] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    break;
+                }
+                depth -= 1;
+            }
+            b';' | b'\n' if depth == 0 => break,
+            _ => {}
+        }
+        k += 1;
+    }
+    (literals, k)
+}
+
+/// Simple assignments of literal values in
+/// code (`x = "…"`, `my $x = "…"`, `const x =
+/// "…" + "…"`), so printing the variable
+/// claims the literal. A value read from a
+/// file or the environment records nothing:
+/// its literals sit inside the call.
+fn collect_code_assignments(
+    code: &str,
+    kind: ProducerKind,
+    lang: &str,
+) -> Vec<(String, Vec<(usize, usize)>)> {
+    let mut vars: Vec<(String, Vec<(usize, usize)>)> = Vec::new();
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((_, _, after)) = code_string_at(code, i) {
+            i = after.max(i + 1);
+            continue;
+        }
+        if let Some(end) = code_comment_end(code, i, kind, lang) {
+            i = end.max(i + 1);
+            continue;
+        }
+        let Some((name_start, name_end)) = ident_at(code, i) else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let name = &code[name_start..name_end];
+        let mut j = name_end;
+        while j < code.len() && matches!(code.as_bytes()[j], b' ' | b'\t') {
+            j += 1;
+        }
+        let rest = &code[j..];
+        let append = rest.starts_with("+=") || rest.starts_with(".=");
+        let assign = append
+            || (rest.starts_with('=')
+                && !rest.starts_with("==")
+                && !rest.starts_with("=>")
+                && !rest.starts_with("=~"));
+        if !assign
+            || matches!(
+                name,
+                "if" | "else"
+                    | "for"
+                    | "while"
+                    | "return"
+                    | "print"
+                    | "echo"
+                    | "puts"
+                    | "printf"
+                    | "function"
+                    | "def"
+                    | "class"
+                    | "import"
+                    | "from"
+                    | "require"
+                    | "include"
+                    | "my"
+                    | "local"
+                    | "const"
+                    | "let"
+                    | "var"
+                    | "val"
+                    | "static"
+                    | "our"
+                    | "global"
+                    | "declare"
+                    | "export"
+                    | "new"
+                    | "await"
+                    | "yield"
+            )
+        {
+            i = name_end;
+            continue;
+        }
+        let rhs = j + if append { 2 } else { 1 };
+        let (literals, k) = assignment_rhs_literals(code, rhs);
+        if !literals.is_empty() {
+            match vars.iter_mut().find(|(var, _)| var == name) {
+                Some((_, values)) if append => values.extend(literals),
+                Some((_, values)) => *values = literals,
+                None => vars.push((name.to_string(), literals)),
+            }
+        }
+        i = k.max(name_end);
+    }
+    vars
+}
+
+/// Scan one output expression from `i`:
+/// literals at its top level mask, literals
+/// inside a nested call (`print(open("…")
+/// .read())`, `puts ENV["…"]`) name where the
+/// secret lives and stay. Returns where the
+/// expression ends.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "producer scan context rides along"
+)]
+fn scan_output_expr(
+    code: &str,
+    code_at: usize,
+    mut i: usize,
+    kind: ProducerKind,
+    lang: &str,
+    vars: &[(String, Vec<(usize, usize)>)],
+    printf: OutputKind,
+    shape: ExprShape,
+    ranges: &mut Vec<SensitiveRange>,
+) -> usize {
+    let mut depth = 0usize;
+    let mut first_literal = true;
+    let mut skip_next_literal = false;
+    while i < code.len() {
+        if let Some(end) = code_comment_end(code, i, kind, lang) {
+            i = end;
+            continue;
+        }
+        if let Some((start, end, after)) = code_string_at(code, i) {
+            if depth == 0 {
+                if skip_next_literal {
+                    skip_next_literal = false;
+                } else if printf == OutputKind::Printf
+                    && first_literal
+                    && code[start..end].contains('%')
+                    && code[start..end]
+                        .chars()
+                        .filter(char::is_ascii_alphanumeric)
+                        .count()
+                        < 4
+                {
+                    // A printf format is the
+                    // template; its arguments mask.
+                } else {
+                    mask_code_literal(code, code_at, start, end, ranges);
+                }
+                first_literal = false;
+            }
+            i = after.max(i + 1);
+            continue;
+        }
+        match code.as_bytes()[i] {
+            b'(' | b'[' | b'{' => depth += 1,
+            b')' | b']' | b'}' => {
+                if depth == 0 {
+                    return i;
+                }
+                depth -= 1;
+            }
+            b';' | b'\n' if depth == 0 => return i,
+            b'|' | b'>' if depth == 0 && shape == ExprShape::Bare => return i,
+            b'&' if depth == 0 && shape == ExprShape::Bare && code[i..].starts_with("&&") => {
+                return i;
+            }
+            _ => {}
+        }
+        if let Some((name_start, name_end)) = ident_at(code, i) {
+            let name = &code[name_start..name_end];
+            if depth == 0
+                && shape == ExprShape::Bare
+                && matches!(
+                    name,
+                    "or" | "and" | "if" | "unless" | "while" | "until" | "for"
+                )
+            {
+                return i;
+            }
+            if depth == 0 {
+                let after = code[name_end..].trim_start();
+                // `print(…, sep="-", end="")`:
+                // the keyword value is syntax.
+                if matches!(name, "sep" | "end" | "file" | "flush")
+                    && after.starts_with('=')
+                    && !after.starts_with("==")
+                {
+                    skip_next_literal = true;
+                } else if !after.starts_with('(')
+                    && (!after.starts_with('=') || after.starts_with("=="))
+                    && !code[..i].trim_end().ends_with(['.', ':'])
+                    && let Some((_, values)) = vars.iter().find(|(var, _)| var == name)
+                {
+                    for (start, end) in values.clone() {
+                        mask_code_literal(code, code_at, start, end, ranges);
+                    }
+                }
+            }
+            i = name_end;
+            continue;
+        }
+        i += code[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    i
+}
+
+/// What a nested call in producer code does
+/// with its literal argument.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CodeCall {
+    /// A decode of the literal is printed
+    /// (`base64.b64decode("…")`).
+    Decode,
+    /// A format template and its arguments.
+    Sprintf,
+    /// An environment default after the name
+    /// (`os.getenv("X", "…")`).
+    EnvDefault,
+    /// A value stored under a name
+    /// (`setenv("X", "…")`, `define("X", "…")`).
+    Stored,
+    /// Code evaluated in place (`eval("…")`).
+    Eval,
+    /// A shell command (`os.system("…")`).
+    Shell,
+}
+
+/// Claim a nested call's literal arguments
+/// by what the call does with them.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "producer scan context rides along"
+)]
+fn apply_code_call(
+    name: &str,
+    action: CodeCall,
+    literals: &[(usize, usize)],
+    code: &str,
+    code_at: usize,
+    kind: ProducerKind,
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    match action {
+        CodeCall::Decode => {
+            if let Some((start, end)) = literals.first()
+                && end > start
+            {
+                ranges.push(SensitiveRange {
+                    start: code_at + start,
+                    end: code_at + end,
+                });
+            }
+        }
+        CodeCall::Sprintf => {
+            for (start, end) in literals {
+                mask_code_literal(code, code_at, *start, *end, ranges);
+            }
+        }
+        CodeCall::EnvDefault | CodeCall::Stored => {
+            if name == "putenv" {
+                // `putenv("FOO=…")`: the value
+                // after the name masks.
+                if let Some((start, end)) = literals.first()
+                    && let Some(eq) = code[*start..*end].find('=')
+                {
+                    ranges.push(SensitiveRange {
+                        start: code_at + start + eq + 1,
+                        end: code_at + end,
+                    });
+                }
+            } else {
+                for (start, end) in literals.iter().skip(1) {
+                    mask_code_literal(code, code_at, *start, *end, ranges);
+                }
+            }
+        }
+        CodeCall::Eval => {
+            if let Some((start, end)) = literals.first() {
+                if kind == ProducerKind::PowerShell {
+                    scan_interpreter_code(
+                        &code[*start..*end],
+                        code_at + start,
+                        kind,
+                        lang,
+                        CodeMode::Program,
+                        ranges,
+                    );
+                } else {
+                    scan_interpreter_code(
+                        &code[*start..*end],
+                        code_at + start,
+                        ProducerKind::Code,
+                        lang,
+                        CodeMode::Program,
+                        ranges,
+                    );
+                }
+            }
+        }
+        CodeCall::Shell => {
+            if let Some((first_start, first_end)) = literals.first() {
+                let first = &code[*first_start..*first_end];
+                let word = first
+                    .trim_start()
+                    .split(|c: char| !c.is_ascii_alphanumeric())
+                    .next()
+                    .unwrap_or("");
+                if literals.len() > 1 && matches!(word, "echo" | "printf" | "yes" | "cat") {
+                    for (start, end) in literals.iter().skip(1) {
+                        if end > start {
+                            ranges.push(SensitiveRange {
+                                start: code_at + start,
+                                end: code_at + end,
+                            });
+                        }
+                    }
+                } else {
+                    stdin_producer_ranges(first, code_at + first_start, ranges);
+                }
+            }
+        }
+    }
+}
+
+const CODE_CALLS: &[(&str, CodeCall)] = &[
+    ("b64decode", CodeCall::Decode),
+    ("a2b_base64", CodeCall::Decode),
+    ("base64_decode", CodeCall::Decode),
+    ("decodebytes", CodeCall::Decode),
+    ("b32decode", CodeCall::Decode),
+    ("b16decode", CodeCall::Decode),
+    ("unhexlify", CodeCall::Decode),
+    ("a2b_hex", CodeCall::Decode),
+    ("Buffer.from", CodeCall::Decode),
+    ("codecs.decode", CodeCall::Decode),
+    ("fromhex", CodeCall::Decode),
+    ("atob", CodeCall::Decode),
+    ("sprintf", CodeCall::Sprintf),
+    ("environ.get", CodeCall::EnvDefault),
+    ("env.get", CodeCall::EnvDefault),
+    ("getenv", CodeCall::EnvDefault),
+    ("setenv", CodeCall::Stored),
+    ("define", CodeCall::Stored),
+    ("os.system", CodeCall::Shell),
+    ("os.execute", CodeCall::Shell),
+    ("shell_exec", CodeCall::Shell),
+    ("subprocess.run", CodeCall::Shell),
+    ("subprocess.call", CodeCall::Shell),
+    ("subprocess.Popen", CodeCall::Shell),
+    ("do shell script", CodeCall::Shell),
+    ("Invoke-Expression", CodeCall::Eval),
+    ("eval", CodeCall::Eval),
+    ("exec", CodeCall::Eval),
+    ("system", CodeCall::Shell),
+    ("popen", CodeCall::Shell),
+    ("putenv", CodeCall::Stored),
+];
+
+/// Nested calls in producer code whose literal
+/// is the secret even though no output call
+/// touches it directly: decoders, environment
+/// defaults, evaluated code, shell commands.
+fn scan_code_calls(
+    code: &str,
+    code_at: usize,
+    kind: ProducerKind,
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((_, _, after)) = code_string_at(code, i) {
+            i = after.max(i + 1);
+            continue;
+        }
+        if let Some(end) = code_comment_end(code, i, kind, lang) {
+            i = end.max(i + 1);
+            continue;
+        }
+        let matched = CODE_CALLS.iter().find(|(name, _)| {
+            code[i..].starts_with(name)
+                && code[..i]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                && code[i + name.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+        });
+        let Some((name, action)) = matched else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        // `exec` is shell in PHP/Ruby/Perl and
+        // code in Python/Node; `system` in a
+        // method chain is still a shell call.
+        let action = if *name == "exec" && matches!(lang, "php" | "ruby" | "perl" | "raku" | "lua")
+        {
+            CodeCall::Shell
+        } else {
+            *action
+        };
+        let mut j = i + name.len();
+        while j < code.len() && matches!(code.as_bytes()[j], b' ' | b'\t') {
+            j += 1;
+        }
+        // Literal arguments: direct ones, plus a
+        // list form's (`subprocess.run(["echo",
+        // "…"])`).
+        let mut literals: Vec<(usize, usize)> = Vec::new();
+        let parenthesized = code[j..].starts_with('(');
+        if parenthesized {
+            let mut depth = 0usize;
+            let mut k = j;
+            while k < code.len() {
+                if let Some((start, end, after)) = code_string_at(code, k) {
+                    if depth <= 2 {
+                        literals.push((start, end));
+                    }
+                    k = after.max(k + 1);
+                    continue;
+                }
+                match code.as_bytes()[k] {
+                    b'(' | b'[' | b'{' => depth += 1,
+                    b')' | b']' | b'}' => {
+                        depth = depth.saturating_sub(1);
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                k += 1;
+            }
+            j = k;
+        } else if let Some((start, end, after)) = code_string_at(code, j) {
+            literals.push((start, end));
+            j = after;
+        }
+        apply_code_call(name, action, &literals, code, code_at, kind, lang, ranges);
+        i = j.max(i + name.len());
+    }
+}
+
+/// The output keyword at `i` in producer code
+/// and whether it is a printf-style call.
+fn output_keyword(
+    code: &str,
+    i: usize,
+    kind: ProducerKind,
+    lang: &str,
+) -> Option<(&'static str, OutputKind)> {
+    const KEYWORDS: &[(&str, OutputKind)] = &[
+        ("process.stdout.write", OutputKind::Plain),
+        ("process.stderr.write", OutputKind::Plain),
+        ("sys.stdout.writelines", OutputKind::Plain),
+        ("sys.stdout.write", OutputKind::Plain),
+        ("sys.stderr.write", OutputKind::Plain),
+        ("console.log", OutputKind::Plain),
+        ("console.info", OutputKind::Plain),
+        ("io.stdout:write", OutputKind::Plain),
+        ("$stdout.write", OutputKind::Plain),
+        ("$stdout.puts", OutputKind::Plain),
+        ("$stdout.print", OutputKind::Plain),
+        ("STDOUT.write", OutputKind::Plain),
+        ("STDOUT.puts", OutputKind::Plain),
+        ("STDOUT.print", OutputKind::Plain),
+        ("stdout.write", OutputKind::Plain),
+        ("stderr.write", OutputKind::Plain),
+        ("io.write", OutputKind::Plain),
+        ("Write-Output", OutputKind::Plain),
+        ("Write-Host", OutputKind::Plain),
+        ("println", OutputKind::Plain),
+        ("printf", OutputKind::Printf),
+        ("print_r", OutputKind::Plain),
+        ("var_dump", OutputKind::Plain),
+        ("fwrite", OutputKind::Plain),
+        ("print", OutputKind::Plain),
+        ("puts", OutputKind::Plain),
+        ("echo", OutputKind::Plain),
+        ("say", OutputKind::Plain),
+        ("cat", OutputKind::Plain),
+    ];
+    let boundary = code[..i]
+        .chars()
+        .next_back()
+        .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+    if !boundary {
+        return None;
+    }
+    let extra: Option<(&'static str, OutputKind)> = match (kind, lang) {
+        (ProducerKind::Osascript, _) => Some(("return", OutputKind::Plain)),
+        (_, "ruby") => Some(("p", OutputKind::Plain)),
+        _ => None,
+    };
+    for (name, printf) in KEYWORDS.iter().copied().chain(extra) {
+        if !code[i..].starts_with(name) {
+            continue;
+        }
+        let after = &code[i + name.len()..];
+        if after
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let trimmed = after.trim_start();
+        // An assignment or a label is not a call.
+        if (trimmed.starts_with('=') && !trimmed.starts_with("=="))
+            || (trimmed.starts_with(':') && !trimmed.starts_with("::"))
+        {
+            continue;
+        }
+        return Some((name, printf));
+    }
+    None
+}
+
+/// Claim one output call at `i` in producer
+/// code, returning where scanning resumes.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "producer scan context rides along"
+)]
+fn scan_output_call(
+    code: &str,
+    code_at: usize,
+    i: usize,
+    name: &str,
+    printf: OutputKind,
+    kind: ProducerKind,
+    lang: &str,
+    vars: &[(String, Vec<(usize, usize)>)],
+    ranges: &mut Vec<SensitiveRange>,
+) -> usize {
+    let mut j = i + name.len();
+    while j < code.len() && matches!(code.as_bytes()[j], b' ' | b'\t') {
+        j += 1;
+    }
+    // `fwrite($file, "…")` writes a file,
+    // not the secret stream.
+    if name == "fwrite" {
+        let head = &code[j..code[j..].find(',').map_or(code.len(), |at| j + at)];
+        if !head.contains("STDOUT") && !head.contains("stdout") && !head.contains("STDERR") {
+            return j;
+        }
+    }
+    if code[j..].starts_with('(') {
+        return scan_output_expr(
+            code,
+            code_at,
+            j + 1,
+            kind,
+            lang,
+            vars,
+            printf,
+            ExprShape::Nested,
+            ranges,
+        );
+    }
+    // A stream handle rides along
+    // (`print STDOUT "…"`, `print $stdout
+    // "…"`); another handle is a file.
+    if let Some((handle_start, handle_end)) = ident_at(code, j) {
+        let handle = &code[handle_start..handle_end];
+        let after_handle = code[handle_end..].trim_start();
+        let literal_follows = code_string_at(code, code.len() - after_handle.len()).is_some()
+            || after_handle.starts_with(',');
+        if literal_follows && code[j..].starts_with('$') {
+            if matches!(handle, "stdout" | "stderr") {
+                j = code.len() - after_handle.trim_start_matches(',').trim_start().len();
+            } else {
+                return handle_end;
+            }
+        } else if literal_follows && matches!(handle, "STDOUT" | "STDERR") {
+            j = code.len() - after_handle.trim_start_matches(',').trim_start().len();
+        }
+    }
+    // PowerShell prints a bare word
+    // (`Write-Output …`, `echo …`); a
+    // variable or a flag stays.
+    if kind == ProducerKind::PowerShell {
+        let word_len = code[j..]
+            .char_indices()
+            .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | '|' | '&'))
+            .map_or(code.len() - j, |(at, _)| at);
+        let word = &code[j..j + word_len];
+        if !word.is_empty()
+            && !word.starts_with(['$', '-', '(', '"', '\'', '@'])
+            && !word.contains('(')
+        {
+            ranges.push(SensitiveRange {
+                start: code_at + j,
+                end: code_at + j + word_len,
+            });
+            return j + word_len;
+        }
+    }
+    scan_output_expr(
+        code,
+        code_at,
+        j,
+        kind,
+        lang,
+        vars,
+        printf,
+        ExprShape::Bare,
+        ranges,
+    )
+    .max(j)
+}
+
+/// Mask what inline interpreter code prints:
+/// output-call literals, variables assigned a
+/// literal, decoders and environment defaults,
+/// evaluated and shell nested code. In
+/// expression mode (`node -p '…'`) the whole
+/// expression is printed.
+fn scan_interpreter_code(
+    code: &str,
+    code_at: usize,
+    kind: ProducerKind,
+    lang: &str,
+    mode: CodeMode,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let vars = collect_code_assignments(code, kind, lang);
+    scan_code_calls(code, code_at, kind, lang, ranges);
+    if mode == CodeMode::Expression {
+        scan_output_expr(
+            code,
+            code_at,
+            0,
+            kind,
+            lang,
+            &vars,
+            OutputKind::Plain,
+            ExprShape::Nested,
+            ranges,
+        );
+        return;
+    }
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((_, _, after)) = code_string_at(code, i) {
+            i = after.max(i + 1);
+            continue;
+        }
+        if let Some(end) = code_comment_end(code, i, kind, lang) {
+            i = end.max(i + 1);
+            continue;
+        }
+        let Some((name, printf)) = output_keyword(code, i, kind, lang) else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        i = scan_output_call(code, code_at, i, name, printf, kind, lang, &vars, ranges);
+    }
+}
+
+/// A jq program: its string literals are the
+/// output, except object keys, field names,
+/// and environment names (`env["…"]`).
+fn scan_jq_program(code: &str, code_at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let mut i = 0;
+    while i < code.len() {
+        if let Some(end) = code_comment_end(code, i, ProducerKind::Jq, "jq") {
+            i = end.max(i + 1);
+            continue;
+        }
+        let Some((start, end, after)) = code_string_at(code, i) else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let before = code[..i].trim_end();
+        let after_text = code[after..].trim_start();
+        let key = after_text.starts_with(':') && !after_text.starts_with("::");
+        let field = before.ends_with('.') || before.ends_with(".[");
+        let env_name =
+            before.ends_with("env[") || before.ends_with("$ENV[") || before.ends_with("getpath([");
+        if !key && !field && !env_name {
+            mask_code_literal(code, code_at, start, end, ranges);
+        }
+        i = after.max(i + 1);
     }
 }
 
@@ -9389,34 +11747,64 @@ fn secret_command_stem(stem: &str) -> bool {
 
 /// Mask a secret command's producer literal,
 /// including the git-helper function spelling
-/// (`!f() { echo …; }; f`): each brace/semicolon
-/// piece that is a bare producer claims its
-/// literal, while an assignment-shaped piece
-/// (`echo username=alice`) is left to the
+/// (`!f() { echo …; }; f`) and interpreter
+/// producers (`python3 -c 'print("…")'`): the
+/// producer claim splits compound commands
+/// into pieces and leaves an assignment-shaped
+/// piece (`echo username=alice`) to the
 /// assignment claim for its secret names.
 fn secret_command_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     stdin_producer_ranges(segment, at, ranges);
-    if !segment.contains('{') {
-        return;
-    }
-    let mut offset = 0;
-    for piece in segment.split([';', '{']) {
-        let trimmed = piece.trim_start_matches([' ', '\t', '}', ')']);
-        let piece_at = at + offset + (piece.len() - trimmed.len());
-        let word_len = trimmed
-            .char_indices()
-            .find(|(_, c)| !c.is_ascii_alphanumeric())
-            .map_or(trimmed.len(), |(i, _)| i);
-        let producer = matches!(&trimmed[..word_len], "echo" | "printf" | "yes" | "cat");
-        let assignment_shaped = trimmed[word_len..]
-            .split_whitespace()
-            .next()
-            .is_some_and(|arg| arg.contains('='));
-        if producer && !assignment_shaped {
-            stdin_producer_ranges(trimmed, piece_at, ranges);
+}
+
+/// Where an unquoted secret-command value
+/// ends: the line end, or a top-level `;` /
+/// `&&` / `||` outside quotes and braces
+/// (interpreter code and helper bodies span
+/// them).
+fn secret_command_value_end(value: &str) -> usize {
+    let mut end = value.find('\n').unwrap_or(value.len());
+    {
+        let bytes = &value.as_bytes()[..end];
+        let mut quote: Option<u8> = None;
+        let mut braces = 0usize;
+        let mut i = 0;
+        while i < bytes.len() {
+            let c = bytes[i];
+            match quote {
+                Some(q) => {
+                    if c == q {
+                        quote = None;
+                    } else if c == b'\\' && q == b'"' {
+                        i += 1;
+                    }
+                }
+                None => match c {
+                    b'"' | b'\'' => quote = Some(c),
+                    b'\\' => i += 1,
+                    b'{' => braces += 1,
+                    b'}' => braces = braces.saturating_sub(1),
+                    b';' if braces == 0 => {
+                        end = i;
+                        break;
+                    }
+                    b'&' | b'|'
+                        if braces == 0
+                            && bytes.get(i + 1) == Some(&c)
+                            && i > 0
+                            && bytes[i - 1] == b' '
+                            && bytes.get(i + 2) == Some(&b' ') =>
+                    {
+                        end = i - 1;
+                        break;
+                    }
+                    _ => {}
+                },
+            }
+            i += 1;
         }
-        offset += piece.len() + 1;
     }
+    end
 }
 
 /// The assignment spelling of a secret-producing
@@ -9517,20 +11905,14 @@ fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<
             }
             // Unquoted config value: the command
             // runs to the end of the line (a `;`
-            // or `&&` ends it sooner, unless a
-            // helper function body spans them).
+            // or `&&` ends it sooner, unless it
+            // sits inside quotes — interpreter
+            // code — or a helper function body).
             // A lone trailing quote is the
             // enclosing string's
             // (`Environment="…=echo …"`), not
             // part of the command.
-            let mut end = value.find('\n').unwrap_or(value.len());
-            if !value[..end].contains('{') {
-                for sep in [";", " && ", " || "] {
-                    if let Some(at) = value[..end].find(sep) {
-                        end = end.min(at);
-                    }
-                }
-            }
+            let end = secret_command_value_end(value);
             let mut segment = value[..end].trim_end();
             for quote in ['"', '\''] {
                 if segment.ends_with(quote) && segment.matches(quote).count() == 1 {
@@ -16084,6 +18466,144 @@ mod tests {
             "PASSWORD=$(pass show borg)",
             "PASSWORD=$(cat /etc/pass)",
             "PASSWORD=$(echo $VAULT_SECRET)",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn interpreter_producer_forms_mask() {
+        // An interpreter producer prints what its
+        // inline code prints: the output literal
+        // masks in every producer context (secret
+        // command, askpass/helper, substitution,
+        // stdin pipe), whatever the language.
+        for text in [
+            r#"TOKEN_COMMAND='python3 -c "print(\"hunter2secret\")"'"#,
+            r#"BORG_PASSCOMMAND="python3 -c 'print(\"hunter2secret\")'""#,
+            r#"token_command: python3 -c 'print("hunter2secret")'"#,
+            "password_helper = python3 -c 'print(\"hunter2secret\")'",
+            r#"SSH_ASKPASS='sh -c "echo hunter2secret"'"#,
+            "credential.helper = !python3 -c 'print(\"hunter2secret\")'",
+            "helper = !f() { python3 -c 'print(\"hunter2secret\")'; }; f",
+            "PASSWORD=$(python3 -c 'print(\"hunter2secret\")')",
+            "PASSWORD=$(sh -c 'echo hunter2secret')",
+            "python3 -c 'print(\"hunter2secret\")' | sudo -S ls",
+            "sh -c 'echo hunter2secret' | sudo -S ls",
+            r#"borg list --passcommand 'perl -e "print q(hunter2secret)"' /repo"#,
+            r#"token_command: perl -le 'print "hunter2secret"'"#,
+            r#"token_command: ruby -rjson -e 'puts "hunter2secret"'"#,
+            r#"token_command: php -r 'echo "hunter2secret";'"#,
+            r#"token_command: lua -e 'print("hunter2secret")'"#,
+            r#"token_command: node -e 'console.log("hunter2secret")'"#,
+            r#"token_command: node --eval 'console.log("hunter2secret")'"#,
+            r#"token_command: node -p '"hunter2secret"'"#,
+            r#"token_command: deno eval 'console.log("hunter2secret")'"#,
+            r#"token_command: awk 'BEGIN{print "hunter2secret"}'"#,
+            r#"token_command: jq -n '"hunter2secret"'"#,
+            r#"token_command: jq -n '{password: "hunter2secret"}'"#,
+            r#"token_command: Rscript -e 'cat("hunter2secret")'"#,
+            r#"token_command: julia -e 'print("hunter2secret")'"#,
+            r"token_command: fish -c 'echo hunter2secret'",
+            r"token_command: bash -lc 'echo hunter2secret'",
+            r#"token_command: python3 -uc 'print("hunter2secret")'"#,
+            r#"token_command: /usr/bin/python3.11 -c 'print("hunter2secret")'"#,
+            r#"token_command: osascript -e 'return "hunter2secret"'"#,
+            r#"TOKEN_COMMAND='pwsh -Command "Write-Output hunter2secret"'"#,
+            "token_command: pwsh Write-Output hunter2secret",
+            "TOKEN_COMMAND='cmd /c echo hunter2secret'",
+            r#"TOKEN_COMMAND='eval "echo hunter2secret"'"#,
+            r#"token_command: timeout 5 python3 -c 'print("hunter2secret")'"#,
+            r#"token_command: sudo -u root python3 -c 'print("hunter2secret")'"#,
+            "TOKEN_COMMAND='busybox echo hunter2secret'",
+            r#"token_command: python3 -c 'print("hunter2secret")'; echo done99"#,
+            r#"token_command: cat /etc/pass | python3 -c 'print("hunter2secret")'"#,
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // The encoded PowerShell command is the
+        // literal, base64 and all.
+        let text = "TOKEN_COMMAND='pwsh -EncodedCommand aHVudGVyMnNlY3JldA=='";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("aHVudGVyMnNlY3JldA==", MASK)
+        );
+    }
+
+    #[test]
+    fn interpreter_code_literal_forms_mask() {
+        // Inside the code: a variable assigned a
+        // literal and printed, a decoded literal,
+        // an environment default, nested shell
+        // and evaluated code, and a literal fed
+        // in through argv, a --arg/-v value, or
+        // a prefix assignment.
+        for text in [
+            r#"token_command: python3 -c 'x="hunter2secret"; print(x)'"#,
+            r#"token_command: perl -e 'my $x = "hunter2secret"; print $x'"#,
+            r#"token_command: php -r '$x = "hunter2secret"; echo $x;'"#,
+            r#"token_command: node -e 'const x = "hunter2secret"; console.log(x)'"#,
+            r#"token_command: python3 -c 'import sys; sys.stdout.write("hunter2secret")'"#,
+            r#"token_command: python3 -c 'import os; print(os.getenv("PW", "hunter2secret"))'"#,
+            r#"token_command: python3 -c 'import os; os.system("echo hunter2secret")'"#,
+            r"token_command: sh -c 'echo $1' name hunter2secret",
+            r"token_command: python3 -c 'import sys; print(sys.argv[1])' hunter2secret",
+            r"token_command: jq -n --arg pw hunter2secret '$pw'",
+            r"token_command: awk -v pw=hunter2secret 'BEGIN{print pw}'",
+            r#"token_command: FOO=hunter2secret python3 -c 'import os; print(os.environ["FOO"])'"#,
+            "TOKEN_COMMAND='FOO=hunter2secret; echo $FOO'",
+            r#"token_command: python3 -c 'print("hunter" + "2secret")'"#,
+        ] {
+            let expected = if text.contains("\"hunter\" + \"2secret\"") {
+                text.replace("\"hunter\"", &format!("\"{MASK}\""))
+                    .replace("\"2secret\"", &format!("\"{MASK}\""))
+            } else {
+                text.replace("hunter2secret", MASK)
+            };
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        // A decoded literal masks encoded.
+        let text = r#"token_command: python3 -c 'import base64; print(base64.b64decode("aHVudGVyMnNlY3JldA==").decode())'"#;
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("aHVudGVyMnNlY3JldA==", MASK)
+        );
+        // A printed assignment keeps its label,
+        // like the echo helper pieces.
+        let text = r#"helper = !f() { echo username=alice; python3 -c 'print("password=hunter2secret")'; }; f"#;
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+        );
+        let text = r#"token_command: python3 -c 'print("username=alice")'"#;
+        assert_eq!(mask_sensitive_text(text), text);
+    }
+
+    #[test]
+    fn interpreter_readable_forms_stay() {
+        for text in [
+            // No producer context: ordinary code
+            // and ordinary command keys stay.
+            "python3 -c 'print(\"hello world\")'",
+            "build_command = python3 -c 'print(\"hello world\")'",
+            // Code reading the secret from a file,
+            // the environment, or a script names
+            // no literal.
+            r#"token_command: python3 -c 'print(open("/etc/pass").read())'"#,
+            r#"token_command: python3 -c 'import os; print(os.environ["PW"])'"#,
+            r"token_command: node -e 'console.log(process.env.PW)'",
+            r#"token_command: ruby -e 'puts ENV["PW"]'"#,
+            r"token_command: perl -e 'print $ENV{PW}'",
+            r#"token_command: awk 'BEGIN{print ENVIRON["PW"]}'"#,
+            r"token_command: jq -n 'env.PW'",
+            r"token_command: sh -c 'cat /etc/pass'",
+            r"token_command: pwsh -Command 'Write-Output $env:PW'",
+            "token_command: python3 /etc/getpass.py hunter2secret",
+            "TOKEN_COMMAND='pass show token'",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }

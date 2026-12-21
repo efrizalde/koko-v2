@@ -7280,6 +7280,84 @@ cp "$ROOT/docs/release-perf-gate.md" "$CFIX/docs/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$CFIX"
 expect_status "perf coverage fixture restored after quoted round" 0
 
+echo "== q55 silent-pass gates =="
+# Space/dot/apostrophe thousands groupings read as their
+# first group (or no summary at all), so a thousand warnings
+# passed a ceiling of 1.
+for summary in 'warnings: 1 000' 'warnings: 1.000' \
+               "warnings: 1'000" '1 000 warnings' \
+               '1.000 warnings' "1'000 warnings" \
+               'warnings: 1 000 000' 'errors: 1 000' \
+               'warning count: 1 000'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q55-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q55-exact.log"
+  expect_status "exact grouped summary '$summary' counted" 1
+done
+# Strict 3-digit groups only: a stray digit or a decimal
+# fraction is not a grouping.
+for summary in 'warnings: 1' 'warnings: 1 5' 'warnings: 1.5'; do
+  printf 'check ok\n%s\n' "$summary" > "$TMP/q55-exact.log"
+  run bash "$ROOT/scripts/check-exact-warnings.sh" "$TMP/q55-exact.log"
+  expect_status "exact ungrouped summary '$summary' passes" 0
+done
+# bKGD samples past the bit-depth range, zero pHYs density,
+# malformed pCAL calibration and keyword-rule name fields
+# compared as clean rendering metadata in identical copies.
+cat > "$TMP/q55_png.py" <<'PYEOF55'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b"", color=2):
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, color, 0, 0, 0)
+    raw = b"\x00\x80" if color == 0 else b"\x00\x80\x80\x80"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+prof = bytearray(128)
+prof[36:40] = b"acsp"
+prof[:4] = struct.pack(">I", 128)
+cases = {
+    "bkgd-range": png(chunk(b"bKGD", struct.pack(">HHH", 999, 0, 0))),
+    "bkgd-gray-range": png(
+        chunk(b"bKGD", struct.pack(">H", 0xFFFF)), color=0),
+    "phys-zero": png(chunk(b"pHYs", struct.pack(">IIB", 0, 2835, 1))),
+    "pcal-params": png(chunk(
+        b"pCAL", b"cal\x00" + struct.pack(">iiBB", 0, 255, 0, 2)
+        + b"K\x00not-a-float\x001")),
+    "pcal-x0x1": png(chunk(
+        b"pCAL", b"cal\x00" + struct.pack(">iiBB", 5, 5, 0, 2)
+        + b"K\x000\x001")),
+    "pcal-nparams": png(chunk(
+        b"pCAL", b"cal\x00" + struct.pack(">iiBB", 0, 255, 0, 3)
+        + b"K\x000\x001\x002")),
+    "iccp-name": png(chunk(
+        b"iCCP", b"na  me\x00\x00" + zlib.compress(bytes(prof)))),
+    "splt-name": png(chunk(
+        b"sPLT", b"na  me\x00\x08\x01\x02\x03\x04\x00\x05")),
+    "bkgd-valid": png(chunk(b"bKGD", struct.pack(">HHH", 255, 0, 128))),
+    "pcal-valid": png(chunk(
+        b"pCAL", b"cal\x00" + struct.pack(">iiBB", 0, 255, 0, 2)
+        + b"K\x000\x001.5")),
+}
+for name, data in cases.items():
+    open(root + "/q55-" + name + "-a.png", "wb").write(data)
+    open(root + "/q55-" + name + "-b.png", "wb").write(data)
+PYEOF55
+run python3 "$TMP/q55_png.py" "$TMP"
+expect_status "q55 png fixtures written" 0
+for name in bkgd-range bkgd-gray-range phys-zero pcal-params \
+            pcal-x0x1 pcal-nparams iccp-name splt-name; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q55-$name-a.png" "$TMP/q55-$name-b.png"
+  expect_status "parity malformed $name rejected" 2
+done
+for name in bkgd-valid pcal-valid; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q55-$name-a.png" "$TMP/q55-$name-b.png"
+  expect_status "parity valid $name passes" 0
+done
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.

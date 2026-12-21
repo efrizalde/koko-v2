@@ -66,8 +66,24 @@ fn privacy_mask_bogus_arg_keeps_mask_and_persists_nothing() {
             &[Value::Bool(true)],
         )
         .unwrap();
-    assert!(matches!(answer, Answer::Later(_)), "mask on persists");
+    // Pre-load the arm issues the prefs read, not a
+    // write over the not-yet-loaded file; the persist
+    // flushes from the load parse.
+    assert!(matches!(answer, Answer::Later(_)), "mask on reads first");
     assert!(koko.settings_panel.privacy.enabled());
+    let answer = koko
+        .m6_settings_parse(
+            "setPrivacyMask",
+            Outcome::Storage(
+                json!({ "base64": base64_encode(b"{}"), "ok": true })
+                    .to_string()
+                    .into_bytes(),
+            ),
+        )
+        .unwrap();
+    assert!(matches!(answer, Answer::Later(_)), "owed persist flushes");
+    assert!(koko.settings_panel.prefs_loaded);
+    assert!(koko.settings_panel.privacy.enabled(), "edit stands");
     for args in [
         vec![],
         vec![Value::Number(0.0)],

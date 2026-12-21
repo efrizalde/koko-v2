@@ -534,3 +534,257 @@ fn steer_overlay_suppresses_row_until_send_answer() {
     );
     assert!(koko.composer.queue_pending.is_empty(), "answer settles");
 }
+
+fn raw_event(kind: &str, body: serde_json::Value) -> koko_protocol::model::RawEvent {
+    koko_protocol::model::RawEvent {
+        seq: 1,
+        thread_id: Some("t1".to_string()),
+        at: None,
+        kind: Some(kind.to_string()),
+        body,
+    }
+}
+
+#[test]
+fn settings_panel_load_issues_once_and_parses_once() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    let first = koko.answer(&mut store, "settingsPanel", &[]).unwrap();
+    assert!(matches!(first, Answer::Later(_)), "first ask reads");
+    let second = koko.answer(&mut store, "settingsPanel", &[]).unwrap();
+    assert!(
+        matches!(second, Answer::Now(_)),
+        "re-ask in flight answers from memory, no second read"
+    );
+    let persisted = r#"{"privacyMask":true,"iconSet":"kawaii"}"#;
+    koko.parse(&mut store, "settingsPanel", &[], storage_outcome(persisted))
+        .unwrap();
+    assert!(koko.settings_panel.prefs_loaded);
+    assert!(koko.settings_panel.privacy.enabled());
+    assert_eq!(koko.settings_panel.icons.selected(), "kawaii");
+    koko.parse(
+        &mut store,
+        "settingsPanel",
+        &[],
+        storage_outcome(r#"{"privacyMask":false,"iconSet":"anime"}"#),
+    )
+    .unwrap();
+    assert!(
+        koko.settings_panel.privacy.enabled(),
+        "second parse must not reload over the load"
+    );
+    assert_eq!(koko.settings_panel.icons.selected(), "kawaii");
+}
+
+#[test]
+fn settings_edits_before_load_win_and_persist_after_it() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.answer(&mut store, "settingsPanel", &[]).unwrap();
+    // Edits while the read is in flight apply in
+    // memory and owe the persist: writing now would
+    // replace the file's not-yet-loaded fields.
+    let answer = koko
+        .answer(&mut store, "pickIconPack", &[Value::str("kawaii")])
+        .unwrap();
+    assert!(matches!(answer, Answer::Now(_)), "no write pre-load");
+    assert!(koko.settings_panel.prefs_persist_owed);
+    // The untouched mask still loads from the file;
+    // the picked pack stands over the file's.
+    let answer = koko
+        .parse(
+            &mut store,
+            "settingsPanel",
+            &[],
+            storage_outcome(r#"{"privacyMask":true,"iconSet":"anime"}"#),
+        )
+        .unwrap();
+    assert!(
+        matches!(answer, Answer::Later(_)),
+        "owed persist flushes from the load parse"
+    );
+    assert!(!koko.settings_panel.prefs_persist_owed);
+    assert!(koko.settings_panel.privacy.enabled(), "untouched loads");
+    assert_eq!(koko.settings_panel.icons.selected(), "kawaii");
+    let answer = koko
+        .parse(&mut store, "settingsPanel", &[], storage_outcome(""))
+        .unwrap();
+    assert!(matches!(answer, Answer::Now(_)), "write landed");
+}
+
+#[test]
+fn settings_edit_returned_to_default_still_wins_over_file() {
+    // Mask on then off, and the default pack picked,
+    // before the load: values equal the defaults, but
+    // the choices are newer than the file's.
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.answer(&mut store, "settingsPanel", &[]).unwrap();
+    for next in [true, false] {
+        koko.answer(&mut store, "setPrivacyMask", &[Value::Bool(next)])
+            .unwrap();
+    }
+    koko.answer(&mut store, "pickIconPack", &[Value::str("anime")])
+        .unwrap();
+    koko.parse(
+        &mut store,
+        "settingsPanel",
+        &[],
+        storage_outcome(r#"{"privacyMask":true,"iconSet":"kawaii"}"#),
+    )
+    .unwrap();
+    assert!(
+        !koko.settings_panel.privacy.enabled(),
+        "explicit off stands"
+    );
+    assert_eq!(koko.settings_panel.icons.selected(), "anime");
+}
+
+#[test]
+fn settings_edit_before_any_ask_issues_the_read_not_a_write() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    let answer = koko
+        .answer(&mut store, "setPrivacyMask", &[Value::Bool(true)])
+        .unwrap();
+    assert!(matches!(answer, Answer::Later(_)), "read issued");
+    assert!(!koko.settings_panel.prefs_loaded);
+    assert!(koko.settings_panel.prefs_persist_owed);
+    // The read merges under the edit (mask stands, the
+    // untouched pack loads), then the owed write goes.
+    let answer = koko
+        .parse(
+            &mut store,
+            "setPrivacyMask",
+            &[],
+            storage_outcome(r#"{"privacyMask":false,"iconSet":"kawaii"}"#),
+        )
+        .unwrap();
+    assert!(matches!(answer, Answer::Later(_)), "owed write flushes");
+    assert!(koko.settings_panel.privacy.enabled());
+    assert_eq!(koko.settings_panel.icons.selected(), "kawaii");
+    let answer = koko
+        .parse(&mut store, "setPrivacyMask", &[], storage_outcome(""))
+        .unwrap();
+    assert!(matches!(answer, Answer::Now(_)), "write landed");
+}
+
+#[test]
+fn queue_add_delivered_before_any_list_leaves_no_ghost() {
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q1", "t1", "one"), None, 0);
+    // Delivered before any queue list or queued event
+    // was seen: the delivery event settles the add.
+    koko.fold_composer_event(&raw_event(
+        "turn_started",
+        json!({"kind": "turn_started", "message_id": "q1"}),
+    ));
+    assert!(queue_ids(&koko).is_empty());
+    assert!(koko.composer.queue_pending.is_empty(), "delivery settles");
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: Vec::new(),
+        },
+    );
+    assert!(queue_ids(&koko).is_empty(), "no ghost overlay");
+
+    // Removed daemon-side before any list: same.
+    koko.composer.queue.items = vec![queued("q2", "t1", "two")];
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q2", "t1", "two"), None, 0);
+    koko.fold_composer_event(&raw_event(
+        "message_removed",
+        json!({"kind": "message_removed", "message_id": "q2"}),
+    ));
+    assert!(koko.composer.queue_pending.is_empty(), "removal settles");
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: Vec::new(),
+        },
+    );
+    assert!(queue_ids(&koko).is_empty(), "no ghost overlay");
+}
+
+#[test]
+fn failed_steer_row_stays_suppressed_until_bubble_resolved() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    assert!(!koko.queue_steer(&Store::default(), "q1").is_empty());
+    fold_one(
+        &mut koko,
+        LinkEvent::SendFailed {
+            thread_id: "t1".to_string(),
+            message_id: "q1".to_string(),
+            message: "steer refused".to_string(),
+        },
+    );
+    assert_eq!(
+        koko.composer.queue_pending.len(),
+        1,
+        "steer record stays as suppression"
+    );
+    // The daemon row is still queued: neither a list
+    // nor a queued event returns it beside the
+    // failed bubble.
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: vec![queued("q1", "t1", "one")],
+        },
+    );
+    assert!(queue_ids(&koko).is_empty(), "list keeps it hidden");
+    koko.fold_composer_event(&raw_event(
+        "message_queued",
+        json!({"kind": "message_queued", "message": {
+            "id": "q1", "thread_id": "t1",
+            "message": {"parts": [{"type": "text", "text": "one"}]}
+        }}),
+    ));
+    assert!(queue_ids(&koko).is_empty(), "event keeps it hidden");
+    // Resolving the bubble into the draft ends the
+    // suppression; the row returns on the next list.
+    koko.edit_send("q1");
+    assert!(koko.composer.queue_pending.is_empty());
+    assert!(draft_text(&koko, "thread:t1").contains("one"));
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: vec![queued("q1", "t1", "one")],
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["q1"], "row returns after edit");
+}
+
+#[test]
+fn unwedge_keeps_standing_steer_suppression_only() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    assert!(!koko.queue_steer(&Store::default(), "q1").is_empty());
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q9", "t1", "nine"), None, 0);
+    koko.unwedge_in_flight();
+    assert_eq!(
+        koko.composer.queue_pending.len(),
+        1,
+        "add clears, standing steer keeps suppressing"
+    );
+    assert_eq!(koko.composer.queue_pending[0].row.id, "q1");
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: vec![queued("q1", "t1", "one")],
+        },
+    );
+    assert!(queue_ids(&koko).is_empty(), "no row beside failed bubble");
+}

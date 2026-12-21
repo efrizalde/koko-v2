@@ -523,6 +523,11 @@ impl Koko {
             return;
         };
         self.pending_sends.remove(message_id);
+        // The bubble is resolved into the draft: a
+        // failed steer's suppression ends with it, and
+        // the still-queued daemon row returns on the
+        // next list instead of staying hidden.
+        self.clear_queue_steer_pending(message_id);
         let (draft, refs) = draft_from_parts(&send.parts);
         let key = canonical_id(&send.thread_id)
             .map(|id| format!("thread:{id}"))
