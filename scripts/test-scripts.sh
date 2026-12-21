@@ -205,44 +205,226 @@ with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:
 PYEOF
 }
 # make_elf <path> <bytes>: a structurally real ELF64 shared
-# object (header + one program header inside the file), not
-# magic padded to the floor.
+# object (header + program headers inside the file), not
+# magic padded to the floor, carrying the exact_logic_*
+# dynamic symbols a logic module exports: PT_DYNAMIC with
+# dynsym/dynstr and both hash tables dlsym walks (a loadable
+# .so without them encoded the silent pass where any other
+# cdylib renamed libkoko_logic.so counted as the module).
 make_elf() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
 import struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
 data = bytearray(size)
+names = [b"exact_logic_abi", b"exact_logic_alloc",
+         b"exact_logic_call", b"exact_logic_create",
+         b"exact_logic_dealloc", b"exact_logic_destroy",
+         b"exact_logic_output", b"exact_logic_output_len"]
+def gnu_hash(name):
+    h = 5381
+    for c in name:
+        h = (h * 33 + c) & 0xFFFFFFFF
+    return h
+def elf_hash(name):
+    h = 0
+    for c in name:
+        h = (h << 4) + c
+        g = h & 0xF0000000
+        if g:
+            h ^= g >> 24
+        h &= ~g
+    return h & 0xFFFFFFFF
+# Dynsym order grouped by gnu-hash bucket, as ld emits: the
+# chain walk increments through same-bucket symbols.
+nbuckets = 4
+order = sorted(names, key=lambda n: gnu_hash(n) % nbuckets)
+strtab = b"\0"
+name_off = {}
+for name in order:
+    name_off[name] = len(strtab)
+    strtab += name + b"\0"
+str_at, sym_at = 256, 512
+gnu_at, hash_at, dyn_at = 768, 1024, 1280
 data[0:16] = b"\x7fELF\x02\x01\x01" + b"\0" * 9
 # e_type=DYN, e_machine=x86-64, e_version=1, e_entry=0,
 # e_phoff=64, e_shoff=0, e_flags=0, e_ehsize=64,
-# e_phentsize=56, e_phnum=1, rest 0.
+# e_phentsize=56, e_phnum=2, rest 0.
 struct.pack_into("<HHIQQQIHHHHHH", data, 16,
-                 3, 62, 1, 0, 64, 0, 0, 64, 56, 1, 0, 0, 0)
+                 3, 62, 1, 0, 64, 0, 0, 64, 56, 2, 0, 0, 0)
 # One PT_LOAD covering the file: a zeroed program header
 # (PT_NULL) maps nothing, however real the ELF header looks.
 struct.pack_into("<IIQQQQQQ", data, 64,
                  1, 5, 0, 0, 0, size, size, 0x1000)
+# PT_DYNAMIC: type 2, flags R, offset/vaddr dyn_at.
+struct.pack_into("<IIQQQQQQ", data, 120,
+                 2, 4, dyn_at, dyn_at, dyn_at, 112, 112, 8)
+data[str_at:str_at + len(strtab)] = strtab
+# Dynsym: index 0 is the null symbol; the rest are defined
+# GLOBAL FUNC symbols in the executable load.
+for i, name in enumerate(order):
+    struct.pack_into("<IBBHQQ", data, sym_at + 24 * (i + 1),
+                     name_off[name], (1 << 4) | 2, 0, 1,
+                     0x2000 + 16 * i, 16)
+# .gnu.hash: nbuckets, symoffset=1, bloom_size=1,
+# bloom_shift=6, one bloom word, buckets, chain.
+bloom = 0
+for name in names:
+    h = gnu_hash(name)
+    bloom |= 1 << (h % 64)
+    bloom |= 1 << ((h >> 6) % 64)
+buckets = [0] * nbuckets
+for i, name in enumerate(order):
+    bucket = gnu_hash(name) % nbuckets
+    if buckets[bucket] == 0:
+        buckets[bucket] = i + 1
+struct.pack_into("<IIIIQ", data, gnu_at,
+                 nbuckets, 1, 1, 6, bloom)
+struct.pack_into("<%dI" % nbuckets, data, gnu_at + 24, *buckets)
+for i, name in enumerate(order):
+    last = i + 1 == len(order) or \
+        gnu_hash(order[i + 1]) % nbuckets != \
+        gnu_hash(name) % nbuckets
+    struct.pack_into("<I", data, gnu_at + 24 + 4 * nbuckets + 4 * i,
+                     (gnu_hash(name) & ~1) | (1 if last else 0))
+# .hash: nbucket, nchain, buckets, chain (linked by bucket).
+count = len(names) + 1
+sysv_buckets = [0] * nbuckets
+sysv_chain = [0] * count
+for i, name in enumerate(order):
+    bucket = elf_hash(name) % nbuckets
+    sysv_chain[i + 1] = sysv_buckets[bucket]
+    sysv_buckets[bucket] = i + 1
+struct.pack_into("<II", data, hash_at, nbuckets, count)
+struct.pack_into("<%dI" % nbuckets, data, hash_at + 8,
+                 *sysv_buckets)
+struct.pack_into("<%dI" % count, data, hash_at + 8 + 4 * nbuckets,
+                 *sysv_chain)
+# Dynamic entries: SYMTAB, STRTAB, STRSZ, SYMENT, HASH,
+# GNU_HASH, NULL (vaddr == file offset under the PT_LOAD).
+for i, (tag, val) in enumerate([
+        (6, sym_at), (5, str_at), (10, len(strtab)), (11, 24),
+        (4, hash_at), (0x6FFFFEF5, gnu_at), (0, 0)]):
+    struct.pack_into("<qQ", data, dyn_at + 16 * i, tag, val)
 open(path, "wb").write(bytes(data))
 PYEOF
 }
 # make_macho <path> <bytes>: a structurally real Mach-O 64
-# dylib header (filetype=DYLIB, one load command inside).
+# dylib (filetype=DYLIB, load commands inside), carrying the
+# _exact_logic_* exports a logic module has: LC_SYMTAB +
+# LC_DYSYMTAB external-defined range and the dyld export
+# trie (a loadable dylib without them encoded the silent
+# pass where any other cdylib renamed libkoko_logic.dylib
+# counted as the module).
 make_macho() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
 import struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
 data = bytearray(size)
+names = [b"_exact_logic_abi", b"_exact_logic_alloc",
+         b"_exact_logic_call", b"_exact_logic_create",
+         b"_exact_logic_dealloc", b"_exact_logic_destroy",
+         b"_exact_logic_output", b"_exact_logic_output_len"]
+# Export trie over the names, terminal (flags=0, address).
+def uleb(n):
+    out = bytearray()
+    while True:
+        byte = n & 0x7F
+        n >>= 7
+        if n:
+            out.append(byte | 0x80)
+        else:
+            out.append(byte)
+            return bytes(out)
+class Node:
+    def __init__(self):
+        self.terminal = None
+        self.children = {}  # edge label -> Node
+root = Node()
+for i, name in enumerate(names):
+    node = root
+    for ch in name:
+        node = node.children.setdefault(bytes([ch]), Node())
+    node.terminal = 0x1000 + 16 * i
+# Compress single-child chains into edge labels, as ld does.
+def compress(node):
+    children = {}
+    for label, child in node.children.items():
+        while child.terminal is None and len(child.children) == 1:
+            (next_label, child), = child.children.items()
+            label += next_label
+        children[label] = compress(child)
+    node.children = children
+    return node
+root = compress(root)
+def node_bytes(node, offsets):
+    if node.terminal is None:
+        term = b""
+    else:
+        term = uleb(0) + uleb(node.terminal)
+    out = uleb(len(term)) + term + bytes([len(node.children)])
+    for label, child in sorted(node.children.items()):
+        out += label + b"\0" + uleb(offsets[id(child)])
+    return out
+def layout(node, offsets, pos):
+    offsets[id(node)] = pos
+    pos += len(node_bytes(node, offsets))
+    for _label, child in sorted(node.children.items()):
+        pos = layout(child, offsets, pos)
+    return pos
+offsets = {}
+def seed(node):
+    offsets[id(node)] = 0
+    for child in node.children.values():
+        seed(child)
+seed(root)
+for _ in range(8):  # uleb widths settle as offsets settle
+    total = layout(root, offsets, 0)
+trie = bytearray(total)
+def emit(node):
+    raw = node_bytes(node, offsets)
+    trie[offsets[id(node)]:offsets[id(node)] + len(raw)] = raw
+    for child in node.children.values():
+        emit(child)
+emit(root)
+str_at, sym_at, trie_at = 1024, 1280, 1536
+strtab = b"\0"
+name_off = {}
+for name in names:
+    name_off[name] = len(strtab)
+    strtab += name + b"\0"
 # magic (LE 64), cputype x86_64, subtype, filetype=DYLIB,
-# ncmds=1, sizeofcmds=72, flags, reserved.
+# ncmds=4, sizeofcmds=272, flags, reserved.
 struct.pack_into("<IIIIIIII", data, 0,
-                 0xFEEDFACF, 0x01000007, 3, 6, 1, 72, 0, 0)
-# One LC_SEGMENT_64 covering the file: a zeroed load command
-# (cmd=0, cmdsize=0) maps nothing, however real the header.
+                 0xFEEDFACF, 0x01000007, 3, 6, 4, 272, 0, 0)
+# LC_SEGMENT_64 covering the file with one __text section:
+# a zeroed load command (cmd=0, cmdsize=0) maps nothing,
+# however real the header.
 struct.pack_into("<II16sQQQQiiII", data, 32,
-                 0x19, 72, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
-                 0, size, 0, size, 7, 5, 0, 0)
+                 0x19, 152, b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0, size, 0, size, 7, 5, 1, 0)
+struct.pack_into("<16s16sQQIIIIIIII", data, 104,
+                 b"__text\0\0\0\0\0\0\0\0\0\0",
+                 b"__TEXT\0\0\0\0\0\0\0\0\0\0",
+                 0x1000, 0x1000, 0x1000, 4, 0, 0,
+                 0x80000400, 0, 0, 0)
+# LC_SYMTAB, LC_DYSYMTAB (external defined = all 8),
+# LC_DYLD_EXPORTS_TRIE.
+struct.pack_into("<IIIIII", data, 184,
+                 0x2, 24, sym_at, len(names), str_at, len(strtab))
+struct.pack_into("<II18I", data, 208, 0xB, 80,
+                 0, 0, 0, len(names), len(names), 0,
+                 *([0] * 12))
+struct.pack_into("<IIII", data, 288,
+                 0x80000033, 16, trie_at, len(trie))
+data[str_at:str_at + len(strtab)] = strtab
+for i, name in enumerate(names):
+    # nlist64: N_SECT|N_EXT, section 1, value in __text.
+    struct.pack_into("<IBBH Q".replace(" ", ""), data,
+                     sym_at + 16 * i,
+                     name_off[name], 0x0F, 1, 0, 0x1000 + 16 * i)
+data[trie_at:trie_at + len(trie)] = trie
 open(path, "wb").write(bytes(data))
 PYEOF
 }
@@ -329,14 +511,44 @@ make_koko_exe() {
     "$1/exact-windows.exe" "$1/app.plan" "$1/koko_logic.dll" \
     "$1/fonts" "$1/koko.exe" >/dev/null
 }
-# make_setup <path>: an installer-shaped PE carrying Inno
-# Setup's SetupID, as the appended setup data of a real
-# koko-setup.exe does; a bare MZ fixture here encoded the
-# silent pass where any padded exe counted as the installer.
+# make_setup <path>: an installer-shaped PE with the shape
+# a real koko-setup.exe carries -- .text loader, .rsrc with
+# Inno's Comments line and Koko's VersionInfoDescription
+# (packaging/windows/koko.iss) as UTF-16, then appended
+# setup data past the sections: the 64-byte SetupID field
+# and a payload overlay over the exe floor. A bare MZ
+# fixture (or the SetupID string stamped into section
+# padding) encoded the silent pass where any padded exe --
+# or another app's Inno installer -- counted as Koko's.
 make_setup() {
-  make_file "$1" 1100000 MZ
-  printf 'Inno Setup Setup Data (6.3.0)' |
-    dd of="$1" bs=1 seek=600000 conv=notrunc 2>/dev/null
+  # Loader sections stay small so the ~70 win-real copies
+  # the suite makes do not grow by the overlay floor each:
+  # .text 512..8192, .rsrc 8192..12288, overlay past that.
+  make_file "$1" 1064960 MZ
+  python3 - "$1" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+# COFF at 68: two sections now (.text + .rsrc).
+struct.pack_into("<H", data, 70, 2)
+# .text (header at 328): raw 512..8192.
+struct.pack_into("<II", data, 336, 7680, 0x1000)
+struct.pack_into("<II", data, 344, 7680, 512)
+# .rsrc (header at 368): raw 8192..12288, read-only data.
+data[368:376] = b".rsrc\0\0\0"
+struct.pack_into("<IIII", data, 376, 4096, 0x100000, 4096, 8192)
+struct.pack_into("<I", data, 404, 0x40000040)
+rsrc = ("This installation was built with Inno Setup."
+        .encode("utf-16le") + b"\0\0"
+        + "Koko for Windows (unsigned dev build)"
+        .encode("utf-16le") + b"\0\0")
+data[8192:8192 + len(rsrc)] = rsrc
+# Appended setup data: 64-byte NUL-padded SetupID field at
+# the overlay start (12288), payload padding behind it.
+setup_id = b"Inno Setup Setup Data (6.3.0)"
+data[12288:12288 + 64] = setup_id + b"\0" * (64 - len(setup_id))
+open(path, "wb").write(bytes(data))
+PYEOF
 }
 
 VERIFY="bash $ROOT/scripts/verify-mvp-artifact.sh"
@@ -3628,6 +3840,10 @@ cp "$TMP/dry-setup-host-copy/exact-windows.exe" \
   "$TMP/dry-setup-host-copy/koko-setup.exe"
 regen_sums "$TMP/dry-setup-host-copy"
 update_manifest_hash "$TMP/dry-setup-host-copy" koko-setup.exe
+setup_new_size=$(wc -c < \
+  "$TMP/dry-setup-host-copy/koko-setup.exe" | tr -d ' ')
+sed -i "s|^  koko-setup.exe  [0-9]* bytes|  koko-setup.exe  $setup_new_size bytes|" \
+  "$TMP/dry-setup-host-copy/MANIFEST.txt"
 run bash "$ROOT/scripts/release/dry-run.sh" \
   "$TMP/dry-setup-host-copy"
 expect_status "dry-run host copy as installer forged real" 1
@@ -5746,6 +5962,266 @@ regen_sums "$d"
 update_manifest_hash "$d" libkoko_logic.dll
 run bash "$ROOT/scripts/release/dry-run.sh" "$d"
 expect_status "dry-run release-lib dll without exports rejected" 1
+
+echo "== logic elf/macho symbols + installer identity =="
+# ELF/Mach-O structure alone counted any loadable library
+# renamed libkoko_logic.so/.dylib as the logic module, and
+# the SetupID substring alone counted a marker stamped into
+# section padding and another app's Inno installer as
+# Koko's. The loader evidence is the gate now.
+d=$TMP/lib-elf-nosym
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so" 200000
+poke "$d/libkoko_logic.so" 120 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib logic .so without dynamic rejected" 1
+expect_contains "no-dynamic .so named" \
+  "bad-logic-symbols:libkoko_logic.so"
+d=$TMP/lib-elf-other
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libother.so" 200000
+poke "$d/libother.so" 120 '\000\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib generic .so keeps structural gate" 0
+d=$TMP/lib-elf-versioned
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so.1" 200000
+verify release-lib "$d"
+expect_status "release-lib versioned logic .so real" 0
+# One symbol renamed in dynstr, made undefined, hidden, a
+# data object, or pointed outside the executable load: the
+# host's dlsym/exact_logic_call refuses each.
+for variant in renamed undef hidden object outside exec; do
+  d=$TMP/lib-elf-$variant
+  make_text "$d/README.txt" "dev libraries"
+  make_elf "$d/libkoko_logic.so" 200000
+  python3 - "$d/libkoko_logic.so" "$variant" <<'PYEOF'
+import struct, sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+if variant == "renamed":
+    at = data.index(b"exact_logic_call\0")
+    data[at:at + 16] = b"exact_logic_cXll"
+elif variant == "exec":
+    struct.pack_into("<H", data, 16, 2)  # ET_EXEC, not DYN
+else:
+    name_off = data.index(b"exact_logic_call\0") - 256
+    for i in range(9):
+        at = 512 + 24 * i
+        if struct.unpack_from("<I", data, at)[0] == name_off:
+            if variant == "undef":
+                struct.pack_into("<H", data, at + 6, 0)
+            elif variant == "hidden":
+                data[at + 5] = 2  # STV_HIDDEN
+            elif variant == "object":
+                data[at + 4] = (1 << 4) | 1  # GLOBAL OBJECT
+            elif variant == "outside":
+                struct.pack_into("<Q", data, at + 8, 0x7FFF0000)
+open(path, "wb").write(bytes(data))
+PYEOF
+  verify release-lib "$d"
+  expect_status "release-lib logic .so $variant rejected" 1
+  expect_contains "logic .so $variant named" \
+    "bad-logic-symbols:libkoko_logic.so"
+done
+# A symtab no hash table reaches resolves nothing: zeroing
+# either table's buckets must fail, not fall back to the
+# other table's say-so.
+for table in gnu sysv; do
+  d=$TMP/lib-elf-nohash-$table
+  make_text "$d/README.txt" "dev libraries"
+  make_elf "$d/libkoko_logic.so" 200000
+  if [ "$table" = gnu ]; then
+    poke "$d/libkoko_logic.so" 792 \
+      '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+  else
+    poke "$d/libkoko_logic.so" 1032 \
+      '\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000'
+  fi
+  verify release-lib "$d"
+  expect_status "release-lib logic .so $table hash zeroed rejected" 1
+done
+# A stray module-named .so in another kind's tree is the
+# same mislabelled bits, not a generic extra payload.
+cp -R "$TMP/mac-real" "$TMP/mac-nosym-so"
+make_elf "$TMP/mac-nosym-so/libkoko_logic.so" 200000
+poke "$TMP/mac-nosym-so/libkoko_logic.so" 120 '\000\000\000\000'
+verify macos "$TMP/mac-nosym-so"
+expect_status "macos stray .so without symbols invalid" 1
+expect_contains "stray no-symbol .so named" \
+  "bad-logic-symbols:libkoko_logic.so"
+# Mach-O: no symtab and no trie is another cdylib renamed;
+# trie alone is the stripped real shape and stays real.
+d=$TMP/lib-macho-nosym
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+poke "$d/libkoko_logic.dylib" 288 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib logic dylib without symbols rejected" 1
+expect_contains "no-symbol dylib named" \
+  "bad-logic-symbols:libkoko_logic.dylib"
+d=$TMP/lib-macho-stripped
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib stripped logic dylib (trie) real" 0
+d=$TMP/lib-macho-other
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libother.dylib" 200000
+poke "$d/libother.dylib" 184 '\033\000\000\000'
+poke "$d/libother.dylib" 288 '\033\000\000\000'
+verify release-lib "$d"
+expect_status "release-lib generic dylib keeps structural gate" 0
+# One symbol renamed in the strtab (trie still carries it:
+# the tables disagree), made undefined, or made private.
+for variant in renamed undef private; do
+  d=$TMP/lib-macho-$variant
+  make_text "$d/README.txt" "dev libraries"
+  make_macho "$d/libkoko_logic.dylib" 200000
+  python3 - "$d/libkoko_logic.dylib" "$variant" <<'PYEOF'
+import sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+if variant == "renamed":
+    at = data.index(b"_exact_logic_call\0", 1024, 1280)
+    data[at:at + 17] = b"_exact_logic_cXll"
+elif variant == "undef":
+    data[1280 + 32 + 4] = 0x01  # N_EXT|N_UNDF, entry 2
+elif variant == "private":
+    data[1280 + 32 + 4] = 0x1F  # N_PEXT|N_SECT|N_EXT
+open(path, "wb").write(bytes(data))
+PYEOF
+  verify release-lib "$d"
+  expect_status "release-lib logic dylib $variant rejected" 1
+  expect_contains "logic dylib $variant named" \
+    "bad-logic-symbols:libkoko_logic.dylib"
+done
+# A fat dylib whose slice is the real module stays real.
+d=$TMP/lib-macho-fat
+make_text "$d/README.txt" "dev libraries"
+make_macho "$TMP/thin-logic.dylib" 200000
+python3 - "$TMP/thin-logic.dylib" "$d/libkoko_logic.dylib" <<'PYEOF'
+import struct, sys
+thin = open(sys.argv[1], "rb").read()
+hdr = struct.pack(">II", 0xCAFEBABE, 1) + struct.pack(
+    ">IIIII", 0x01000007, 3, 4096, len(thin), 12)
+open(sys.argv[2], "wb").write(
+    hdr + b"\0" * (4096 - len(hdr)) + thin)
+PYEOF
+verify release-lib "$d"
+expect_status "release-lib fat logic dylib real" 0
+# Installer: the SetupID stamped into section padding (the
+# old fixture shape), a payload overlay too small to wrap
+# the build, an unpadded/old-version SetupID field, and
+# another app's Inno installer (Koko's description gone
+# from .rsrc, even copied into the overlay) all verified
+# as koko-setup.exe before.
+cp -R "$TMP/win-real" "$TMP/win-setup-marker-padding"
+make_file "$TMP/win-setup-marker-padding/koko-setup.exe" 1100000 MZ
+printf 'Inno Setup Setup Data (6.3.0)' |
+  dd of="$TMP/win-setup-marker-padding/koko-setup.exe" bs=1 \
+    seek=600000 conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-setup-marker-padding"
+expect_status "windows-exact marker-in-padding installer invalid" 1
+expect_contains "marker-in-padding installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-small-overlay"
+python3 - "$TMP/win-setup-small-overlay/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+open(path, "wb").write(open(path, "rb").read()[:1050000])
+PYEOF
+verify windows-exact "$TMP/win-setup-small-overlay"
+expect_status "windows-exact small-overlay installer invalid" 1
+expect_contains "small-overlay installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-unpadded-id"
+poke "$TMP/win-setup-unpadded-id/koko-setup.exe" 12317 'X'
+verify windows-exact "$TMP/win-setup-unpadded-id"
+expect_status "windows-exact unpadded SetupID installer invalid" 1
+expect_contains "unpadded SetupID installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-old-inno"
+printf '(5.5.7)' |
+  dd of="$TMP/win-setup-old-inno/koko-setup.exe" bs=1 \
+    seek=12310 conv=notrunc 2>/dev/null
+verify windows-exact "$TMP/win-setup-old-inno"
+expect_status "windows-exact Inno 5 installer invalid" 1
+expect_contains "Inno 5 installer named" \
+  "not-inno-setup:koko-setup.exe"
+cp -R "$TMP/win-real" "$TMP/win-setup-other-app"
+python3 - "$TMP/win-setup-other-app/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+desc = "Koko for Windows (unsigned dev build)".encode("utf-16le")
+at = data.index(desc)
+data[at:at + len(desc)] = \
+    "Othe for Windows (unsigned dev build)".encode("utf-16le")
+# Koko's description copied into the overlay padding does
+# not move it into the version resource.
+data[700000:700000 + len(desc)] = desc
+open(path, "wb").write(bytes(data))
+PYEOF
+verify windows-exact "$TMP/win-setup-other-app"
+expect_status "windows-exact other-app installer invalid" 1
+expect_contains "other-app installer named" \
+  "installer-not-koko:koko-setup.exe"
+# Dry-run mirrors ELF, Mach-O and installer identity:
+# forged manifests/sums regenerated so only the identity
+# gate fails.
+d=$TMP/dry-lib-elf-nosym
+make_text "$d/README.txt" "dev libraries"
+make_elf "$d/libkoko_logic.so" 200000
+verify release-lib "$d"
+expect_status "release-lib logic .so with symbols real" 0
+poke "$d/libkoko_logic.so" 120 '\000\000\000\000'
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.so
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run logic .so without symbols rejected" 1
+d=$TMP/dry-lib-macho-nosym
+make_text "$d/README.txt" "dev libraries"
+make_macho "$d/libkoko_logic.dylib" 200000
+verify release-lib "$d"
+expect_status "release-lib logic dylib with symbols real" 0
+poke "$d/libkoko_logic.dylib" 184 '\033\000\000\000'
+poke "$d/libkoko_logic.dylib" 288 '\033\000\000\000'
+regen_sums "$d"
+update_manifest_hash "$d" libkoko_logic.dylib
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run logic dylib without symbols rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-setup-other-app"
+python3 - "$TMP/dry-setup-other-app/koko-setup.exe" <<'PYEOF'
+import sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+desc = "Koko for Windows (unsigned dev build)".encode("utf-16le")
+at = data.index(desc)
+data[at:at + len(desc)] = \
+    "Othe for Windows (unsigned dev build)".encode("utf-16le")
+open(path, "wb").write(bytes(data))
+PYEOF
+regen_sums "$TMP/dry-setup-other-app"
+update_manifest_hash "$TMP/dry-setup-other-app" koko-setup.exe
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-setup-other-app"
+expect_status "dry-run other-app installer rejected" 1
+cp -R "$TMP/win-real" "$TMP/dry-setup-marker-padding"
+make_file "$TMP/dry-setup-marker-padding/koko-setup.exe" 1100000 MZ
+printf 'Inno Setup Setup Data (6.3.0)' |
+  dd of="$TMP/dry-setup-marker-padding/koko-setup.exe" bs=1 \
+    seek=600000 conv=notrunc 2>/dev/null
+regen_sums "$TMP/dry-setup-marker-padding"
+update_manifest_hash "$TMP/dry-setup-marker-padding" koko-setup.exe
+setup_new_size=$(wc -c < \
+  "$TMP/dry-setup-marker-padding/koko-setup.exe" | tr -d ' ')
+sed -i "s|^  koko-setup.exe  [0-9]* bytes|  koko-setup.exe  $setup_new_size bytes|" \
+  "$TMP/dry-setup-marker-padding/MANIFEST.txt"
+run bash "$ROOT/scripts/release/dry-run.sh" \
+  "$TMP/dry-setup-marker-padding"
+expect_status "dry-run marker-in-padding installer rejected" 1
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
