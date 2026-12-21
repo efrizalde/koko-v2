@@ -60,10 +60,21 @@ impl Koko {
         })
     }
 
-    /// Target for the active surface.
+    /// Target for the active surface. A thread whose target
+    /// state has not landed (or landed blank) still names its
+    /// provider on the thread row; without that fallback the
+    /// model chip blanks and the effort chip hides until the
+    /// target fetch settles.
     pub fn active_target(&self) -> ComposerTarget {
         if self.selected_id.is_some() {
-            self.composer.target.clone()
+            let mut target = self.composer.target.clone();
+            if target.provider.kind.trim().is_empty()
+                && let Some(thread) = self.selected_thread()
+                && !thread.provider.kind.trim().is_empty()
+            {
+                target.provider = thread.provider.clone();
+            }
+            target
         } else {
             self.composer.draft_target.clone()
         }

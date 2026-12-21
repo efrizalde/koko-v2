@@ -934,6 +934,27 @@ fn candidate_maps_free_chat_and_untitled() {
 }
 
 #[test]
+fn active_target_falls_back_to_thread_provider_when_blank() {
+    let mut koko = Koko::default();
+    koko.threads.push(
+        serde_json::from_value(json!({
+            "id": "t1", "project_id": "p1", "title": "Chat",
+            "status": "idle",
+            "provider": {"kind": "claude-code", "instance": "default"}
+        }))
+        .unwrap(),
+    );
+    koko.selected_id = Some("t1".to_string());
+    // Blank target state (fetch not landed): the chip still
+    // names the thread's provider instead of blanking.
+    assert_eq!(koko.active_target().provider.kind, "claude-code");
+    assert_eq!(koko.model_label(), "Claude Code");
+    // A landed target wins over the thread row.
+    koko.composer.target.provider.kind = "codex".to_string();
+    assert_eq!(koko.active_target().provider.kind, "codex");
+}
+
+#[test]
 fn model_label_falls_back_to_model_then_provider() {
     let mut koko = Koko::default();
     koko.composer.draft_target.provider.kind = "claude-code".to_string();
