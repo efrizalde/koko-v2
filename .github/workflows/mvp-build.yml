@@ -602,38 +602,52 @@ jobs:
       # through DirectWrite, light and dark, scored against the
       # parity/ references. Runs after the artifact uploads above
       # so a seeded-capture failure fails the job visibly without
-      # taking the verified artifacts down with it. Scene clicks
-      # are the local harness coordinates (sidebar rows, composer
-      # toolbar); each scene boots fresh against the seed with its
-      # own data dir. Numbers are measurements, not a parity claim.
+      # taking the verified artifacts down with it. Each scene
+      # boots fresh with its own data dir against the fakedaemon
+      # profile matching its reference era (the references were
+      # captured per milestone against a changing seed; see
+      # scripts/parity/fakedaemon.py): full on 44173 for the
+      # transcript, sidebar on 44174 (M2 seed, Recents on screen),
+      # composer on 44175 (M4 Alpha order, seeded catalog). The
+      # composer scenes click New chat first because the draft
+      # reference is a free chat while boot defaults to the first
+      # project. Numbers are measurements, not a parity claim.
       - name: Capture seeded scenes (DirectWrite Geist, fakedaemon)
         if: hashFiles('dist-win-exact/app.plan') != ''
         shell: bash
         run: |
           set -e
           mkdir -p dist-seeded-captures
-          python3 scripts/parity/fakedaemon.py 44173 > dist-seeded-captures/fakedaemon.log 2>&1 &
-          fake_pid=$!
-          trap 'kill $fake_pid 2>/dev/null || true; echo "=== fakedaemon log ==="; cat "$GITHUB_WORKSPACE/dist-seeded-captures/fakedaemon.log"' EXIT
-          for i in $(seq 1 50); do
-            python3 -c "import socket; socket.create_connection(('127.0.0.1', 44173), 1)" 2>/dev/null && break
-            sleep 0.2
+          fake_pids=""
+          for spec in "44173 full" "44174 sidebar" "44175 composer"; do
+            set -- $spec
+            python3 scripts/parity/fakedaemon.py "$1" "$2" > "dist-seeded-captures/fakedaemon-$2.log" 2>&1 &
+            fake_pids="$fake_pids $!"
           done
-          python3 -c "import socket; socket.create_connection(('127.0.0.1', 44173), 2)"
+          trap 'kill $fake_pids 2>/dev/null || true; for f in "$GITHUB_WORKSPACE"/dist-seeded-captures/fakedaemon-*.log; do echo "=== $f ==="; cat "$f"; done' EXIT
+          for port in 44173 44174 44175; do
+            for i in $(seq 1 50); do
+              python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 1)" 2>/dev/null && break
+              sleep 0.2
+            done
+            python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 2)"
+          done
           cd "$RUNNER_TEMP/exact"
           for theme in light dark; do
             plan="$GITHUB_WORKSPACE/dist-win-exact/app.plan"
             if [ "$theme" = dark ]; then plan="$RUNNER_TEMP/app-dark.plan"; fi
-            for scene in "composer-draft:" "sidebar-selected:180,374" "transcript-rich-bottom:180,462" "composer-model-picker:1040,420"; do
+            for scene in "composer-draft:44175:110,140" "sidebar-selected:44174:180,374" "transcript-rich-bottom:44173:180,462" "composer-model-picker:44175:110,140;1040,420"; do
               name=${scene%%:*}
-              clicks=${scene#*:}
-              echo "=== seeded $name-$theme (clicks: ${clicks:-none}) ==="
+              rest=${scene#*:}
+              port=${rest%%:*}
+              clicks=${rest#*:}
+              echo "=== seeded $name-$theme (port $port, clicks: ${clicks:-none}) ==="
               KOKO_CAPTURE_PLAN="$plan" \
               KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-seeded-captures/seeded-$name-$theme.ppm" \
               KOKO_CAPTURE_DWRITE=1 \
               KOKO_CAPTURE_SETTLE_TICKS=80 \
               KOKO_CAPTURE_CLICKS="$clicks" \
-              KOKO_URL=http://127.0.0.1:44173 \
+              KOKO_URL="http://127.0.0.1:$port" \
               KOKO_TOKEN=parity \
               EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" \
               EXACT_WINDOWS_FONTS="$GITHUB_WORKSPACE/dist-win-exact/fonts" \
@@ -647,8 +661,12 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           # A capture that never reached the seed is a boot shell
           # wearing a seeded name; fail instead of scoring it.
-          grep -q "rpc threads.list" dist-seeded-captures/fakedaemon.log || { echo "error: app never asked fakedaemon for threads.list; seeded capture did not connect" >&2; exit 1; }
-          grep -q "rpc threads.get" dist-seeded-captures/fakedaemon.log || { echo "error: no threads.get; transcript click never opened a thread" >&2; exit 1; }
+          for profile in full sidebar composer; do
+            grep -q "profile=$profile" "dist-seeded-captures/fakedaemon-$profile.log" || { echo "error: fakedaemon $profile profile never started" >&2; exit 1; }
+            grep -q "rpc threads.list" "dist-seeded-captures/fakedaemon-$profile.log" || { echo "error: app never asked the $profile fakedaemon for threads.list; seeded capture did not connect" >&2; exit 1; }
+          done
+          grep -q "rpc threads.get" dist-seeded-captures/fakedaemon-full.log || { echo "error: no threads.get; transcript click never opened a thread" >&2; exit 1; }
+          grep -q "rpc providers.accounts.catalog" dist-seeded-captures/fakedaemon-composer.log || { echo "error: no catalog request; model-picker scene never reached the seeded catalog" >&2; exit 1; }
           {
             for theme in light dark; do
               echo "=== seeded sidebar-selected-$theme vs parity/sidebar/reference/selected-$theme-1280x820 ==="
