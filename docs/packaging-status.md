@@ -222,7 +222,11 @@ single-line field paint; IME/mid-text editing landed on
 fork a6be2ba2be, device-untested). Images render for
 data:/symbol: sources (fork 51c82860d2) and http(s) sources
 with symbol tint (fork d68d5e229b, slice 17; redirecting
-image URLs still empty), and daemon events refresh the UI live via
+image URLs: capped-redirect
+following landed on fork branch `feat/image-redirects`
+(`42765d1f0f`), tests wired into MVP CI at `0765fe6`;
+merge/windows-latest proof and device test not yet
+claimed), and daemon events refresh the UI live via
 topic announce. No degrade flag is needed or exists (fork
 348a723a19): declared fetches, drop/pan/paste/selectionchange
 handlers, decorations, row insets, and window-policy all work.
@@ -280,8 +284,22 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-53 audit at
-integration `6ab0ab7` (round 80 merged — docs52 `74ffbc0`, testscore54
+fork-tests wired `5dfaffa`; round-54 audit at
+integration `b814ba2` (last verified green CI run
+50718143738 success 10/10 on `12660eb`;
+round 81 merged at `12660eb` — docs53 `4c00461`,
+testscore55 `58a4e6a` (padded wire words, find order,
+attention tie), tests65 `947815d` (stale surface answers
+drop by generation), plus parity seed alignment
+`c523b79`/`d61f2e7`/`7017d6e` merged `4bad53a`; since
+then inline-code chip fork slice 19 recorded `5c1eb88`
+merged `104b409` (fork branch `feat/code-chip-paint`
+`83ca436e8`; merge to `koko-windows-host` and seeded
+recapture pending) and image-redirect fork tests wired
+`0765fe6` merged `b814ba2` (fork `feat/image-redirects`
+`42765d1f0f` capped redirects; windows-latest proof not
+yet claimed — CI/MVP for `b814ba2` in progress at audit,
+results not claimed); round 80 — docs52 `74ffbc0`, testscore54
 `ff25558` (blank models/picks, alias shadowing,
 notes count), tests64 `c97a5a6` (settings first
 loads and stale listings settle; data 778 tests,
@@ -292,7 +310,7 @@ tie-break tied rows/equal seqs), tests63 `89d879f`
 tests, core 595 / client 121); round 78 — docs50,
 testscore52 `3e5b263`, tests62 `62a5993`, then
 `3651936` fork slice 18 green MVP proof), CI run
-50714249238 success 10/10;
+50714249238 success 10/10 (round 80);
 MVP run 50701718111 succeeded — first success
 after failures 50689079130, 50692839168, and
 50696426391 (integration `68a1c0a`; seeded Geist

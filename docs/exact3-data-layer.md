@@ -1,7 +1,21 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `6ab0ab7`
-(round 80 merged — docs52 `74ffbc0`, testscore54
+State as of 2026-12-21 at integration HEAD `b814ba2`
+(last verified green CI run 50718143738 success 10/10
+on `12660eb`;
+round 81 merged at `12660eb` — docs53 `4c00461`,
+testscore55 `58a4e6a` (padded wire words, find order,
+attention tie), tests65 `947815d` (stale surface answers
+drop by generation), plus parity seed alignment
+`c523b79`/`d61f2e7`/`7017d6e` merged `4bad53a`; since
+then inline-code chip fork slice 19 recorded `5c1eb88`
+merged `104b409` (fork branch `feat/code-chip-paint`
+`83ca436e8`; merge to `koko-windows-host` and seeded
+recapture pending) and image-redirect fork tests wired
+`0765fe6` merged `b814ba2` (fork `feat/image-redirects`
+`42765d1f0f` capped redirects; windows-latest proof not
+yet claimed — CI/MVP for `b814ba2` in progress at audit,
+results not claimed); round 80 — docs52 `74ffbc0`, testscore54
 `ff25558` (blank models/picks, alias shadowing,
 notes count), tests64 `c97a5a6` (settings first
 loads and stale listings settle; data 778 tests,
@@ -15,7 +29,7 @@ testscore52 `3e5b263`, tests62 `62a5993`, then
 `6d203eb`, tests61, testscore51, `cb0c385`
 blank-name fix; round 76 — docs48 `46e93e0`,
 tests60 `d41008b`, testscore50 `2ef337a`; CI run
-50714249238 success 10/10; quality40 scripts
+50714249238 success 10/10 (round 80); quality40 scripts
 slice still dirty/in flight; fork slice 18 landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,

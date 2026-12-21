@@ -27,7 +27,11 @@ HTTP/WebSocket carrier, and live refresh from the `efrizalde/exact`
 fork), is untested on a real Windows machine. `data:`/`symbol:`
 images render (fork `51c82860d2`; http(s) sources and symbol
 tint landed on fork `d68d5e229b`, slice 17, with multi-run
-DirectWrite measure; redirecting image URLs still empty)
+DirectWrite measure; redirecting image URLs: capped-redirect
+following landed on fork branch `feat/image-redirects`
+(`42765d1f0f`), tests wired into MVP CI at `0765fe6`;
+merge/windows-latest proof and device test not yet
+claimed)
 and routed text fields type (fork `0c4f4db4cc`;
 single-line paint; IME/mid-text editing landed on fork
 `a6be2ba2be`, device-untested), inline Svg

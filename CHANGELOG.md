@@ -151,7 +151,11 @@ below is unreleased development, summarized from git history
   90.45% / 91.34% light/dark),
   device-untested), and symbol tint, http(s) images, and
   multi-run DirectWrite measure (fork `d68d5e229b`,
-  slice 17; redirecting image URLs still empty); no run
+  slice 17; redirecting image URLs: capped-redirect
+  following landed on fork branch `feat/image-redirects`
+  (`42765d1f0f`), tests wired into MVP CI at `0765fe6`;
+  merge/windows-latest proof and device test not yet
+  claimed); no run
   on a real Windows machine has
   confirmed it opens Koko's UI yet — not a usable build.
 - First-release version line undecided: workspace version is

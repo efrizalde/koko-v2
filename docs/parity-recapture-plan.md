@@ -407,7 +407,29 @@ no parity claim; quality40 scripts slice still
 dirty/in flight; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
-not release-ready; honest estimate ~89%, not 90%)
+not release-ready; honest estimate ~89%, not 90%), and again at `b814ba2` (round
+81 merged at `12660eb` — docs53 `4c00461`, testscore55
+`58a4e6a`, tests65 `947815d`, plus parity seed alignment
+`c523b79`/`d61f2e7`/`7017d6e` merged `4bad53a` (per-scene
+fakedaemon profiles, seeded catalog; local bitmap A/B
+only, seeded Geist re-measure owed on next MVP windows
+run); inline-code chip fork slice 19 recorded `5c1eb88`
+merged `104b409` (fork branch `feat/code-chip-paint`
+`83ca436e8`; merge to `koko-windows-host` and seeded
+recapture pending) and image-redirect fork tests wired
+`0765fe6` merged `b814ba2` (fork `feat/image-redirects`
+`42765d1f0f`; windows-latest proof not yet claimed);
+last verified green CI run 50718143738 success 10/10 on
+`12660eb`, CI/MVP for `b814ba2` in progress at audit,
+results not claimed; latest seeded Geist numbers
+unchanged from MVP run 50701718111 — sidebar 94.65% /
+94.58%, transcript 85.48% / 85.40%, composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark, no
+parity claim; quality40 scripts slice still dirty/in
+flight; fork pin unchanged at `a6be2ba2be`; device test
+still zero, single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest estimate
+~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

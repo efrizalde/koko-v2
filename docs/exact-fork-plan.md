@@ -404,7 +404,9 @@ fork diff minimal for rebase.
     still seed/state, not text: transcript scroll ~one turn
     below the reference, sidebar Alpha expanded with no
     Recents, model-picker popover empty under the seed
-    catalog, inline-code chip unpainted in prose.
+    catalog, inline-code chip unpainted in prose (chip
+    since addressed by slice 19 on fork branch
+    `feat/code-chip-paint`; merge/recapture pending).
     Seed alignment landed after that measurement: the
     references were captured per milestone against a changing
     seed, so `fakedaemon.py` now takes a profile per scene
@@ -486,8 +488,12 @@ fork diff minimal for rebase.
     item 2 — verdict: row placement, not baseline), editor
     field text bitmap/fixed pitch and the TSF editor's
     Segoe UI 16px/22px pitch, and inline Svg bound paint
-    in neutral ink. Still named: redirecting image URLs.
-    Device-untested; no parity claim follows.
+    in neutral ink. Still named at that slice: redirecting
+    image URLs — capped-redirect following has since landed
+    on fork branch `feat/image-redirects` (`42765d1f0f`),
+    tests wired into MVP CI at `0765fe6`; merge to
+    `koko-windows-host`/windows-latest proof not claimed
+    here. Device-untested; no parity claim follows.
 18. Editor authored fonts, inline Svg bound paint, baseline
     verdict: SLICES LANDED on fork (editor-fonts
     c1ec15e716..f432e78f26, svg-bound-paint 51c85e30e5,
@@ -548,7 +554,10 @@ fork diff minimal for rebase.
     logic pin bump: host/engine paint only, the module ABI
     is unchanged (pin stays a6be2ba2be; the host floats on
     koko-windows-host). Still named: redirecting image
-    URLs, seed/state capture deltas (transcript scroll
+    URLs (capped-redirect slice since landed on fork branch
+    `feat/image-redirects` `42765d1f0f`, MVP fork-tests
+    wired `0765fe6`; merge/proof not claimed here),
+    seed/state capture deltas (transcript scroll
     ~one turn, sidebar Alpha expanded, empty model-picker
     popover, unpainted inline-code chip — since resolved by
     slice 19). Device-untested; no parity claim follows.

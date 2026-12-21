@@ -1,8 +1,21 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `6ab0ab7`
-(CI run 50714249238 success, 10/10;
-round 80 merged — docs52 `74ffbc0`, testscore54
+State at 2026-12-21, integration HEAD `b814ba2`
+(last verified green CI run 50718143738 success, 10/10,
+on `12660eb`;
+round 81 merged at `12660eb` — docs53 `4c00461`,
+testscore55 `58a4e6a` (padded wire words, find order,
+attention tie), tests65 `947815d` (stale surface answers
+drop by generation), plus parity seed alignment
+`c523b79`/`d61f2e7`/`7017d6e` merged `4bad53a`; since
+then inline-code chip fork slice 19 recorded `5c1eb88`
+merged `104b409` (fork branch `feat/code-chip-paint`
+`83ca436e8`; merge to `koko-windows-host` and seeded
+recapture pending) and image-redirect fork tests wired
+`0765fe6` merged `b814ba2` (fork `feat/image-redirects`
+`42765d1f0f` capped redirects; windows-latest proof not
+yet claimed — CI/MVP for `b814ba2` in progress at audit,
+results not claimed); round 80 — docs52 `74ffbc0`, testscore54
 `ff25558` (blank models/picks, alias shadowing,
 notes count), tests64 `c97a5a6` (settings first
 loads and stale listings settle; data 778 tests,
@@ -137,7 +150,11 @@ Framework (upstream or Exact fork, cannot fake in-repo):
    (`data:`/`symbol:` sources, fork `51c82860d2`; http(s)
    sources and symbol tint landed on fork `d68d5e229b`,
    slice 17, with multi-run DirectWrite measure;
-   redirecting image URLs still empty), and routed text
+   redirecting image URLs: capped-redirect
+   following landed on fork branch `feat/image-redirects`
+   (`42765d1f0f`), tests wired into MVP CI at `0765fe6`;
+   merge/windows-latest proof and device test not yet
+   claimed), and routed text
    fields (fork
    `0c4f4db4cc`; single-line paint, IME/mid-text editing
    landed on fork `a6be2ba2be`, device-untested), and
