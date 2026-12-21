@@ -398,6 +398,10 @@ impl Koko {
             "addProjectClose" => {
                 self.onboarding.add_project.open = false;
                 self.onboarding.add_project.scan_loading = false;
+                // Answers still in flight belong to the
+                // closed picker; a reopened one asks again.
+                self.invalidate_surface("onboarding.browse");
+                self.invalidate_surface("onboarding.scan_repos");
                 self.announce();
             }
             "addProjectGroup" => {
@@ -417,6 +421,7 @@ impl Koko {
                     state.scan = None;
                     state.scan_selected.clear();
                     state.problem.clear();
+                    self.invalidate_surface("onboarding.scan_repos");
                 }
                 self.announce();
             }
@@ -427,6 +432,7 @@ impl Koko {
                 state.scan = None;
                 state.scan_selected.clear();
                 state.problem.clear();
+                self.invalidate_surface("onboarding.scan_repos");
                 self.announce();
             }
             "addProjectToggleMember" => {
@@ -632,7 +638,7 @@ impl Koko {
                 Some(path.to_string())
             },
         };
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "onboarding.browse",
             methods::projects::BROWSE,
@@ -671,7 +677,7 @@ impl Koko {
                 include: Vec::new(),
                 depth: None,
             };
-            self.surface_call(
+            self.surface_call_tagged(
                 store,
                 "onboarding.scan_repos",
                 koko_protocol::projects::methods::PROJECTS_SCAN_REPOS,
