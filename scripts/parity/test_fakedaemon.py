@@ -220,12 +220,76 @@ def ws_rpc(sock, buf, req_id, method, params):
     return reply, buf[offset + length:]
 
 
+def argv_checks():
+    # A mistyped profile in argv[3] used to be ignored and the
+    # default seed served; a non-numeric port tracebacked;
+    # port 0 bound ephemeral while the log claimed 127.0.0.1:0.
+    for argv, name in [
+            (["44173", "full", "extra"], "extra arg exits 2"),
+            (["abc"], "non-numeric port exits 2"),
+            (["0"], "port 0 exits 2"),
+            (["65536"], "oversized port exits 2"),
+            (["+44173"], "signed port exits 2"),
+            (["nope"], "unknown profile exits 2")]:
+        bad = subprocess.run([sys.executable, FAKE] + argv,
+                             capture_output=True, text=True, timeout=10)
+        check(name, bad.returncode == 2
+              and "Traceback" not in bad.stderr,
+              bad.stdout + bad.stderr)
+
+
+def raw_frame(payload, opcode=0x1, masked=True, fin=True):
+    mask = b"\x01\x02\x03\x04"
+    head = bytes([(0x80 if fin else 0) | opcode])
+    flag = 0x80 if masked else 0
+    if len(payload) < 126:
+        head += bytes([flag | len(payload)])
+    else:
+        head += bytes([flag | 126]) + struct.pack(">H", len(payload))
+    if not masked:
+        return head + payload
+    return head + mask + bytes(b ^ mask[i % 4]
+                               for i, b in enumerate(payload))
+
+
+def read_frame(sock, buf):
+    while len(buf) < 2:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    length = buf[1] & 0x7F
+    offset = 2
+    if length == 126:
+        while len(buf) < 4:
+            buf += sock.recv(65536)
+        length = struct.unpack(">H", buf[2:4])[0]
+        offset = 4
+    while len(buf) < offset + length:
+        chunk = sock.recv(65536)
+        if not chunk:
+            return None, buf
+        buf += chunk
+    return (buf[0] & 0x0F, buf[offset:offset + length]), \
+        buf[offset + length:]
+
+
+def upgrade(sock, port, extra=b""):
+    key = base64.b64encode(b"0123456789abcdef").decode("ascii")
+    sock.sendall(
+        ("GET /ws HTTP/1.1\r\nhost: x\r\nupgrade: websocket\r\n"
+         "connection: Upgrade\r\nsec-websocket-key: %s\r\n"
+         "sec-websocket-version: 13\r\n" % key).encode("ascii")
+        + extra + b"\r\n")
+    reply = b""
+    while b"\r\n\r\n" not in reply:
+        reply += sock.recv(65536)
+    head, _, buf = reply.partition(b"\r\n\r\n")
+    return head, buf
+
+
 def wire_checks():
-    bad = subprocess.run([sys.executable, FAKE, "0", "nope"],
-                         capture_output=True, text=True, timeout=10)
-    check("unknown profile exits 2",
-          bad.returncode == 2 and "unknown profile" in bad.stderr,
-          bad.stdout + bad.stderr)
+    argv_checks()
 
     probe = socket.socket()
     probe.bind(("127.0.0.1", 0))
@@ -281,7 +345,73 @@ def wire_checks():
         check("wire catalog serves claude models",
               [m["display_name"] for m in rpc["result"]["models"]]
               == ["Sonnet", "Opus"], str(rpc)[:200])
+        # Malformed RPC answers with a JSON-RPC error and the
+        # connection stays usable; it used to drop silently
+        # (invalid JSON) or kill the handler thread with a
+        # traceback (non-object request, list params).
+        for payload, code, name in [
+                (b"not json", -32700, "invalid JSON is a parse error"),
+                (b'{"id":9,"id":10,"method":"threads.list"}',
+                 -32700, "duplicate keys are a parse error"),
+                (b"[1,2]", -32600, "non-object request rejected"),
+                (b'{"id":9,"method":"threads.list","params":[]}',
+                 -32600, "list params rejected"),
+                (b'{"id":9,"method":7}', -32600,
+                 "non-string method rejected")]:
+            sock.sendall(raw_frame(payload))
+            frame, buf = read_frame(sock, buf)
+            reply = json.loads(frame[1].decode("utf-8")) \
+                if frame else {}
+            check(name, frame is not None and frame[0] == 0x1
+                  and reply.get("error", {}).get("code") == code,
+                  str(frame))
+        rpc, buf = ws_rpc(sock, buf, 3, "threads.list", {})
+        check("connection survives RPC errors", rpc["id"] == 3,
+              str(rpc)[:200])
         sock.close()
+
+        # Only POST /session and a well-formed upgrade are
+        # served; everything else used to get the ticket.
+        for request, want, name in [
+                (b"GET /wrong HTTP/1.1\r\nhost: x\r\n\r\n",
+                 b"404", "wrong path is not a session"),
+                (b"GET /session HTTP/1.1\r\nhost: x\r\n\r\n",
+                 b"404", "GET /session is not a session"),
+                (b"POST /session HTTP/1.1\r\nhost: x\r\nhost: y\r\n"
+                 b"content-length: 0\r\n\r\n",
+                 b"400", "duplicate header rejected"),
+                (b"GET /ws HTTP/1.1\r\nhost: x\r\n"
+                 b"upgrade: websocket\r\nconnection: Upgrade\r\n"
+                 b"sec-websocket-version: 13\r\n\r\n",
+                 b"400", "upgrade without key rejected"),
+                (b"GET /ws HTTP/1.1\r\nhost: x\r\n"
+                 b"upgrade: websocket\r\nconnection: Upgrade\r\n"
+                 b"sec-websocket-key: aGVsbG8=\r\n"
+                 b"sec-websocket-version: 13\r\n\r\n",
+                 b"400", "upgrade with short key rejected")]:
+            sock = socket.create_connection(("127.0.0.1", port), 2)
+            sock.sendall(request)
+            reply = sock.recv(65536)
+            check(name, want in reply.splitlines()[0],
+                  reply.decode("latin-1"))
+            sock.close()
+
+        # Unmasked client frames and stray continuations are
+        # protocol errors (close 1002), not answered RPC.
+        for payload, opcode, masked, name in [
+                (json.dumps({"id": 1, "method": "threads.list"})
+                 .encode("utf-8"), 0x1, False,
+                 "unmasked frame closes 1002"),
+                (b"orphan", 0x0, True,
+                 "stray continuation closes 1002")]:
+            sock = socket.create_connection(("127.0.0.1", port), 2)
+            head, buf = upgrade(sock, port)
+            sock.sendall(raw_frame(payload, opcode, masked))
+            frame, buf = read_frame(sock, buf)
+            check(name, frame is not None and frame[0] == 0x8
+                  and frame[1] == struct.pack(">H", 1002),
+                  str(frame))
+            sock.close()
     finally:
         proc.terminate()
         try:

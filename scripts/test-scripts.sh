@@ -5208,6 +5208,52 @@ expect_status "ppm missing output dir rejected" 2
 run python3 "$ROOT/scripts/parity/ppm_to_png.py" \
   "$TMP/no-such.ppm" "$TMP/shot.png"
 expect_status "ppm missing input rejected" 2
+# fakedaemon argv: a mistyped profile in argv[3] was ignored
+# (default seed served silently), a non-numeric port
+# tracebacked, and port 0 bound ephemeral while the log
+# claimed 127.0.0.1:0. Wire-level rejections (wrong path,
+# unmasked frames, malformed RPC) live in test_fakedaemon.py.
+for fdargs61 in '44173 full extra' 'abc' '0' '65536' '+44173'; do
+  # shellcheck disable=SC2086
+  run python3 "$ROOT/scripts/parity/fakedaemon.py" $fdargs61
+  expect_status "fakedaemon bad argv rejected: $fdargs61" 2
+done
+# compare.py text chunks were not validated at all and tIME
+# accepted Feb 31 / year 0: identical malformed copies
+# compared as a clean 100% screenshot.
+python3 - "$TMP" <<'PYEOF61'
+import os, struct, sys, zlib
+def chunk(t, p):
+    return struct.pack(">I", len(p)) + t + p + struct.pack(
+        ">I", zlib.crc32(t + p) & 0xFFFFFFFF)
+ihdr = chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+idat = chunk(b"IDAT", zlib.compress(b"\x00\x01\x02\x03"))
+iend = chunk(b"IEND", b"")
+sig = b"\x89PNG\r\n\x1a\n"
+cases = {
+    "text61.png": chunk(b"tEXt", b"keywordonly"),
+    "ztxt61.png": chunk(b"zTXt", b"k\x00\x00notzlib"),
+    "itxt61.png": chunk(b"iTXt", b"k\x00\x00\x00en\x00k\x00\xff"),
+    "time61.png": chunk(b"tIME", struct.pack(
+        ">HBBBBB", 2026, 2, 31, 0, 0, 0)),
+    "clean61.png": chunk(b"tEXt", b"Comment\x00seeded"),
+}
+for name, extra in cases.items():
+    with open(os.path.join(sys.argv[1], name), "wb") as fh:
+        fh.write(sig + ihdr + extra + idat + iend)
+PYEOF61
+for bad61 in text61 ztxt61 itxt61 time61; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/$bad61.png" "$TMP/clean61.png"
+  expect_status "malformed $bad61 chunk rejected" 2
+done
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/clean61.png" "$TMP/clean61.png"
+expect_status "same-file clean61 still refused" 2
+cp "$TMP/clean61.png" "$TMP/clean61-copy.png"
+run python3 "$ROOT/scripts/parity/compare.py" pair \
+  "$TMP/clean61.png" "$TMP/clean61-copy.png"
+expect_status "well-formed text chunk passes" 0
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot

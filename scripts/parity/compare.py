@@ -186,6 +186,7 @@ def _decode_png(path):
     idat = bytearray()
     seen_iend = False
     seen_idat = False
+    seen_time = False
     meta = {}
     idat_ended = False
     first_chunk = True
@@ -454,17 +455,85 @@ def _decode_png(path):
                         or chunk[nul + 9] > 3:
                     raise PngError("%s: malformed pCAL" % path)
             meta[key] = chunk
+        elif ctype in (b"tEXt", b"zTXt", b"iTXt"):
+            # Text chunks do not change rendering, so their
+            # content is not compared -- but they were not
+            # validated at all: a keyword with no terminator, a
+            # zTXt whose payload is not zlib, or an iTXt with
+            # invalid UTF-8 compared as a clean screenshot in
+            # a file strict readers reject.
+            nul = chunk.find(b"\x00")
+            keyword = chunk[:nul] if nul >= 0 else b""
+            if not 1 <= len(keyword) <= 79 or any(
+                    not (32 <= b <= 126 or 161 <= b <= 255)
+                    for b in keyword) \
+                    or keyword[:1] == b" " or keyword[-1:] == b" " \
+                    or b"  " in keyword:
+                raise PngError("%s: malformed %s keyword"
+                               % (path, ctype.decode("latin-1")))
+            rest = chunk[nul + 1:]
+            if ctype == b"tEXt":
+                if b"\x00" in rest:
+                    raise PngError("%s: NUL in tEXt text" % path)
+            elif ctype == b"zTXt":
+                if len(rest) < 2 or rest[0] != 0:
+                    raise PngError("%s: malformed zTXt header" % path)
+                try:
+                    decomp = zlib.decompressobj()
+                    decomp.decompress(rest[1:], 16_777_217)
+                    if not decomp.eof or decomp.unused_data \
+                            or decomp.unconsumed_tail:
+                        raise PngError(
+                            "%s: malformed zTXt stream" % path)
+                except zlib.error:
+                    raise PngError("%s: malformed zTXt stream" % path)
+            else:
+                # keyword, compression flag+method, language
+                # tag, translated keyword, then UTF-8 text.
+                if len(rest) < 2 or rest[0] not in (0, 1) \
+                        or rest[1] != 0:
+                    raise PngError("%s: malformed iTXt header" % path)
+                fields = rest[2:].split(b"\x00", 2)
+                if len(fields) != 3 or any(
+                        not (65 <= b <= 90 or 97 <= b <= 122
+                             or b == 45) for b in fields[0]):
+                    raise PngError("%s: malformed iTXt fields" % path)
+                try:
+                    fields[1].decode("utf-8")
+                    text = fields[2]
+                    if rest[0] == 1:
+                        decomp = zlib.decompressobj()
+                        text = decomp.decompress(text, 16_777_217)
+                        if not decomp.eof or decomp.unused_data \
+                                or decomp.unconsumed_tail:
+                            raise PngError(
+                                "%s: malformed iTXt stream" % path)
+                    text.decode("utf-8")
+                except (UnicodeDecodeError, zlib.error):
+                    raise PngError("%s: malformed iTXt text" % path)
         elif ctype == b"tIME":
-            if length != 7 or not (1 <= chunk[2] <= 12
-                    and 1 <= chunk[3] <= 31 and chunk[4] <= 23
+            # A real calendar date: Feb 31 and year 0 passed
+            # the field-range check and compared clean.
+            import datetime as _datetime
+            valid_date = False
+            if length == 7:
+                try:
+                    _datetime.date(
+                        struct.unpack(">H", chunk[:2])[0],
+                        chunk[2], chunk[3])
+                    valid_date = True
+                except ValueError:
+                    pass
+            if not valid_date or not (chunk[4] <= 23
                     and chunk[5] <= 59 and chunk[6] <= 60):
                 raise PngError("%s: malformed tIME" % path)
-            if b"tIME" in meta:
+            if seen_time:
                 raise PngError("%s: duplicate tIME chunk" % path)
-            # Recorded for duplicate detection only; a
-            # timestamp difference is not a rendering diff,
-            # so it is dropped from the compared metadata.
-            meta[b"tIME"] = b""
+            # Tracked for duplicate detection only; a
+            # timestamp difference (or presence on one side)
+            # is not a rendering diff, so it stays out of the
+            # compared metadata entirely.
+            seen_time = True
         elif ctype in (b"acTL", b"fcTL", b"fdAT"):
             # APNG: only the first frame would compare; an
             # animated capture is not a screenshot pair. fcTL/
