@@ -350,12 +350,13 @@ impl Koko {
 
     /// Lists the selected thread's terminals.
     pub fn shell_terminals_list(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
+        let tag = self.tagged_surface("terminals.list");
         self.link
             .surface_call(
-                "terminals.list",
+                &tag,
                 methods::terminals::LIST,
                 json!({ "thread_id": thread_id }),
             )
@@ -467,9 +468,10 @@ impl Koko {
                 .surface_call(&tag, methods::usage::SUMMARY, params)
                 .send,
         );
+        let tag = self.tagged_surface("usage.limits");
         frames.extend(
             self.link
-                .surface_call("usage.limits", methods::usage::LIMITS, json!({}))
+                .surface_call(&tag, methods::usage::LIMITS, json!({}))
                 .send,
         );
         frames

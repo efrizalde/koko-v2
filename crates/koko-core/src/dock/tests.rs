@@ -984,6 +984,20 @@ fn terminal_activity_padded_id_badges_and_blank_id_is_silent() {
         reduce(&mut s, DockIntent::TerminalActivity(note("  "))),
         Vec::<DockEffect>::new()
     );
+    // An unlisted terminal has no tab to badge or open:
+    // no toast for it either, and a listed one's notify
+    // carries the canonical id, not the padded spelling.
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note("ghost"))),
+        Vec::<DockEffect>::new()
+    );
+    assert_eq!(
+        reduce(&mut s, DockIntent::TerminalActivity(note(" t1 "))),
+        vec![DockEffect::NotifyTerminal {
+            terminal_id: "t1".into(),
+            badge: TerminalBadge::Failed
+        }]
+    );
 }
 
 #[test]

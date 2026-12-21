@@ -381,6 +381,95 @@ fn async_state_joined_custom_wins_and_incomplete_is_none() {
 }
 
 #[test]
+fn restore_and_record_copy_skip_blank_values() {
+    use koko_protocol::requests::{AsyncQuestion, AsyncQuestionRequest};
+    // Blank picks restore nothing, a custom note repeating
+    // a pick is one value, and a whitespace-only question
+    // falls back to its id instead of `For "": …`.
+    let questions = vec![
+        UserInputQuestion {
+            id: "Layout?".into(),
+            question: "  ".into(),
+            options: vec![UserInputOption {
+                label: "Grid".into(),
+                ..Default::default()
+            }],
+            allow_custom: true,
+            multi_select: true,
+            ..Default::default()
+        },
+        UserInputQuestion {
+            id: "Tone?".into(),
+            question: "Tone?".into(),
+            options: vec![UserInputOption {
+                label: "  ".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    ];
+    let mut state = QuestionState::new(&questions);
+    state.touched = vec![true, true];
+    state.picked[0] = vec![" Grid ".into(), "  ".into()];
+    state.custom[0] = "Grid".into();
+    state.picked[1] = vec!["  ".into()];
+    assert_eq!(
+        question_restore_lines(&questions, &state),
+        ["For \u{201c}Layout?\u{201d}: Grid"]
+    );
+
+    // Async: a blank pick restores nothing, a padded pick
+    // joins and restores trimmed, a blank title is generic.
+    let async_request = AsyncQuestionRequest {
+        id: "r1".into(),
+        questions: vec![AsyncQuestion {
+            title: " ".into(),
+            options: vec!["Yes".into()],
+        }],
+    };
+    let mut async_state = AsyncState::new(&async_request);
+    async_state.touched[0] = true;
+    async_state.picked[0] = Some("  ".into());
+    assert_eq!(async_restore_lines(&async_request, &async_state).len(), 0);
+    async_state.picked[0] = Some(" Yes ".into());
+    assert_eq!(
+        async_state.joined(&async_request),
+        Some(vec!["Yes".to_string()])
+    );
+    assert_eq!(
+        async_restore_lines(&async_request, &async_state),
+        ["For \u{201c}Question\u{201d}: Yes"]
+    );
+
+    // Record copy: whitespace summary/tool/title name
+    // nothing and fall through instead of trailing blanks.
+    let mut req = request("  ", serde_json::json!({}));
+    req.summary = "   ".into();
+    assert_eq!(
+        record_text(&req, None, ApprovalOrigin::Manual, None),
+        "Waiting to approve the tool"
+    );
+    req.tool_name = " Bash ".into();
+    assert_eq!(
+        record_text(
+            &req,
+            Some(&ApprovalDecision::AllowOnce),
+            ApprovalOrigin::Manual,
+            None
+        ),
+        "Approved Bash"
+    );
+    let answerer = koko_protocol::requests::RequestAnswerer {
+        thread_id: "t1".into(),
+        title: "  ".into(),
+    };
+    assert_eq!(
+        record_text(&req, None, ApprovalOrigin::Manual, Some(&answerer)),
+        "Answered by an agent"
+    );
+}
+
+#[test]
 fn question_state_answered_edges() {
     let questions = vec![UserInputQuestion {
         id: "q".into(),

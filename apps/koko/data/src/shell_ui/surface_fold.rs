@@ -13,6 +13,12 @@ fn surface_generation_key(base: &str) -> &str {
     match base {
         "worktree.inspect" | "worktree.remove" => "worktree",
         "settings.integrations.changed" => "settings.integrations",
+        // The network status slot paints from the status
+        // fetch and from every network mutation's answer:
+        // whichever was asked later supersedes the rest,
+        // so an older answer cannot repaint the machines
+        // (or clear a code shown since) over the newer.
+        "settings.network.changed" => "settings.network.status",
         "settings.daemon_update.status"
         | "settings.daemon_update.check"
         | "settings.daemon_update.run" => "settings.daemon_update",
@@ -476,7 +482,14 @@ impl Koko {
                         crate::dedupe_by_id(summary.buckets, |bucket| &mut bucket.key);
                 }
             }
-            "usage.limits" | "usage.limits.changed" => {
+            "usage.limits" => {
+                self.shell.usage.limits = result.clone();
+            }
+            "usage.limits.changed" => {
+                // The push is newer than any limits fetch
+                // still in flight: its answer must not
+                // repaint the older limits over the push.
+                self.invalidate_surface("usage.limits");
                 self.shell.usage.limits = result.clone();
             }
             "github.pr.create" => {

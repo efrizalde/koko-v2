@@ -191,7 +191,9 @@ impl AsyncState {
             } else if let Some(Some(pick)) = self.picked.get(i)
                 && !pick.trim().is_empty()
             {
-                out.push(pick.clone());
+                // Padding is not part of the answer, like the
+                // custom text above.
+                out.push(pick.trim().to_string());
             } else {
                 return None;
             }
@@ -229,22 +231,32 @@ pub fn question_restore_lines(
             if question.secret || !state.touched.get(i).copied().unwrap_or(false) {
                 return None;
             }
-            let mut values = state.picked.get(i).cloned().unwrap_or_default();
-            let custom = state
-                .custom
+            // Blank picks restore nothing (a blank label is
+            // no answer, as `answered` already reads it), and
+            // a custom note repeating a pick is one value.
+            let mut values: Vec<String> = Vec::new();
+            for value in state
+                .picked
                 .get(i)
-                .map_or_default(|text| text.trim().to_string());
-            if !custom.is_empty() {
-                values.push(custom);
+                .into_iter()
+                .flatten()
+                .map(|label| label.trim().to_string())
+                .chain(state.custom.get(i).map(|text| text.trim().to_string()))
+            {
+                if !value.is_empty() && !values.contains(&value) {
+                    values.push(value);
+                }
             }
             if values.is_empty() {
                 return None;
             }
-            let title = if question.question.is_empty() {
-                &question.id
-            } else {
-                &question.question
-            };
+            // A whitespace-only question names nothing; fall
+            // back to the id, then to a generic title, rather
+            // than restoring `For "": …`.
+            let title = [question.question.as_str(), question.id.as_str()]
+                .into_iter()
+                .find(|title| !title.trim().is_empty())
+                .unwrap_or("Question");
             Some(reply_in_chat_message(title, &values.join(", ")))
         })
         .collect()
@@ -267,11 +279,22 @@ pub fn async_restore_lines(request: &AsyncQuestionRequest, state: &AsyncState) -
                 .get(i)
                 .map_or_default(|text| text.trim().to_string());
             let value = if custom.is_empty() {
-                state.picked.get(i).cloned().flatten()?
+                // A blank pick is no answer to restore.
+                let pick = state.picked.get(i).cloned().flatten()?;
+                let pick = pick.trim().to_string();
+                if pick.is_empty() {
+                    return None;
+                }
+                pick
             } else {
                 custom
             };
-            Some(reply_in_chat_message(&question.title, &value))
+            let title = if question.title.trim().is_empty() {
+                "Question"
+            } else {
+                &question.title
+            };
+            Some(reply_in_chat_message(title, &value))
         })
         .collect()
 }
@@ -324,10 +347,10 @@ pub fn record_text(
 ) -> String {
     let kind = card_kind(request);
     if let Some(answerer) = answered_by {
-        let title = if answerer.title.is_empty() {
-            "an agent"
-        } else {
-            &answerer.title
+        // A whitespace-only title names no agent either.
+        let title = match answerer.title.trim() {
+            "" => "an agent",
+            trimmed => trimmed,
         };
         return format!("Answered by {title}");
     }
@@ -371,11 +394,16 @@ pub fn record_text(
 }
 
 fn summary_or_tool(request: &ApprovalRequest) -> String {
-    if request.summary.is_empty() {
-        request.tool_name.clone()
-    } else {
-        request.summary.clone()
+    // Whitespace-only copy names nothing: fall through to
+    // the tool, then to a generic noun, instead of a record
+    // line ending in blanks ("Approved   ").
+    for candidate in [&request.summary, &request.tool_name] {
+        let candidate = candidate.trim();
+        if !candidate.is_empty() {
+            return candidate.to_string();
+        }
     }
+    "the tool".to_string()
 }
 
 /// Composer placeholder while a request is pending (reference

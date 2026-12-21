@@ -93,8 +93,9 @@ impl Koko {
 
     /// Refreshes the spaces list.
     pub fn shell_refresh_spaces(&mut self) -> Vec<String> {
+        let tag = self.tagged_surface("spaces.list");
         self.link
-            .surface_call("spaces.list", methods::spaces::LIST, json!({}))
+            .surface_call(&tag, methods::spaces::LIST, json!({}))
             .send
     }
 
@@ -144,9 +145,10 @@ impl Koko {
     /// On-connect shell fetches (spaces + machines).
     pub fn shell_on_connected(&mut self) -> Vec<String> {
         let mut frames = self.shell_refresh_spaces();
+        let tag = self.tagged_surface("network.status");
         frames.extend(
             self.link
-                .surface_call("network.status", methods::network::STATUS, json!({}))
+                .surface_call(&tag, methods::network::STATUS, json!({}))
                 .send,
         );
         frames

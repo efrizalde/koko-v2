@@ -57,7 +57,7 @@ impl Transport {
         let (ws, _response) = tokio_tungstenite::connect_async(request)
             .await
             .map_err(|e| {
-                if e.to_string().contains("401") {
+                if is_auth_rejection(&e) {
                     ClientError::AuthFailed("daemon rejected the credential (401)".to_string())
                 } else {
                     ClientError::Unreachable {
@@ -196,6 +196,19 @@ impl Transport {
             }
         }
     }
+}
+
+/// Whether a connect failure is the daemon rejecting the
+/// credential at upgrade. The status decides, not the
+/// error text: a 403 page (or an I/O error) merely
+/// mentioning 401 — a port, a byte count — is unreachable,
+/// not an auth verdict the pairing flow should act on.
+fn is_auth_rejection(error: &tokio_tungstenite::tungstenite::Error) -> bool {
+    matches!(
+        error,
+        tokio_tungstenite::tungstenite::Error::Http(response)
+            if response.status().as_u16() == 401
+    )
 }
 
 /// Fans one notification out to subscribers. Having no
@@ -501,6 +514,28 @@ mod tests {
         ));
         assert_eq!(transport.pending.lock().await.len(), 0);
         assert!(out_rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn auth_rejection_is_the_status_not_the_error_text() {
+        use tokio_tungstenite::tungstenite::Error;
+        use tokio_tungstenite::tungstenite::http::Response;
+        let http = |status: u16, body: &str| {
+            Error::Http(Box::new(
+                Response::builder()
+                    .status(status)
+                    .body(Some(body.as_bytes().to_vec()))
+                    .unwrap(),
+            ))
+        };
+        assert!(is_auth_rejection(&http(401, "")));
+        // A 403 page mentioning 401 (or an I/O error naming
+        // port 4013) is unreachable, not a pairing verdict.
+        assert!(!is_auth_rejection(&http(403, "see error 401")));
+        assert!(!is_auth_rejection(&Error::Io(std::io::Error::new(
+            std::io::ErrorKind::ConnectionRefused,
+            "connect 127.0.0.1:4013 refused",
+        ))));
     }
 
     #[tokio::test]

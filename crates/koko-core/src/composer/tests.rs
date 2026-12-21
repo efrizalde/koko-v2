@@ -1830,6 +1830,10 @@ fn stash_preview_fallbacks_truncate_like_text() {
     let preview = entry(&"x".repeat(81), Vec::new()).preview();
     assert_eq!(preview.chars().count(), 80);
     assert!(preview.ends_with('\u{2026}'));
+    // A cut landing just after a space puts the ellipsis
+    // after the word, not after a trailing blank.
+    let preview = entry(&format!("{} more words here", "x".repeat(78)), Vec::new()).preview();
+    assert_eq!(preview, format!("{}\u{2026}", "x".repeat(78)));
     // Nothing to show at all.
     assert_eq!(entry(" \n ", Vec::new()).preview(), "Empty prompt");
     assert_eq!(stash_list_label(0), "Stashed prompts");

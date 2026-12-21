@@ -331,7 +331,15 @@ pub fn loaded_seq_range(blocks: &[Block]) -> Option<(i64, i64)> {
 }
 
 fn fold_char(ch: char) -> char {
-    ch.to_lowercase().next().unwrap_or(ch)
+    // Lowercasing alone leaves final sigma and the micro
+    // sign distinct from the letters they fold to in
+    // caseless matching: `Σ` lowercases to `σ`, never `ς`,
+    // and `Μ` to `μ`, never `µ`.
+    match ch {
+        '\u{3c2}' => '\u{3c3}',
+        '\u{b5}' => '\u{3bc}',
+        _ => ch.to_lowercase().next().unwrap_or(ch),
+    }
 }
 
 fn chars_match(a: char, b: char, case: CaseSensitivity) -> bool {
@@ -745,6 +753,31 @@ mod tests {
         assert_eq!(
             highlight_ranges("abcab", "abc", CaseSensitivity::Sensitive),
             vec![(0, 3)]
+        );
+    }
+
+    #[test]
+    fn highlight_fold_unifies_final_sigma_and_micro_sign() {
+        // `Σ` lowercases to `σ`, so a plain lowercase fold
+        // never matches word-final `ς`; caseless matching
+        // treats them as one letter, both ways round. The
+        // micro sign folds to Greek mu the same way.
+        assert_eq!(
+            highlight_ranges("ΟΔΟΣ", "οδος", CaseSensitivity::Insensitive),
+            vec![(0, 4)]
+        );
+        assert_eq!(
+            highlight_ranges("οδος", "ΟΔΟΣ", CaseSensitivity::Insensitive),
+            vec![(0, 4)]
+        );
+        assert_eq!(
+            highlight_ranges("5 \u{b5}m", "\u{3bc}", CaseSensitivity::Insensitive),
+            vec![(2, 3)]
+        );
+        // Sensitive matching still tells them apart.
+        assert_eq!(
+            highlight_ranges("οδος", "οδοσ", CaseSensitivity::Sensitive),
+            Vec::new()
         );
     }
 

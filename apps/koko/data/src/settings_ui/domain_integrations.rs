@@ -114,7 +114,7 @@ impl Koko {
             }
             "skillsCopy" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.skills",
                         "skills.copy",
@@ -125,7 +125,7 @@ impl Koko {
             }
             "skillsCopyMissing" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.skills",
                         "skills.copy",
@@ -154,7 +154,7 @@ impl Koko {
             }
             "pluginsCopy" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.plugins",
                         "plugins.copy",
@@ -210,7 +210,7 @@ impl Koko {
                         "accessibility" | "screen-recording" | "grant" | "install"
                     )
                 }) {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.computer.changed",
                         "computer.setup",
@@ -256,7 +256,7 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.computer.changed",
                     "computer.notes.set",
@@ -286,7 +286,7 @@ impl Koko {
                     &format!("Deleted the notes on {app}"),
                     "Undo",
                 );
-                self.surface_call(
+                self.surface_call_tagged(
                     store,
                     "settings.computer.changed",
                     "computer.notes.set",
@@ -296,7 +296,7 @@ impl Koko {
             }
             "computerNoteUndo" => {
                 if let Some(note) = self.settings_page.deleted_note.take() {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "settings.computer.changed",
                         "computer.notes.set",

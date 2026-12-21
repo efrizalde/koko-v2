@@ -48,13 +48,13 @@ impl Koko {
 
     /// Fetches providers + accounts for the tiles.
     pub fn onboarding_detect(&mut self, store: &mut Store) {
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "onboarding.providers",
             methods::providers::LIST,
             json!({}),
         );
-        self.surface_call(
+        self.surface_call_tagged(
             store,
             "onboarding.accounts",
             methods::providers::ACCOUNTS_LIST,
