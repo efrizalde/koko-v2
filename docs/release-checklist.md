@@ -1,8 +1,36 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `5a2bb2f`
+State at 2026-12-21, integration HEAD `dbf142f`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 110 merged at `b2f3312` — docs82 `636d81c`,
+tests94 `e8f11b8` (tray edits and composer load
+race settle; data 949->958 tests),
+testscore84 `059fd63` (mask opaque URL usernames
+and passcommand env echoes),
+quality53 `c7f5853` (quoted-text silent passes
+closed; test-scripts 1477/1477);
+transcript-parity2 merged at `dbf142f` —
+`0ec03d9` (column offset, prose baseline, footer
+ink, rail) + `242b0e9` (seed previous turn the
+reference frames); transcript recapture still
+owed after it (last seeded 90.21/90.11
+light/dark pre-parity2, MVP 50858931699);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker recapture still owed;
+model-picker seeded 91.22 light / 91.64 dark
+pre-picker-parity (MVP 50858931699);
+CI run 50904597736 in progress at `dbf142f`
+at audit time, result not claimed; prior CI
+run 50902392374 success all 10 jobs at
+`b2f3312`; CI run 50895748941 at `5a2bb2f`
+ended 9/10 success, macos cancelled
+(superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 109 merged at `5a2bb2f` — docs81 `c4b26ae`,
 tests93 `79627a7` (composer sends killed by a
 socket drop settle: draft create, plain send, and
