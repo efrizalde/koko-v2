@@ -4555,7 +4555,10 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(&text), text, "{text}");
         }
+    }
 
+    #[test]
+    fn structured_credential_formats_mask_more() {
         // Google refresh token; fractions and paths stay.
         let refresh = "1//0gAbCdEfGhIjKlMnOpQrStUvWx";
         assert_eq!(
