@@ -545,6 +545,18 @@ impl SessionsDialog {
             .map(str::trim)
             .filter(|cursor| !cursor.is_empty())?
             .to_string();
+        // The cursor that led here is already on the stack:
+        // advancing again before a load replaces it (double
+        // click, or a daemon repeating its cursor) would
+        // push the same page twice and strand Previous on
+        // it. A repeated cursor names no further page.
+        if self
+            .cursor_stack
+            .last()
+            .is_some_and(|top| top.as_deref().map(str::trim) == Some(cursor.as_str()))
+        {
+            return None;
+        }
         self.cursor_stack.push(Some(cursor.clone()));
         Some(cursor)
     }
@@ -1053,6 +1065,25 @@ mod tests {
         assert_eq!(dialog.previous_page(), Some(None));
         // Back on page one, Next offers c2 (the cursor that
         // first led to page two), never the stale c3.
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+    }
+
+    #[test]
+    fn next_page_refuses_the_cursor_already_on_the_stack() {
+        // Advancing again before a load replaces the cursor
+        // (double click, repeated daemon cursor) must not
+        // push the same page twice.
+        let mut dialog = SessionsDialog::default();
+        dialog.set_rows(Vec::new(), Some("c2".to_string()));
+        assert_eq!(dialog.next_page().as_deref(), Some("c2"));
+        assert_eq!(dialog.next_page(), None);
+        assert_eq!(dialog.cursor_stack.len(), 1);
+        // A load repeating the same cursor names no further
+        // page either; Previous still returns to page one,
+        // and Next then offers c2 again.
+        dialog.set_rows(Vec::new(), Some("c2".to_string()));
+        assert_eq!(dialog.next_page(), None);
+        assert_eq!(dialog.previous_page(), Some(None));
         assert_eq!(dialog.next_page().as_deref(), Some("c2"));
     }
 

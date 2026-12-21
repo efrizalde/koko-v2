@@ -85,7 +85,18 @@ pub fn graph_rows(entries: &[GitLogEntry]) -> Vec<GraphRow> {
                 outgoing: clamp(&e.outgoing),
                 lane_count,
                 is_head: e.is_head,
-                is_merge: e.parents.len() > 1,
+                // A merge has two distinct parents: the same
+                // parent listed twice (any padding), or a
+                // blank one, is still one parent.
+                is_merge: {
+                    let mut parents: Vec<&str> = Vec::new();
+                    for parent in e.parents.iter().map(|parent| parent.trim()) {
+                        if !parent.is_empty() && !parents.contains(&parent) {
+                            parents.push(parent);
+                        }
+                    }
+                    parents.len() > 1
+                },
             }
         })
         .collect()

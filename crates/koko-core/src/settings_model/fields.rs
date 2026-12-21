@@ -30,14 +30,18 @@ pub const SHARED_FIELDS: [&str; 15] = [
 /// dynamic `providers.{kind}.model`).
 #[must_use]
 pub fn is_shared_field(path: &str) -> bool {
-    if SHARED_FIELDS.contains(&path) {
-        return true;
+    // Padding around a segment is not part of the path,
+    // like the settings document's own path reads.
+    let mut parts = path.split('.').map(str::trim);
+    match parts.next() {
+        Some("providers") => {
+            parts.next().is_some_and(|kind| !kind.is_empty())
+                && parts.next() == Some("model")
+                && parts.next().is_none()
+        }
+        Some(field) => parts.next().is_none() && SHARED_FIELDS.contains(&field),
+        None => false,
     }
-    let mut parts = path.split('.');
-    matches!(parts.next(), Some("providers"))
-        && parts.next().is_some_and(|kind| !kind.trim().is_empty())
-        && parts.next() == Some("model")
-        && parts.next().is_none()
 }
 
 /// One machine's value for a shared field.

@@ -183,22 +183,33 @@ impl OnboardingFlow {
 
     /// Advances one scene.
     pub fn advance(&mut self) {
-        if let Some(next) = self.scene.next() {
+        // A finished flow is settled: a stray advance (a
+        // queued click landing after finish) must not move
+        // the scene the marker was written for.
+        if self.finished.is_none()
+            && let Some(next) = self.scene.next()
+        {
             self.scene = next;
         }
     }
 
     /// Goes back one scene.
     pub fn go_back(&mut self) {
-        if let Some(back) = self.scene.back() {
+        if self.finished.is_none()
+            && let Some(back) = self.scene.back()
+        {
             self.scene = back;
         }
     }
 
     /// Finishes: the marker is written and the latch releases.
+    /// The first finish wins; a second one (double submit)
+    /// must not rewrite how onboarding ended.
     pub fn finish(&mut self, kind: OnboardingFinish) {
-        self.finished = Some(kind);
-        self.latched = false;
+        if self.finished.is_none() {
+            self.finished = Some(kind);
+            self.latched = false;
+        }
     }
 }
 
@@ -692,6 +703,14 @@ mod tests {
             Some("Agents \u{b7} 1 of 3")
         );
         flow.finish(OnboardingFinish::Later);
+        assert!(!flow.latched);
+        // A finished flow is settled: stray navigation and a
+        // second finish change nothing.
+        flow.advance();
+        flow.go_back();
+        flow.finish(OnboardingFinish::Built);
+        assert_eq!(flow.scene, OnboardingScene::Agents);
+        assert_eq!(flow.finished, Some(OnboardingFinish::Later));
         assert!(!flow.latched);
     }
 

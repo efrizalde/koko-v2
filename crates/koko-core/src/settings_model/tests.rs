@@ -923,4 +923,21 @@ fn store_blank_kinds_servers_and_path_segments_name_nothing() {
     assert_eq!(settings_value_at(store.current(), "future. .flag"), None);
     assert!(!is_shared_field("providers. .model"));
     assert!(is_shared_field("providers.codex.model"));
+    // Padding around a segment is not part of the key,
+    // read, write, or shared-field classification.
+    assert!(
+        store
+            .apply_patch(" future . nested . flag ", json!(true))
+            .is_ok()
+    );
+    assert_eq!(
+        settings_value_at(store.current(), "future.nested.flag"),
+        Some(json!(true))
+    );
+    assert_eq!(
+        settings_value_at(store.current(), " future . nested . flag "),
+        Some(json!(true))
+    );
+    assert!(is_shared_field(" providers . codex . model "));
+    assert!(is_shared_field(" notifications "));
 }

@@ -262,10 +262,14 @@ impl SettingsStore {
 }
 
 fn set_json_path(document: &mut Value, path: &str, value: Value) -> Option<()> {
-    let mut segments = path.split('.').peekable();
+    // Padding around a segment is not part of the key,
+    // like the protocol document's `set_path`: a padded
+    // patch must not write padded keys into the extras
+    // that ride back to the daemon.
+    let mut segments = path.split('.').map(str::trim).peekable();
     let mut cursor = document;
     while let Some(segment) = segments.next() {
-        if segment.trim().is_empty() {
+        if segment.is_empty() {
             return None;
         }
         if segments.peek().is_none() {
@@ -297,8 +301,8 @@ fn set_json_path(document: &mut Value, path: &str, value: Value) -> Option<()> {
 pub fn settings_value_at(settings: &Settings, path: &str) -> Option<Value> {
     let document = serde_json::to_value(settings).ok()?;
     let mut cursor = &document;
-    for segment in path.split('.') {
-        if segment.trim().is_empty() {
+    for segment in path.split('.').map(str::trim) {
+        if segment.is_empty() {
             return None;
         }
         cursor = cursor.get(segment)?;

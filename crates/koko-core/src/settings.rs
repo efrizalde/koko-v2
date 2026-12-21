@@ -611,12 +611,17 @@ pub fn usage_row_caption(row: &UsageRow) -> String {
 /// machines are stale (named, never silently dropped).
 #[must_use]
 pub fn stale_machines(result: &UsageSummaryResult) -> Vec<&str> {
-    result
-        .machines
-        .iter()
-        .filter(|m| m.stale || !m.reachable)
-        .map(|m| m.name.as_str())
-        .collect()
+    // One machine named twice (any padding) is named once,
+    // and a blank name names nothing: the caption joining
+    // these must not carry "" or a repeated machine.
+    let mut out: Vec<&str> = Vec::new();
+    for machine in result.machines.iter().filter(|m| m.stale || !m.reachable) {
+        let name = machine.name.trim();
+        if !name.is_empty() && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
 }
 
 // ---- accounts projection ----
@@ -715,6 +720,17 @@ mod tests {
             stale_machines(&UsageSummaryResult::default()),
             [] as [&str; 0]
         );
+        // A machine listed twice (any padding) is named
+        // once; a blank name names nothing.
+        let dup: UsageSummaryResult = serde_json::from_value(json!({
+            "machines": [
+                { "machine_id": "m2", "name": " desk ", "reachable": true, "stale": true },
+                { "machine_id": "m2b", "name": "desk", "reachable": false },
+                { "machine_id": "m4", "name": "  ", "reachable": false }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(stale_machines(&dup), ["desk"]);
     }
 
     #[test]

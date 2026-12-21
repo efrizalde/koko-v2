@@ -814,6 +814,11 @@ fn graph_clamps_extreme_lane_geometry() {
     single.hash = "éééééééééé".to_string();
     let rows = graph_rows(&[single]);
     assert!(!rows[0].is_merge);
+    // The same parent twice (any padding) plus a blank one
+    // is still one parent, not a merge.
+    let mut dup = entry(0, 1);
+    dup.parents = vec!["a".into(), " a ".into(), "  ".into()];
+    assert!(!graph_rows(&[dup])[0].is_merge);
     assert_eq!(rows[0].short_hash, "éééééééé");
     // Glyph strip: blank lanes keep their slot (leading
     // blanks included), outgoing-only lanes rule, and the
