@@ -576,6 +576,22 @@ scripts slice still in flight, not merged; device
 test still zero, single-file `koko.exe` and
 unsigned installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at `4a90978` (round 90
+merged — docs62 `9947056`, tests74 `16936d5` dead
+archive/merge/exit/revert answers fold, data 831
+tests; testscore64 `bf17019` walrus/annotation/
+object/xml privacy leaks and cli auth, core 619
+tests; CI run 50750083976 success 10/10; MVP run
+50748380465 in progress at audit start, no result
+claimed; latest seeded Geist numbers unchanged —
+sidebar 94.65% / 94.58%, transcript 85.48% /
+85.40% (~85.5%, largest parity gap), composer
+93.45% / 93.57%, model-picker 90.45% / 91.34%
+light/dark, no parity claim, nothing re-captured;
+quality40 scripts slice still dirty/in flight, not
+merged; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested,
+not release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

@@ -1,7 +1,19 @@
 # Exact 3 data layer
 
-State as of 2026-12-21 at integration HEAD `e4cd8d1`
-(CI run 50746263147 success 10/10;
+State as of 2026-12-21 at integration HEAD `4a90978`
+(CI run 50750083976 success 10/10;
+round 90 merged at `4a90978` — docs62 `9947056`,
+tests74 `16936d5` (dead archive/merge/exit/revert
+answers fold; data 831 tests), testscore64
+`bf17019` (walrus/annotation/object/xml privacy
+leaks, cli auth; core 619 tests); MVP run
+50748380465 in progress at audit start, no result
+claimed; quality40 scripts slice still dirty/in
+flight, not merged; transcript ~85.5% remains the
+largest parity gap; honest estimate ~89-90%, not
+verified 90++, not release-ready, single-file
+`koko.exe` + unsigned installer device-untested
+by Grope (device test zero);
 round 89 merged at `e4cd8d1` — docs61 `75ea4b3`,
 tests73 `e3aace6` (PR detail scoped by project,
 dead `machines.info` call dropped, superseding the
