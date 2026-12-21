@@ -308,10 +308,18 @@ fn stale_usage_limits_drop_behind_fetch_and_push() {
     koko.shell_on_surface_failed(&Store::default(), "usage.limits#1", "boom");
     assert!(koko.shell.usage.loading);
     assert!(koko.shell.usage.error.is_empty());
-    koko.shell_on_surface(&store, "usage.limits#1", &json!({"providers": ["old"]}));
+    koko.shell_on_surface(
+        &store,
+        "usage.limits#1",
+        &json!({"providers": [{"provider": "old"}]}),
+    );
     assert!(koko.shell.usage.limits.is_null());
-    koko.shell_on_surface(&store, "usage.limits#2", &json!({"providers": ["new"]}));
-    assert_eq!(koko.shell.usage.limits["providers"][0], "new");
+    koko.shell_on_surface(
+        &store,
+        "usage.limits#2",
+        &json!({"providers": [{"provider": "new"}]}),
+    );
+    assert_eq!(koko.shell.usage.limits["providers"][0]["provider"], "new");
 
     // The changed push is newer than the fetch still in
     // flight: the fetch answer drops behind it, in the
@@ -320,10 +328,14 @@ fn stale_usage_limits_drop_behind_fetch_and_push() {
     koko.shell_on_surface(
         &store,
         "usage.limits.changed",
-        &json!({"providers": ["push"]}),
+        &json!({"providers": [{"provider": "push"}]}),
     );
-    koko.shell_on_surface(&store, "usage.limits#3", &json!({"providers": ["old"]}));
-    assert_eq!(koko.shell.usage.limits["providers"][0], "push");
+    koko.shell_on_surface(
+        &store,
+        "usage.limits#3",
+        &json!({"providers": [{"provider": "old"}]}),
+    );
+    assert_eq!(koko.shell.usage.limits["providers"][0]["provider"], "push");
     koko.settings_panel.loading = true;
     koko.fold_settings(&LinkEvent::Surface {
         tag: "usage.limits#3".to_string(),

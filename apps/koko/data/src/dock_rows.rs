@@ -445,20 +445,36 @@ impl Koko {
         let mut frames = Vec::new();
         // A daemon preview request opens the shell dock preview tab,
         // not just core dock state.
-        if let LinkEvent::PreviewOpenRequested(note) = event {
+        // A preview asked for another thread (or naming
+        // no target) must not hijack the open dock: the
+        // shell tab opened regardless, and the core intent
+        // below folded into the current dock the same way.
+        let preview_here = match event {
+            LinkEvent::PreviewOpenRequested(note) => {
+                !note.target.trim().is_empty()
+                    && self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &note.thread_id))
+            }
+            _ => true,
+        };
+        if preview_here && let LinkEvent::PreviewOpenRequested(note) = event {
             let title = note
                 .title
-                .clone()
+                .as_deref()
+                .map(str::trim)
                 .filter(|t| !t.is_empty())
-                .unwrap_or_else(|| "Preview".to_string());
+                .unwrap_or("Preview")
+                .to_string();
             frames.extend(self.shell_dock_open_tab(
                 shell_ui::TabKind::Preview,
                 title,
-                note.target.clone(),
+                note.target.trim().to_string(),
             ));
         }
         self.dock_switch();
-        if let Some((key, intent)) = dock::dock_intent(event) {
+        if preview_here && let Some((key, intent)) = dock::dock_intent(event) {
             // Late result for a dock the person left: park it in
             // that dock instead of folding into the selected one.
             // Empty key = notification, folds into current dock.

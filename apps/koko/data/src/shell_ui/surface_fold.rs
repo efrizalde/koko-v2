@@ -880,14 +880,29 @@ impl Koko {
                 }
             }
             "usage.limits" => {
-                self.shell.usage.limits = result.clone();
+                // Any junk stored here wiped the cached
+                // limits to empty rows with no word: an
+                // unreadable answer settles like its
+                // failure fold, cache kept. (The settings
+                // panel already reads it this way.)
+                if koko_protocol::settings::UsageLimitsResult::deserialize(result).is_ok() {
+                    self.shell.usage.limits = result.clone();
+                } else {
+                    self.shell.usage.loading = false;
+                    self.shell.usage.error = "Unable to load usage limits.".to_string();
+                }
             }
             "usage.limits.changed" => {
                 // The push is newer than any limits fetch
                 // still in flight: its answer must not
                 // repaint the older limits over the push.
-                self.invalidate_surface("usage.limits");
-                self.shell.usage.limits = result.clone();
+                // An unreadable push is no newer word: it
+                // neither wipes the cache nor invalidates
+                // the fetch that could still answer.
+                if koko_protocol::settings::UsageLimitsResult::deserialize(result).is_ok() {
+                    self.invalidate_surface("usage.limits");
+                    self.shell.usage.limits = result.clone();
+                }
             }
             "github.pr.create" => {
                 self.shell.changes.pr_busy = false;
