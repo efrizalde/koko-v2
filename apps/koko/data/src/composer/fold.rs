@@ -78,12 +78,21 @@ impl Koko {
                 if let Some(message_id) = canonical_id(message_id) {
                     if *queued {
                         // Steer fell back to the queue: move the
-                        // pending bubble into the tray.
+                        // pending bubble into the tray. The
+                        // pending send names its thread: an
+                        // answer naming no (or another) thread
+                        // keyed the tray row where no surface
+                        // shows it, and the message vanished.
                         if let Some(send) = self.pending_sends.get(&message_id).cloned() {
                             self.pending_sends.remove(&message_id);
+                            let thread_id = if same_id(thread_id, &send.thread_id) {
+                                thread_id.trim().to_string()
+                            } else {
+                                send.thread_id.trim().to_string()
+                            };
                             self.composer.queue.upsert(QueuedMessage {
                                 id: message_id,
-                                thread_id: thread_id.trim().to_string(),
+                                thread_id,
                                 message: UserMessage { parts: send.parts },
                             });
                         }
@@ -372,14 +381,19 @@ impl Koko {
                 }
             }
             LinkEvent::WorkspaceProgress { progress } => {
-                // Progress for a create the person already
-                // settled is stale; done past total is a count
-                // the line must not claim.
-                let stale = self.composer.create_pending.as_ref().is_some_and(|create| {
-                    !progress.thread_id.trim().is_empty()
-                        && !same_id(&create.thread_id, &progress.thread_id)
-                });
-                if !stale {
+                // Progress paints only for the create still
+                // pending: with none (already settled, or
+                // never asked) or naming no/other thread,
+                // it hijacked the composer line with a
+                // workspace nobody is preparing, and no
+                // later fold cleared it. Done past total
+                // is a count the line must not claim.
+                let current = self
+                    .composer
+                    .create_pending
+                    .as_ref()
+                    .is_some_and(|create| same_id(&create.thread_id, &progress.thread_id));
+                if current {
                     self.composer.workspace_line = if progress.total > 0 {
                         format!(
                             "Preparing workspace… {} of {}",
@@ -392,8 +406,17 @@ impl Koko {
                     self.announce();
                 }
             }
-            LinkEvent::WorkspaceSkipped { .. } => {
-                self.composer.workspace_line.clear();
+            LinkEvent::WorkspaceSkipped { thread_id, .. } => {
+                // Another create's skip must not clear
+                // the pending create's progress line.
+                if self
+                    .composer
+                    .create_pending
+                    .as_ref()
+                    .is_none_or(|create| same_id(&create.thread_id, thread_id))
+                {
+                    self.composer.workspace_line.clear();
+                }
                 self.announce();
             }
             LinkEvent::Live { .. } => {
