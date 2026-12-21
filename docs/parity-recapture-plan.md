@@ -866,7 +866,25 @@ pre-picker-parity), transcript ~85.5% largest
 gap, picker re-capture owed after `d56d58e`;
 device test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
-estimate ~89-90%, not verified 90++)
+estimate ~89-90%, not verified 90++), and again at
+`e38ac02` (round 108 merged — docs80 `39e7198`,
+tests92 `c128fb1` edits during editor saves kept,
+data 943; testscore82 `4e266b2` mask stdin-piped
+echo secrets in more forms; picker-parity merged
+before that at `c212da2`; quality52 not landed;
+transcript parity still not re-captured after
+transcript-delta `373199a`; CI run 50887780394
+in progress at `e38ac02`, result not claimed;
+CI run 50880897834 success all 10 jobs at
+`c212da2`; MVP build 50858931699 success at
+`53d32d0`; latest seeded Geist numbers are still
+the pre-delta ones (sidebar ~94.6, transcript
+~85.5, composer ~93.5, model picker 91.22 light /
+91.64 dark pre-picker-parity), transcript ~85.5%
+largest gap, picker re-capture owed after
+`d56d58e`; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

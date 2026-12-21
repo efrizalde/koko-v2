@@ -1,8 +1,30 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `c212da2`
+State at 2026-12-21, integration HEAD `e38ac02`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 108 merged at `e38ac02` — docs80 `39e7198`,
+tests92 `c128fb1` (edits made during editor saves
+kept: dock autosave, M8 editor, commit draft;
+data 943 tests),
+testscore82 `4e266b2` (mask stdin-piped echo
+secrets in more forms);
+picker-parity merged before that at `c212da2`;
+quality52 not landed at `e38ac02`;
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap); model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699), re-capture owed;
+CI run 50887780394 in progress at `e38ac02`,
+result not claimed; CI run 50880897834 success
+all 10 jobs at `c212da2` (superseding the
+50880583602-pending note, itself success at
+`a0fdff3`); MVP build 50858931699 success at
+`53d32d0`; honest estimate ~89-90%, not
+verified 90++, not release-ready, single-file
+`koko.exe` + unsigned installer device-untested
+by Grope (device test zero);
 round 107 merged at `a0fdff3` — docs79 `4909fc9`,
 tests91 `70b88eb` (row, dock, and retry
 double-press mutation guards; data 935 tests),
