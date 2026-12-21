@@ -4,6 +4,19 @@ use serde::Deserialize;
 
 use crate::*;
 
+/// Parses a `pr.detail:<project>:<number>` base tag: the
+/// project segment must be canonical (a padded/blank one
+/// names no project whose cache the answer may fill) and
+/// the number a positive canonical spelling.
+fn pr_detail_tag(base: &str) -> Option<(String, u64)> {
+    let (project, number) = base.strip_prefix("pr.detail:")?.rsplit_once(':')?;
+    if !is_canonical_id(project) {
+        return None;
+    }
+    let parsed = number.parse::<u64>().ok()?;
+    (parsed > 0 && number == parsed.to_string()).then(|| (project.to_string(), parsed))
+}
+
 impl Koko {
     /// Folds link events; returns extra frames to send (refreshes).
     pub(crate) fn fold(&mut self, store: &mut Store, events: Vec<LinkEvent>) -> Vec<String> {
@@ -670,22 +683,30 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::Surface { tag, result } => {
-                    if let Some(number) = tag
-                        .strip_prefix("pr.detail:")
-                        .and_then(|n| n.parse::<u64>().ok())
-                    {
-                        if let Ok(detail) =
-                            koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
+                    // Generation-tagged asks fold only while
+                    // current: a superseded PR-detail or
+                    // visual-frame answer must not repaint
+                    // the older detail/frame URL (a frame
+                    // ticket may already be spent) over the
+                    // newer ask's.
+                    let base = self.surface_tag_current(&tag);
+                    if tag.starts_with("pr.detail:") {
+                        if let Some((project, number)) = base.as_deref().and_then(pr_detail_tag)
+                            && let Ok(detail) =
+                                koko_protocol::surfaces::PullRequestDetail::deserialize(&result)
                             && let Some(detail) = canonical_pr_detail(detail, number)
                         {
-                            self.pr_details.insert(number, detail);
+                            self.pr_details.insert((project, number), detail);
                         }
                         self.announce();
-                    } else if let Some(visual_id) =
-                        tag.strip_prefix("visual.frame:").and_then(canonical_id)
-                    {
-                        if let Ok(frame) =
-                            koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
+                    } else if tag.starts_with("visual.frame:") {
+                        let visual_id = base
+                            .as_deref()
+                            .and_then(|base| base.strip_prefix("visual.frame:"))
+                            .and_then(canonical_id);
+                        if let Some(visual_id) = visual_id
+                            && let Ok(frame) =
+                                koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
                             && let Ok(endpoint) = self.endpoint()
                         {
                             let base = daemon_http_base(&endpoint.ws_url);
@@ -714,6 +735,9 @@ impl Koko {
                         self.announce();
                     } else if tag.starts_with("secrets.")
                         || tag == crate::requests::LOGIN_HANDOFF_TAG
+                        || tag
+                            .strip_prefix(crate::requests::LOGIN_HANDOFF_TAG)
+                            .is_some_and(|rest| rest.starts_with('#'))
                     {
                         self.requests_on_surface(&tag, &result);
                     } else if tag.starts_with("settings.") {
@@ -726,16 +750,24 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SurfaceFailed { tag, message } => {
-                    if let Some(number) = tag
-                        .strip_prefix("pr.detail:")
-                        .and_then(|n| n.parse::<u64>().ok())
+                    if let Some(key) = self
+                        .surface_tag_current(&tag)
+                        .as_deref()
+                        .and_then(pr_detail_tag)
                     {
                         // A failed detail fetch must not mark
                         // the PR requested forever: the next
-                        // transcript fold retries it.
-                        self.pr_requested.remove(&number);
+                        // transcript fold retries it. A stale
+                        // failure clears nothing: the retry it
+                        // was superseded by is still in flight.
+                        self.pr_requested.remove(&key);
                     }
-                    if tag.starts_with("secrets.") || tag == crate::requests::LOGIN_HANDOFF_TAG {
+                    if tag.starts_with("secrets.")
+                        || tag == crate::requests::LOGIN_HANDOFF_TAG
+                        || tag
+                            .strip_prefix(crate::requests::LOGIN_HANDOFF_TAG)
+                            .is_some_and(|rest| rest.starts_with('#'))
+                    {
                         self.requests_on_surface_failed(&tag, &message);
                     } else if tag.starts_with("settings.") {
                         self.settings_surface_failed(store, &tag, &message);

@@ -427,10 +427,13 @@ pub struct Koko {
     settings_page: settings_ui::SettingsUi,
     /// Onboarding state (M5).
     onboarding: onboarding_ui::OnboardingUi,
-    /// Fetched PR details by number (M5).
-    pr_details: std::collections::HashMap<u64, koko_protocol::surfaces::PullRequestDetail>,
-    /// PR numbers with a detail fetch in flight or done.
-    pr_requested: std::collections::HashSet<u64>,
+    /// Fetched PR details by (project, number): the same
+    /// number in another project is a different PR (M5).
+    pr_details:
+        std::collections::HashMap<(String, u64), koko_protocol::surfaces::PullRequestDetail>,
+    /// (Project, number) pairs with a detail fetch in
+    /// flight or done.
+    pr_requested: std::collections::HashSet<(String, u64)>,
     /// Visual frame URLs by visual id (M5).
     visual_urls: std::collections::HashMap<String, String>,
     /// Settings/usage/privacy panel state (M6).

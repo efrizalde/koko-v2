@@ -394,10 +394,15 @@ impl Koko {
                         if let Some(thread_id) = self.selected_id.clone()
                             && is_canonical_id(&params)
                         {
+                            // Generation-tagged per visual: a
+                            // re-open supersedes the earlier
+                            // frame ask, whose late (possibly
+                            // spent-ticket) URL drops.
+                            let tag = self.tagged_surface(&format!("visual.frame:{params}"));
                             frames.extend(
                                 self.link
                                     .surface_call(
-                                        &format!("visual.frame:{params}"),
+                                        &tag,
                                         koko_protocol::methods::threads::VISUALS_FRAME,
                                         json!({ "thread_id": thread_id, "visual_id": params }),
                                     )

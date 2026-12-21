@@ -198,8 +198,11 @@ fn transcript_value_pr_detail_replaces_marker_row_wholesale() {
     assert_eq!(row.detail, "efrizalde/koko");
     assert_eq!(row.extra, "https://example.com/pr/7");
 
+    koko.threads = vec![
+        serde_json::from_value(json!({"id": "t1", "project_id": "p1", "title": "T"})).unwrap(),
+    ];
     koko.pr_details.insert(
-        7,
+        ("p1".to_string(), 7),
         serde_json::from_value(json!({
             "number": 7, "title": "Fix parser", "state": "merged",
             "url": "https://example.com/pr/7"

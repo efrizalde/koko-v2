@@ -124,6 +124,24 @@ impl Koko {
         frames
     }
 
+    /// The project the open transcript belongs to: its own
+    /// thread's, never whichever thread is selected now (a
+    /// PR number names a different PR in another project).
+    pub(crate) fn transcript_project_id(&self) -> Option<String> {
+        let thread_id = &self.transcript.as_ref()?.thread_id;
+        let thread = self
+            .threads
+            .iter()
+            .find(|thread| crate::same_id(&thread.id, thread_id))
+            .or_else(|| {
+                self.shell
+                    .archived_selected
+                    .as_ref()
+                    .filter(|thread| crate::same_id(&thread.id, thread_id))
+            })?;
+        crate::canonical_id(&thread.project_id)
+    }
+
     /// Fetches `github.pr.detail` for PR markers lacking one.
     pub(crate) fn request_pr_details(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
@@ -135,28 +153,39 @@ impl Koko {
         let Some(state) = &self.transcript else {
             return frames;
         };
-        let project_id = self
-            .selected_thread()
-            .map(|thread| thread.project_id.clone())
-            .unwrap_or_default();
+        // No known project, no ask: an empty `project_id`
+        // fetched some other repo's PR under this number
+        // and cached it there. Unmarked, so the fold that
+        // lands the thread list retries with the project.
+        let Some(project_id) = self.transcript_project_id() else {
+            return frames;
+        };
         let mut numbers: Vec<u64> = Vec::new();
         for block in &state.blocks {
             if let Block::Marker {
                 kind: koko_core::transcript::MarkerKind::PullRequest { link },
                 ..
             } = block
+                && link.number > 0
                 && !numbers.contains(&link.number)
-                && !self.pr_requested.contains(&link.number)
+                && !self
+                    .pr_requested
+                    .contains(&(project_id.clone(), link.number))
             {
                 numbers.push(link.number);
             }
         }
         for number in numbers {
-            self.pr_requested.insert(number);
+            self.pr_requested.insert((project_id.clone(), number));
+            // Generation-tagged per (project, number): a
+            // retry after a failure/disconnect supersedes
+            // the earlier ask, whose late answer (or late
+            // failure clearing the retry's marker) drops.
+            let tag = self.tagged_surface(&format!("pr.detail:{project_id}:{number}"));
             frames.extend(
                 self.link
                     .surface_call(
-                        &format!("pr.detail:{number}"),
+                        &tag,
                         koko_protocol::methods::github::PR_DETAIL,
                         json!({ "project_id": project_id, "number": number }),
                     )
@@ -225,12 +254,10 @@ impl Koko {
                 // detail/icon/extra, or its state word and URL
                 // are shadowed by the marker row's.
                 let r = if r.kind == "pr" {
-                    match r
-                        .action_params
-                        .parse::<u64>()
-                        .ok()
-                        .and_then(|number| self.pr_details.get(&number))
-                    {
+                    match r.action_params.parse::<u64>().ok().and_then(|number| {
+                        self.transcript_project_id()
+                            .and_then(|project| self.pr_details.get(&(project, number)))
+                    }) {
                         Some(detail) => {
                             let mut detail_row =
                                 koko_core::transcript::pull_request_detail_row(detail);

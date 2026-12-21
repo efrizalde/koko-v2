@@ -294,16 +294,16 @@ impl Koko {
                 );
             }
             SettingsTab::Machines => {
+                // No `machines.info` ask: nothing folds its
+                // answer (no state field, no protocol result
+                // type) and the tab renders entirely from
+                // `network.status` plus the settings doc, so
+                // the call was dead traffic whose failure
+                // also settled nothing.
                 self.surface_call_tagged(
                     store,
                     "settings.network.status",
                     methods::network::STATUS,
-                    json!({}),
-                );
-                self.surface_call(
-                    store,
-                    "settings.machines.info",
-                    methods::machines::INFO,
                     json!({}),
                 );
             }

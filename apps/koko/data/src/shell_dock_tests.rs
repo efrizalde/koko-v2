@@ -78,6 +78,9 @@ fn transcript(blocks: Vec<Block>) -> TranscriptState {
 #[test]
 fn pr_detail_requests_dedupe_repeated_markers() {
     let mut koko = live_koko();
+    koko.threads = vec![thread(
+        json!({"id": "t1", "project_id": "p1", "title": "T"}),
+    )];
     koko.transcript = Some(transcript(vec![
         pr_marker(7, 1),
         pr_marker(7, 2),

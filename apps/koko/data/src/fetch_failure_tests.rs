@@ -111,6 +111,9 @@ fn catalog_not_marked_requested_while_offline() {
 #[test]
 fn pr_detail_failure_allows_refetch() {
     let mut koko = live_koko();
+    koko.threads = vec![
+        serde_json::from_value(json!({"id": "t1", "project_id": "p1", "title": "T"})).unwrap(),
+    ];
     koko.transcript = Some(TranscriptState {
         thread_id: "t1".to_string(),
         blocks: vec![Block::Marker {
@@ -134,7 +137,7 @@ fn pr_detail_failure_allows_refetch() {
     fold_one(
         &mut koko,
         LinkEvent::SurfaceFailed {
-            tag: "pr.detail:7".to_string(),
+            tag: "pr.detail:p1:7#1".to_string(),
             message: "boom".to_string(),
         },
     );

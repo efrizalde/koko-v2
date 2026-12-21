@@ -255,7 +255,7 @@ impl Koko {
         // PR details still in flight retry on the next fold;
         // ones already cached stay requested.
         self.pr_requested
-            .retain(|number| self.pr_details.contains_key(number));
+            .retain(|key| self.pr_details.contains_key(key));
         if let Some(state) = &mut self.transcript {
             state.page_in_flight = None;
             state.hydrating.clear();
