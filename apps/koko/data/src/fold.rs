@@ -278,8 +278,13 @@ impl Koko {
                     frames.extend(self.link.refresh_projects().send);
                 }
                 LinkEvent::M8CallDone { method } => {
-                    // A saved editor closes; preview/get answer via
-                    // their own events, never here.
+                    // A saved editor closes, but only on its
+                    // own save's answer: the done names just
+                    // the method, and the editor open now may
+                    // be a newer draft than the one saved.
+                    // Preview/get answer via their own events,
+                    // never here; the tags save answers as
+                    // `ThreadUpdated`, also never here.
                     if matches!(
                         method.as_str(),
                         "schedules.create"
@@ -287,12 +292,9 @@ impl Koko {
                             | "notes.update"
                             | "tasks.items.update"
                             | "projects.roots.apply"
+                            | "threads.update"
                     ) {
-                        self.m8_editor = M8Editor::default();
-                        self.invalidate_m8_editor_asks();
-                        self.m8_browse = None;
-                        self.m8_scan = None;
-                        self.m8_scan_selected.clear();
+                        self.settle_m8_editor_call(&method, true);
                     }
                     if (method == "projects.members.retry" || method == "projects.update")
                         && self.m8_detail_kind == "members"
@@ -315,10 +317,6 @@ impl Koko {
                             self.tidy_project_name()
                         );
                     }
-                    if method == "threads.update" && self.m8_editor.kind == "tags" {
-                        self.m8_editor = M8Editor::default();
-                        self.invalidate_m8_editor_asks();
-                    }
                     self.m8_error.clear();
                     // Re-list the mutated surface for exactness.
                     let list_method = if method.starts_with("schedules.") {
@@ -339,6 +337,22 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::M8CallFailed { method, message } => {
+                    // A failed editor save (or pin/org) settles
+                    // its counted call without closing: left
+                    // counted, the next same-method answer
+                    // would settle against the failure and
+                    // could close a draft it never saved.
+                    if matches!(
+                        method.as_str(),
+                        "schedules.create"
+                            | "schedules.update"
+                            | "notes.update"
+                            | "tasks.items.update"
+                            | "projects.roots.apply"
+                            | "threads.update"
+                    ) {
+                        self.settle_m8_editor_call(&method, false);
+                    }
                     // A cleared search's in-flight failure
                     // settles nothing and paints no error
                     // over the cleared surface.
@@ -1024,6 +1038,19 @@ impl Koko {
                     if self.fold_git_log_page_event(thread_id, offset, *result) {
                         self.announce();
                     }
+                }
+                LinkEvent::ThreadUpdated { .. } => {
+                    // The `threads.update` answer (summary +
+                    // org already folded by the composer
+                    // fold): pin, org, and the tags save all
+                    // land here, so it settles the oldest
+                    // counted call and closes the tags
+                    // editor only for its own save.
+                    self.settle_m8_editor_call(
+                        koko_protocol::projects::methods::THREADS_UPDATE,
+                        true,
+                    );
+                    self.announce();
                 }
                 _ => {}
             }

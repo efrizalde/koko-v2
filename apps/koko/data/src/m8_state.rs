@@ -231,7 +231,7 @@ impl Koko {
                 } else {
                     projects::schedules_update(&self.m8_editor.id, draft)
                 };
-                self.send_m8(store, req);
+                self.send_m8_editor_save(store, req);
             }
             "tags" => {
                 // An empty id names no thread; sending would
@@ -253,6 +253,7 @@ impl Koko {
                     koko_core::projects::OrgAction::SetTags(tags),
                     None,
                 ) {
+                    self.note_m8_editor_call(effect.method, Some(self.m8_editor_save_tag()));
                     let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
                 }
@@ -287,7 +288,7 @@ impl Koko {
                     self.m8_editor.roots_revision,
                     self.m8_editor.roots.clone(),
                 );
-                self.send_m8(store, req);
+                self.send_m8_editor_save(store, req);
             }
             "note" => {
                 // Saving before the detail lands (or after it
@@ -316,7 +317,7 @@ impl Koko {
                     category: None,
                     clear_category: false,
                 });
-                self.send_m8(store, req);
+                self.send_m8_editor_save(store, req);
             }
             "task" => {
                 // As roots: an unloaded/stale task id would
@@ -343,10 +344,34 @@ impl Koko {
                     before_id: None,
                     pending_followup: None,
                 });
-                self.send_m8(store, req);
+                self.send_m8_editor_save(store, req);
             }
             _ => {}
         }
+    }
+
+    /// The open editor's save tag: (kind, id, generation).
+    pub(crate) fn m8_editor_save_tag(&self) -> (String, String, u64) {
+        (
+            self.m8_editor.kind.clone(),
+            self.m8_editor.id.clone(),
+            self.m8_editor_gen,
+        )
+    }
+
+    /// Sends an editor save, counting it against the open
+    /// editor so its answer (and only its answer) closes
+    /// that editor. A request that never built sends and
+    /// counts nothing.
+    pub(crate) fn send_m8_editor_save(
+        &mut self,
+        store: &mut Store,
+        req: Option<projects::Request>,
+    ) {
+        if let Some(req) = &req {
+            self.note_m8_editor_call(req.method, Some(self.m8_editor_save_tag()));
+        }
+        self.send_m8(store, req);
     }
 
     /// Issues one M8 request-builder call through the typed link.

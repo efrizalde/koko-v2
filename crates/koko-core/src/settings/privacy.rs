@@ -293,6 +293,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     named_value_ranges(text, &mut ranges);
     mnemonic_ranges(text, &mut ranges);
     auth_ranges(text, &mut ranges);
+    digest_ranges(text, &mut ranges);
     cookie_ranges(text, &mut ranges);
     url_userinfo_ranges(text, &mut ranges);
     cli_user_ranges(text, &mut ranges);
@@ -317,6 +318,10 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     ansible_vault_ranges(text, &mut ranges);
     credential_call_ranges(text, &mut ranges);
     split_name_ranges(text, &mut ranges);
+    tuple_pair_ranges(text, &mut ranges);
+    set_password_ranges(text, &mut ranges);
+    secret_code_ranges(text, &mut ranges);
+    quoted_credentials_ranges(text, &mut ranges);
     ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
     let mut merged: Vec<SensitiveRange> = Vec::new();
     for range in ranges {
@@ -1038,6 +1043,8 @@ fn assignment_word_inside(text: &str, upper: &str, name: &str, name_start: usize
             | "MFA"
             | "JWT"
             | "PSK"
+            | "PW"
+            | "SID"
     );
     if !component_only {
         return false;
@@ -1335,6 +1342,17 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         // same way `credentials` does; component-only
         // so an ordinary identifier containing it stays.
         "CREDS",
+        // Short/component names the same way:
+        // `pw:` / `connect.sid=` name the password
+        // and the session id, while `power=` /
+        // `consider=` stay readable.
+        "PW",
+        "SID",
+        // An SNMP community string is a credential
+        // (`community = "…"`, `snmp_community:`),
+        // the assignment spelling of the network
+        // commands' space-separated form.
+        "COMMUNITY",
     ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
@@ -2459,6 +2477,42 @@ fn assignment_value_ranges(
     if char_byte_array_ranges(text, after_sep_at, ranges) {
         return;
     }
+    // A secret-named call wraps the literal
+    // (`= PASSWORD('…')`, `= hash_password("…")`):
+    // the scalar scan masked the call head and
+    // the opening quote with it. Mask the literal
+    // only; an ordinary call (`prompt("…")`) is
+    // not claimed here.
+    {
+        let ident_len = after_sep
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+            .map_or(after_sep.len(), |(i, _)| i);
+        let ident = after_sep[..ident_len].to_ascii_lowercase();
+        if ident_len > 0
+            && [
+                "password",
+                "passwd",
+                "secret",
+                "token",
+                "hash",
+                "credential",
+                "auth",
+            ]
+            .iter()
+            .any(|word| ident.contains(word))
+            && after_sep[ident_len..].starts_with('(')
+        {
+            let inner = after_sep[ident_len + 1..].trim_start();
+            let inner_at = text.len() - inner.len();
+            if let Some((start, end, _)) = quoted_segment(text, inner_at) {
+                if end - start >= 4 {
+                    ranges.push(SensitiveRange { start, end });
+                }
+                return;
+            }
+        }
+    }
     // A format/builder call head builds the value from
     // its literal arguments (`format!("{}{}", "a", "b")`,
     // `fmt.Sprintf("a%s", "b")`, `new
@@ -3475,6 +3529,33 @@ fn auth_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                         ranges.push(range);
                     }
                 }
+            }
+        }
+        from = after;
+    }
+}
+
+/// A bare Digest line (`Digest username="…",
+/// response="…"`, copied without its header
+/// name) carries the same parameters as the
+/// Authorization spelling; the `response=`
+/// parameter is what separates it from prose.
+fn digest_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("digest") {
+        let start = from + at;
+        let after = start + "digest".len();
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        let rest = &text[after..];
+        if boundary && rest.starts_with([' ', '\t']) {
+            let line_len = rest.find(['\n', '\r']).unwrap_or(rest.len());
+            let line = &rest[..line_len];
+            if lower[after..after + line_len].contains("response=") {
+                auth_param_ranges(line, after, ranges);
             }
         }
         from = after;
@@ -6912,12 +6993,55 @@ fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     }
                 }
             }
-            if (xml_secret_name(name) || named_secret) && !self_closing {
-                element_value(tag_end + 1, ranges);
+            match plist_value_at(text, name, self_closing, tag_end) {
+                Some((true, value_at)) => element_value(value_at, ranges),
+                None if (xml_secret_name(name) || named_secret) && !self_closing => {
+                    element_value(tag_end + 1, ranges);
+                }
+                Some((false, _)) | None => {}
             }
         }
         from = tag_start + 1;
     }
+}
+
+/// A plist dict entry (`<key>Password</key>
+/// <string>…</string>`) names the secret in the
+/// key element and carries it in the sibling
+/// value element: returns whether the key names
+/// a secret and where the sibling value starts.
+/// The key name itself stays readable either way.
+fn plist_value_at(
+    text: &str,
+    name: &str,
+    self_closing: bool,
+    tag_end: usize,
+) -> Option<(bool, usize)> {
+    if !name.eq_ignore_ascii_case("key") || self_closing {
+        return None;
+    }
+    let content_at = tag_end + 1;
+    let close = text[content_at..].find('<')?;
+    let key_name = text[content_at..content_at + close].trim();
+    let after_close = content_at + close;
+    let close_end = text[after_close..].find('>')? + after_close + 1;
+    let sibling = text[close_end..].trim_start();
+    let sibling_at = text.len() - sibling.len();
+    let sibling = sibling.strip_prefix('<')?;
+    let sibling_name_len = sibling
+        .char_indices()
+        .find(|(_, c)| !c.is_ascii_alphanumeric())
+        .map_or(sibling.len(), |(i, _)| i);
+    let sibling_name = &sibling[..sibling_name_len];
+    if !matches!(
+        sibling_name.to_ascii_lowercase().as_str(),
+        "string" | "data" | "integer" | "real" | "date"
+    ) {
+        return None;
+    }
+    let sibling_tag_end =
+        sibling_at + 1 + sibling[sibling_name_len..].find('>')? + sibling_name_len;
+    Some((xml_secret_name(key_name), sibling_tag_end + 1))
 }
 
 /// Attributes of one XML tag as `(name, value_start,
@@ -8491,6 +8615,233 @@ fn labelled_extra_value_end(
     }
 }
 
+/// Erlang/Elixir tuple pairs (`{password, "…"}`,
+/// `{:api_token, "…"}`, `{"password", "…"}`,
+/// `{api_token, <<"…">>}`): the first element
+/// names the secret and the comma is the only
+/// separator, so no assignment claims the second
+/// element. A non-secret first element
+/// (`{host, "db.example.com"}`) and a boolean
+/// value stay readable.
+fn tuple_pair_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let mut from = 0;
+    while let Some(at) = text[from..].find('{') {
+        let open = from + at;
+        from = open + 1;
+        let rest = text[open + 1..].trim_start_matches([' ', '\t']);
+        let rest_at = text.len() - rest.len();
+        // Atom (`:password`), quoted, or bare name.
+        let (name, after_name) = if let Some(atom) = rest.strip_prefix(':') {
+            let len = atom
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                .map_or(atom.len(), |(i, _)| i);
+            (&atom[..len], rest_at + 1 + len)
+        } else if rest.starts_with(['"', '\'']) {
+            match quoted_segment(text, rest_at) {
+                Some((start, end, after)) => (&text[start..end], after),
+                None => continue,
+            }
+        } else {
+            let len = rest
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                .map_or(rest.len(), |(i, _)| i);
+            (&rest[..len], rest_at + len)
+        };
+        if name.is_empty() || !xml_secret_name(name) {
+            continue;
+        }
+        let rest = text[after_name..].trim_start_matches([' ', '\t']);
+        let Some(rest) = rest.strip_prefix(',') else {
+            continue;
+        };
+        let value = rest.trim_start_matches([' ', '\t']);
+        let value_at = text.len() - value.len();
+        // A binary value (`<<"…">>`) wraps the
+        // same quoted literal.
+        let value_at = match value.strip_prefix("<<") {
+            Some(binary) => {
+                let inner = binary.trim_start_matches([' ', '\t']);
+                text.len() - inner.len()
+            }
+            None => value_at,
+        };
+        if let Some((start, end, _)) = quoted_segment(text, value_at) {
+            if end - start >= 4 && !placeholder_only(&text[start..end]) {
+                ranges.push(SensitiveRange { start, end });
+            }
+        } else {
+            // A bare atom value (`{password, hunter2}`).
+            let len = text[value_at..]
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '@')))
+                .map_or(text.len() - value_at, |(i, _)| i);
+            let value = &text[value_at..value_at + len];
+            if len >= 4
+                && !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "true" | "false" | "nil" | "null" | "none" | "undefined"
+                )
+            {
+                ranges.push(SensitiveRange {
+                    start: value_at,
+                    end: value_at + len,
+                });
+            }
+        }
+    }
+}
+
+/// MySQL's account password form (`SET PASSWORD
+/// FOR 'bob'@'%' = '…'`, `… = PASSWORD('…')`):
+/// the account sits between the name and its
+/// `=`, so the assignment scan reads no
+/// separator and the value shows.
+fn set_password_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("set password for") {
+        let start = from + at;
+        let after = start + "set password for".len();
+        from = after;
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !boundary {
+            continue;
+        }
+        let line = &text[after..];
+        let line = &line[..line.find(['\n', '\r']).unwrap_or(line.len())];
+        let Some(eq) = line.find('=') else {
+            continue;
+        };
+        let value = line[eq + 1..].trim_start();
+        let value_at = text.len() - value.len();
+        // `PASSWORD('…')` wraps the literal.
+        let value_at = if lower[value_at..].starts_with("password(") {
+            let inner = value["password(".len()..].trim_start();
+            text.len() - inner.len()
+        } else {
+            value_at
+        };
+        if let Some((start, end, _)) = quoted_segment(text, value_at) {
+            if end - start >= 4 {
+                ranges.push(SensitiveRange { start, end });
+            }
+        } else {
+            let len = text[value_at..]
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | ',' | ')'))
+                .map_or(text.len() - value_at, |(i, _)| i);
+            if len >= 4 && !text[value_at..].starts_with(['<', '$', '*']) {
+                ranges.push(SensitiveRange {
+                    start: value_at,
+                    end: value_at + len,
+                });
+            }
+        }
+    }
+}
+
+/// A labelled secret code (`secret code: 123456`,
+/// `secret code is 123456`): the two-word label
+/// names the same code `otp:` does. A bare value
+/// must carry a digit, so prose (`secret code is
+/// required`) stays readable.
+fn secret_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(at) = lower[from..].find("secret code") {
+        let start = from + at;
+        let after = start + "secret code".len();
+        from = after;
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !boundary {
+            continue;
+        }
+        let rest = text[after..].trim_start_matches([' ', '\t']);
+        let rest = if let Some(rest) = rest.strip_prefix([':', '=']) {
+            rest.trim_start_matches([' ', '\t'])
+        } else if rest
+            .get(..2)
+            .is_some_and(|word| word.eq_ignore_ascii_case("is"))
+            && rest[2..].chars().next().is_some_and(char::is_whitespace)
+        {
+            rest[2..].trim_start_matches([' ', '\t'])
+        } else {
+            continue;
+        };
+        let value_at = text.len() - rest.len();
+        if let Some((start, end, _)) = quoted_segment(text, value_at) {
+            if end - start >= 4 {
+                ranges.push(SensitiveRange { start, end });
+            }
+            continue;
+        }
+        let len = rest
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+            .map_or(rest.len(), |(i, _)| i);
+        let value = &rest[..len];
+        if len >= 4 && value.chars().any(|c| c.is_ascii_digit()) {
+            ranges.push(SensitiveRange {
+                start: value_at,
+                end: value_at + len,
+            });
+        }
+    }
+}
+
+/// A bare credentials label with a quoted pair
+/// (`credentials "bob:…"`): no separator claims
+/// the pair, and the password half shows. The
+/// username half stays readable.
+fn quoted_credentials_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for label in ["credentials", "credential", "creds"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(label) {
+            let start = from + at;
+            let after = start + label.len();
+            from = after;
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            let rest = &text[after..];
+            // Only the bare space spelling: `=`/`:` forms
+            // already mask through the assignment scan.
+            if !boundary || !rest.starts_with([' ', '\t']) {
+                continue;
+            }
+            let value = rest.trim_start_matches([' ', '\t']);
+            let value_at = text.len() - value.len();
+            if let Some((inner_start, inner_end, _)) = quoted_segment(text, value_at) {
+                let inner = &text[inner_start..inner_end];
+                if let Some(colon) = inner.find(':') {
+                    let user = &inner[..colon];
+                    let secret = &inner[colon + 1..];
+                    if !user.is_empty()
+                        && !user.contains(char::is_whitespace)
+                        && secret.len() >= 4
+                        && !placeholder_only(secret)
+                    {
+                        ranges.push(SensitiveRange {
+                            start: inner_start + colon + 1,
+                            end: inner_end,
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// `.pgpass` lines (`host:port:database:user:
 /// password`): five colon fields with a numeric
 /// port name the password in the last field, and
@@ -8531,9 +8882,17 @@ fn pgpass_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         let field = |idx: usize| &trimmed[fields[idx].0..fields[idx].1];
         let host = field(0);
         let port = field(1);
+        // A bare hostname (`dbhost:5432:…`) and a
+        // Unix-socket directory
+        // (`/var/run/postgresql:5432:…`) are hosts
+        // too; an all-digit first field is a time
+        // or a count, not a host.
         let host_shaped = host == "*"
-            || host.eq_ignore_ascii_case("localhost")
-            || (host.contains('.')
+            || (host.starts_with('/')
+                && host
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '-' | '_')))
+            || (host.chars().any(|c| c.is_ascii_alphabetic())
                 && host
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')));
@@ -8544,7 +8903,16 @@ fn pgpass_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         };
         let password_at = fields[4].0;
         let password = trimmed[password_at..].trim_end_matches([' ', '\t']);
+        // A bare hostname is a weaker shape than a
+        // dotted/socket host (`error:1234:module:
+        // user:failed to connect` is a log line):
+        // its password field must be one token.
+        let strong_host = host == "*"
+            || host.starts_with('/')
+            || host.contains('.')
+            || host.eq_ignore_ascii_case("localhost");
         if host_shaped
+            && (strong_host || !password.contains(char::is_whitespace))
             && port_shaped
             && plain(field(2))
             && plain(field(3))
@@ -12172,6 +12540,141 @@ mod tests {
             } else {
                 assert_eq!(mask_sensitive_text(text), text, "{text}");
             }
+        }
+    }
+
+    #[test]
+    fn plist_tuple_sql_digest_and_labelled_forms_mask() {
+        for (text, expected) in [
+            // A plist dict names the secret in its
+            // `<key>` element and carries it in the
+            // sibling value element; the key name is
+            // not the secret and stays readable.
+            (
+                "<key>Password</key><string>hunter2secret</string>",
+                format!("<key>Password</key><string>{MASK}</string>"),
+            ),
+            (
+                "<key>api_token</key>\n<string>abcdefgh1234</string>",
+                format!("<key>api_token</key>\n<string>{MASK}</string>"),
+            ),
+            (
+                "<key>Password</key><data>aHVudGVyMnNlY3JldA==</data>",
+                format!("<key>Password</key><data>{MASK}</data>"),
+            ),
+            (
+                "<key>Password</key><integer>123456</integer>",
+                format!("<key>Password</key><integer>{MASK}</integer>"),
+            ),
+            // Erlang/Elixir tuple pairs name the
+            // secret as the first element; no
+            // separator claims the second.
+            (
+                "{password, \"hunter2secret\"}.",
+                format!("{{password, \"{MASK}\"}}."),
+            ),
+            (
+                "{:password, \"hunter2secret\"}",
+                format!("{{:password, \"{MASK}\"}}"),
+            ),
+            (
+                "{\"password\", \"hunter2secret\"}",
+                format!("{{\"password\", \"{MASK}\"}}"),
+            ),
+            (
+                "{api_token, <<\"abcdefgh1234\">>}.",
+                format!("{{api_token, <<\"{MASK}\">>}}."),
+            ),
+            (
+                "[{password, hunter2secret}]",
+                format!("[{{password, {MASK}}}]"),
+            ),
+            // MySQL's account form puts the account
+            // between the name and its `=`.
+            (
+                "SET PASSWORD FOR 'bob'@'%' = 'hunter2secret';",
+                format!("SET PASSWORD FOR 'bob'@'%' = '{MASK}';"),
+            ),
+            (
+                "SET PASSWORD FOR bob@host = hunter2secret;",
+                format!("SET PASSWORD FOR bob@host = {MASK};"),
+            ),
+            (
+                "SET PASSWORD FOR bob = PASSWORD('hunter2secret');",
+                format!("SET PASSWORD FOR bob = PASSWORD('{MASK}');"),
+            ),
+            // A bare Digest challenge/response line
+            // carries the same parameters as the
+            // Authorization header spelling.
+            (
+                "Digest username=\"bob\", response=\"0123456789abcdef0123456789abcdef\"",
+                format!("Digest username=\"{MASK}\", response=\"{MASK}\""),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn labelled_and_pgpass_forms_mask() {
+        for (text, expected) in [
+            // Short/component names: the dotted
+            // session cookie, `pw`, and the SNMP
+            // community assignment spellings.
+            (
+                "connect.sid=s%3Aabcdefgh12345678.signaturepart",
+                format!("connect.sid={MASK}"),
+            ),
+            ("pw: hunter2secret", format!("pw: {MASK}")),
+            ("pw = hunter2secret", format!("pw = {MASK}")),
+            (
+                "community = \"hunter2secret\"",
+                format!("community = \"{MASK}\""),
+            ),
+            (
+                "snmp_community = \"hunter2secret\"",
+                format!("snmp_community = \"{MASK}\""),
+            ),
+            (
+                "community_string: hunter2secret",
+                format!("community_string: {MASK}"),
+            ),
+            ("secret code: 123456", format!("secret code: {MASK}")),
+            ("secret code is 123456", format!("secret code is {MASK}")),
+            (
+                "credentials \"bob:hunter2secret\"",
+                format!("credentials \"bob:{MASK}\""),
+            ),
+            // `.pgpass` hosts are bare hostnames and
+            // socket directories too, not only
+            // dotted names.
+            (
+                "dbhost:5432:app:bob:hunter2secret",
+                format!("dbhost:5432:app:bob:{MASK}"),
+            ),
+            (
+                "/var/run/postgresql:5432:app:bob:hunter2secret",
+                format!("/var/run/postgresql:5432:app:bob:{MASK}"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "<key>Username</key><string>bob</string>",
+            "<key>theme</key><string>dark</string>",
+            "{username, \"bob\"}",
+            "{host, \"db.example.com\"}",
+            "{password, true}",
+            "response=\"ok\" done",
+            "digest of the file is ready",
+            "consider=abcdefgh12345678",
+            "power=abcdefgh12345678",
+            "community guidelines = \"be kind\"",
+            "secret code is required",
+            "a:b:c:d:e",
+            "12:30:45:678:90",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
     }
 

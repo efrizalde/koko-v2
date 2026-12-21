@@ -195,6 +195,67 @@ impl Koko {
         ]);
     }
 
+    /// Replaces the editor wholesale (open, close, saved
+    /// close), bumping its generation so saves counted
+    /// against the replaced editor settle nothing here.
+    pub(crate) fn replace_m8_editor(&mut self, editor: M8Editor) {
+        self.m8_editor_gen = self.m8_editor_gen.wrapping_add(1);
+        self.m8_editor = editor;
+    }
+
+    /// Counts one editor-save-method call as issued: an
+    /// editor save names its (kind, id, generation), the
+    /// same method from another surface (pin/org) names
+    /// none. A call the link drops unsent (not live)
+    /// never answers, so it must not count: the next real
+    /// answer would settle against it instead of its own.
+    pub(crate) fn note_m8_editor_call(
+        &mut self,
+        method: &'static str,
+        save: Option<(String, String, u64)>,
+    ) {
+        if self.link.is_live() {
+            self.m8_editor_calls.push((method, save));
+        }
+    }
+
+    /// Settles the oldest in-flight call of `method`
+    /// against its answer: closes the editor only when
+    /// that call was the open editor's own save. An
+    /// unrelated or superseded editor's answer (the
+    /// person switched editors, or pin/org rode the same
+    /// method) leaves the open draft alone; a failure
+    /// settles the call the same way without closing.
+    pub(crate) fn settle_m8_editor_call(&mut self, method: &str, answered: bool) {
+        let Some(pos) = self
+            .m8_editor_calls
+            .iter()
+            .position(|(sent, _)| *sent == method)
+        else {
+            return;
+        };
+        let (_, save) = self.m8_editor_calls.remove(pos);
+        if !answered {
+            return;
+        }
+        let Some((kind, id, generation)) = save else {
+            return;
+        };
+        if kind != self.m8_editor.kind
+            || id != self.m8_editor.id
+            || generation != self.m8_editor_gen
+        {
+            return;
+        }
+        self.replace_m8_editor(M8Editor::default());
+        self.invalidate_m8_editor_asks();
+        if kind != "tags" {
+            self.m8_browse = None;
+            self.m8_scan = None;
+            self.m8_scan_selected.clear();
+        }
+    }
+
     /// The socket died (or a fresh one replaced the link):
     /// every call that was in flight on it will never answer,
     /// and no failure event names them. Settle the loading /
@@ -209,6 +270,9 @@ impl Koko {
         // never answer; their counts must not stale the
         // first ask after reconnect.
         self.m8_detail_asks.clear();
+        // Editor saves in flight died too; their settles
+        // must not close an editor opened after reconnect.
+        self.m8_editor_calls.clear();
         // Cleared searches' in-flight answers died too;
         // their stale flags must not drop the first
         // answer after reconnect.

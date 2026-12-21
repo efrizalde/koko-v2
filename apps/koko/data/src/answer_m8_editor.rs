@@ -56,12 +56,12 @@ impl Koko {
                 self.m8_browse = None;
                 self.m8_scan = None;
                 self.m8_scan_selected.clear();
-                self.m8_editor = M8Editor {
+                self.replace_m8_editor(M8Editor {
                     kind: kind.clone(),
                     id: id.clone(),
                     time: "09:00".to_string(),
                     ..M8Editor::default()
-                };
+                });
                 match kind.as_str() {
                     "schedule" if is_canonical_id(&id) => {
                         if let Some(sc) = self.m8.schedules.iter().find(|sc| sc.id == id) {
@@ -202,7 +202,7 @@ impl Koko {
                             self.m8_editor.revision = task.revision;
                         }
                     }
-                    _ => self.m8_editor = M8Editor::default(),
+                    _ => self.replace_m8_editor(M8Editor::default()),
                 }
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
@@ -263,7 +263,7 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "m8EditorClose" => {
-                self.m8_editor = M8Editor::default();
+                self.replace_m8_editor(M8Editor::default());
                 self.invalidate_m8_editor_asks();
                 self.m8_browse = None;
                 self.m8_scan = None;
@@ -503,6 +503,10 @@ impl Koko {
                     .filter(|_| is_canonical_id(&id))
                     .and_then(|a| koko_core::projects::org_effect(&id, a, None))
                 {
+                    // Same method as the tags save: count it
+                    // as no editor's, so its answer settles
+                    // against itself, not a later save.
+                    self.note_m8_editor_call(effect.method, None);
                     let out = self.link.call_m8(effect.method, effect.params);
                     self.send_frames(store, &out.send);
                 }
@@ -521,6 +525,11 @@ impl Koko {
                 if is_canonical_id(&id) && self.link.is_live() {
                     // Typed M8 route: the answer folds summary +
                     // org, failures surface on the M8 surface.
+                    // Counted as no editor's save (above).
+                    self.note_m8_editor_call(
+                        koko_protocol::projects::methods::THREADS_UPDATE,
+                        None,
+                    );
                     let out = self.link.call_m8(
                         koko_protocol::projects::methods::THREADS_UPDATE,
                         json!({ "thread_id": id, "pinned": pinned }),

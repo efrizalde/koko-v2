@@ -132,6 +132,8 @@ mod domain_bogus_tests;
 #[cfg(test)]
 mod edge_tests;
 #[cfg(test)]
+mod editor_save_settle_tests;
+#[cfg(test)]
 mod enum_bogus_tests;
 #[cfg(test)]
 mod fetch_failure_tests;
@@ -274,6 +276,10 @@ struct M8Editor {
     target_missing: bool,
 }
 
+/// One counted editor-save-method call: its method and,
+/// for an editor save, the (kind, id, generation) saved.
+type M8EditorCall = (&'static str, Option<(String, String, u64)>);
+
 pub struct Koko {
     link: Link,
     /// Resource index owning the daemon socket (captured from the
@@ -314,6 +320,21 @@ pub struct Koko {
     /// Last `git.log` failure, shown on the graph surface.
     git_graph_error: String,
     m8_editor: M8Editor,
+    /// Editor-save-method calls in flight, oldest first:
+    /// (method, save) where save is the (kind, id) of the
+    /// editor whose save sent it, or `None` for the same
+    /// method riding another surface (pin/org share the
+    /// tags save's `threads.update`). Answers name only
+    /// the method (the tags answer is a `ThreadUpdated`),
+    /// so they settle in issue order against this queue
+    /// and close the editor only for its own save: the
+    /// save's (kind, id, generation), where the generation
+    /// tells a reopened same editor from the saved one.
+    m8_editor_calls: Vec<M8EditorCall>,
+    /// Bumped every time the editor is replaced (open,
+    /// close, saved-close), so a save counted against one
+    /// editor instance never settles a later one.
+    m8_editor_gen: u64,
     /// Last `schedules.get` run history (Runs panel) and the
     /// schedule it was asked for; the result's runs carry their
     /// schedule id, but an empty history needs its owner too.
@@ -512,6 +533,8 @@ impl Default for Koko {
             git_graph_loading: false,
             git_graph_error: String::new(),
             m8_editor: M8Editor::default(),
+            m8_editor_calls: Vec::new(),
+            m8_editor_gen: 0,
             m8_schedule_runs: Vec::new(),
             m8_schedule_runs_for: String::new(),
             m8_schedule_detail_id: String::new(),

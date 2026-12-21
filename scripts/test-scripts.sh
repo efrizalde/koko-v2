@@ -3658,6 +3658,40 @@ expect_status "filtered pull_request paths caught" 1
 cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
 run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
 expect_status "perf coverage fixture restored after workflow round" 0
+# YAML double-quoted key escapes decode to the guarded keys:
+# "continue\u002don\u002derror" is continue-on-error to the
+# YAML reader while every key grep above saw a different word.
+sed -i '/^    name: Perf gate/a\    "continue\\u002don\\u002derror": true' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "escaped continue-on-error perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^    name: Perf gate/a\    "i\\U00000066": false' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "escaped if perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+sed -i '/^env:/a\  "BASH\\x5fENV": /tmp/evil.sh' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "escaped BASH_ENV workflow env caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# A second perf job under an escaped key replaces the first
+# under a last-wins YAML reader; the duplicate count saw one.
+printf '\n  "per\\u0066":\n    runs-on: ubuntu-24.04\n' \
+  >> "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "escaped duplicate perf job caught" 1
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+# An escaped spelling of an unguarded key is the same key, not
+# drift: decoding must not invent failures for honest YAML.
+sed -i 's/^    name: Perf gate$/    "n\\u0061me": Perf gate/' \
+  "$covfix/.github/workflows/ci.yml"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "escaped unguarded key is inert" 0
+cp "$ROOT/.github/workflows/ci.yml" "$covfix/.github/workflows/"
+run bash "$ROOT/scripts/release/check-perf-coverage.sh" "$covfix"
+expect_status "perf coverage fixture restored after escape round" 0
 
 echo "== dry-run =="
 run bash "$ROOT/scripts/release/dry-run.sh"
