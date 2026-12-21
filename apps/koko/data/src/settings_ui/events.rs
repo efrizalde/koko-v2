@@ -11,6 +11,13 @@ use super::{
 
 use serde::Deserialize;
 
+/// Problem line for a success answer this build cannot
+/// read: it settles like the matching failure fold
+/// (loaded/busy settled, cache kept, problem shown)
+/// instead of wedging loading, wiping a cache to an
+/// empty lie, or leaving stale rows reading current.
+const UNREADABLE_ANSWER: &str = "Koko sent an answer this build could not read.";
+
 impl Koko {
     /// Folds a surface-call result for settings tags.
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
@@ -66,16 +73,32 @@ impl Koko {
                 }
             }
             "settings.update" => {
-                if let Ok(saved) = Settings::deserialize(result) {
-                    let next = self
-                        .settings_page
-                        .store
-                        .as_mut()
-                        .and_then(|store| store.write_succeeded(saved));
-                    if next.is_none() {
-                        self.share_changed_fields(store);
+                match Settings::deserialize(result) {
+                    Ok(saved) => {
+                        let next = self
+                            .settings_page
+                            .store
+                            .as_mut()
+                            .and_then(|store| store.write_succeeded(saved));
+                        if next.is_none() {
+                            self.share_changed_fields(store);
+                        }
+                        self.queue_settings_write(store, next);
                     }
-                    self.queue_settings_write(store, next);
+                    // An unreadable saved document confirms
+                    // nothing: leaving the write in flight
+                    // wedges every later edit behind it.
+                    // Settle like the failure fold.
+                    Err(_) => {
+                        if let Some(settings_store) = self.settings_page.store.as_mut() {
+                            settings_store.write_failed();
+                            if let Some((title, detail)) = settings_store.take_toast() {
+                                self.settings_page.toast("settings-save", title, detail);
+                            }
+                        }
+                        self.settings_page.share_base = None;
+                        self.onboarding_permission_write_failed(store);
+                    }
                 }
             }
             "settings.share" => {
@@ -112,6 +135,9 @@ impl Koko {
                     );
                     self.settings_page.providers_loaded = true;
                     self.settings_page.providers_problem.clear();
+                } else {
+                    self.settings_page.providers_loaded = true;
+                    self.settings_page.providers_problem = UNREADABLE_ANSWER.to_string();
                 }
                 if let Some(map) = result
                     .get("coordinator_mcp_servers")
@@ -189,6 +215,9 @@ impl Koko {
                         self.settings_page.selected_account =
                             format!("{}:{}", first.provider.kind, first.provider.instance);
                     }
+                } else {
+                    self.settings_page.accounts_loaded = true;
+                    self.settings_page.accounts_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
             "settings.harness_updates" => {
@@ -254,6 +283,9 @@ impl Koko {
                     );
                     self.settings_page.acp_loaded = true;
                     self.settings_page.acp_problem.clear();
+                } else {
+                    self.settings_page.acp_loaded = true;
+                    self.settings_page.acp_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
             "settings.acp.registry" => {
@@ -270,6 +302,9 @@ impl Koko {
                         |agent| &mut agent.id,
                     );
                     self.settings_page.acp_registry_loaded = true;
+                } else {
+                    self.settings_page.acp_registry_loaded = true;
+                    self.settings_page.acp_problem = UNREADABLE_ANSWER.to_string();
                 }
                 if let Some(problem) = result.get("problem").and_then(Json::as_str) {
                     self.settings_page.acp_problem = problem.to_string();
@@ -322,7 +357,9 @@ impl Koko {
             "settings.login" => self.settings_apply_login(store, result),
             "settings.pairing.create" => {
                 self.settings_page.pairing.creating = false;
-                if let Ok(created) = PairingCreateResult::deserialize(result) {
+                if let Ok(created) = PairingCreateResult::deserialize(result)
+                    && !created.code.trim().is_empty()
+                {
                     // The code/endpoints are typed/copied
                     // verbatim on the other device: padding
                     // is not part of either, blank endpoints
@@ -342,6 +379,12 @@ impl Koko {
                     {
                         self.settings_page.pairing.address = first.clone();
                     }
+                } else {
+                    // No readable invitation was created;
+                    // say so instead of leaving the press
+                    // looking ignored (any older code stays
+                    // under the problem, as on failure).
+                    self.settings_page.pairing.problem = UNREADABLE_ANSWER.to_string();
                 }
             }
             "settings.tokens" => {
@@ -369,6 +412,9 @@ impl Koko {
                     );
                     self.settings_page.tokens_loaded = true;
                     self.settings_page.tokens_problem.clear();
+                } else {
+                    self.settings_page.tokens_loaded = true;
+                    self.settings_page.tokens_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
             "settings.tokens.changed" => {
@@ -381,11 +427,19 @@ impl Koko {
             }
             "settings.exposure" => {
                 // The mode word picks its segmented option
-                // verbatim; padding matches no option.
-                let mut exposure = result.clone();
-                crate::trim_json_field(&mut exposure, "tailscale_mode");
-                self.settings_page.exposure = Some(exposure);
-                self.settings_page.exposure_problem.clear();
+                // verbatim; padding matches no option. An
+                // answer naming no tailscale state is not
+                // "off": keep the cache, show the problem.
+                if result.get("tailscale").and_then(Json::as_bool).is_some()
+                    || !json_str(result, "tailscale_mode").trim().is_empty()
+                {
+                    let mut exposure = result.clone();
+                    crate::trim_json_field(&mut exposure, "tailscale_mode");
+                    self.settings_page.exposure = Some(exposure);
+                    self.settings_page.exposure_problem.clear();
+                } else {
+                    self.settings_page.exposure_problem = UNREADABLE_ANSWER.to_string();
+                }
             }
             "settings.storage.stats" => {
                 if let Ok(mut stats) = StorageStats::deserialize(result) {
@@ -401,6 +455,10 @@ impl Koko {
                     } else {
                         StoragePhase::Ready
                     };
+                } else {
+                    // "Reading sizes…" must not outlive an
+                    // answer that named no sizes.
+                    self.settings_page.storage_phase = StoragePhase::Failed;
                 }
             }
             "settings.storage.reclaim" => {
@@ -422,6 +480,8 @@ impl Koko {
                         .and_then(|version| crate::canonical_id(&version));
                     self.settings_page.daemon_update = Some(status);
                     self.settings_page.daemon_update_problem.clear();
+                } else {
+                    self.settings_page.daemon_update_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
             "settings.daemon_update.run" => {
@@ -448,6 +508,14 @@ impl Koko {
                 self.settings_page.activity = Some(result.clone());
             }
             "settings.network.status" | "settings.network.changed" => {
+                // An answer naming no member list is not
+                // an empty network: keep the cache (and
+                // any machine code) under the problem.
+                if result.get("members").and_then(Json::as_array).is_none() {
+                    self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+                    self.announce();
+                    return;
+                }
                 // Member/found/outbox ids fire rename,
                 // pause, remove, merge, and retry verbatim:
                 // padded twins match no action arg check, a
@@ -461,47 +529,61 @@ impl Koko {
                 self.settings_page.machine_code.clear();
             }
             "settings.network.code" => {
-                self.settings_page.machine_code = json_str(result, "code").trim().to_string();
-                let mut seen = std::collections::HashSet::new();
-                self.settings_page.machine_code_endpoints = result
-                    .get("endpoints")
-                    .and_then(Json::as_array)
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|e| e.as_str().and_then(crate::canonical_id))
-                            .filter(|endpoint| seen.insert(endpoint.clone()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                // A blank code names no invitation: it
+                // must not wipe the code already shown.
+                let code = json_str(result, "code").trim().to_string();
+                if code.is_empty() {
+                    self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+                } else {
+                    self.settings_page.machine_code = code;
+                    let mut seen = std::collections::HashSet::new();
+                    self.settings_page.machine_code_endpoints = result
+                        .get("endpoints")
+                        .and_then(Json::as_array)
+                        .map(|list| {
+                            list.iter()
+                                .filter_map(|e| e.as_str().and_then(crate::canonical_id))
+                                .filter(|endpoint| seen.insert(endpoint.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                }
             }
             "settings.network.doctor" => {
                 self.settings_page.doctor_busy = false;
-                self.settings_page.doctor_results = crate::canonical_json_rows(
-                    result
-                        .get("checks")
-                        .and_then(Json::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
-                    "id",
-                );
+                // No check list is not a clean bill of
+                // health: keep the last results, say why.
+                match result.get("checks").and_then(Json::as_array) {
+                    Some(checks) => {
+                        self.settings_page.doctor_results =
+                            crate::canonical_json_rows(checks.clone(), "id");
+                    }
+                    None => {
+                        self.settings_page.machines_problem = UNREADABLE_ANSWER.to_string();
+                    }
+                }
             }
             "settings.integrations" => {
                 // Row ids fire the change action and key
                 // the busy state verbatim.
-                self.settings_page.integrations = crate::canonical_json_rows(
-                    result
-                        .get("integrations")
-                        .and_then(Json::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
-                    "id",
-                );
+                match result.get("integrations").and_then(Json::as_array) {
+                    Some(rows) => {
+                        self.settings_page.integrations =
+                            crate::canonical_json_rows(rows.clone(), "id");
+                        self.settings_page.integrations_problem.clear();
+                    }
+                    None => {
+                        self.settings_page.integrations_problem = UNREADABLE_ANSWER.to_string();
+                    }
+                }
                 self.settings_page.integrations_loaded = true;
-                self.settings_page.integrations_problem.clear();
             }
             "settings.integrations.changed" => {
                 self.settings_page.integrations_busy.clear();
                 self.settings_fetch_tab(store);
+            }
+            "settings.skills" if result.get("skills").and_then(Json::as_array).is_none() => {
+                self.settings_page.skills_problem = UNREADABLE_ANSWER.to_string();
             }
             "settings.skills" => {
                 // Machine ids fire copy-missing, skill
@@ -515,6 +597,9 @@ impl Koko {
                 self.settings_page.skills = Some(skills);
                 self.settings_page.skills_problem.clear();
             }
+            "settings.plugins" if result.get("plugins").and_then(Json::as_array).is_none() => {
+                self.settings_page.plugins_problem = UNREADABLE_ANSWER.to_string();
+            }
             "settings.plugins" => {
                 // Plugin keys fire copy verbatim; machine
                 // ids key their rows.
@@ -527,16 +612,17 @@ impl Koko {
             "settings.worktrees" => {
                 // Paths fire clean and key the usage/clean
                 // lines (already canonical) verbatim.
-                self.settings_page.worktrees = crate::canonical_json_rows(
-                    result
-                        .get("worktrees")
-                        .and_then(Json::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
-                    "path",
-                );
+                match result.get("worktrees").and_then(Json::as_array) {
+                    Some(rows) => {
+                        self.settings_page.worktrees =
+                            crate::canonical_json_rows(rows.clone(), "path");
+                        self.settings_page.worktrees_problem.clear();
+                    }
+                    None => {
+                        self.settings_page.worktrees_problem = UNREADABLE_ANSWER.to_string();
+                    }
+                }
                 self.settings_page.worktrees_loaded = true;
-                self.settings_page.worktrees_problem.clear();
             }
             "settings.worktree.usage" => {
                 // Keyed by worktree path: a padded spelling
@@ -553,6 +639,15 @@ impl Koko {
                 }
                 self.settings_fetch_tab(store);
             }
+            "settings.computer"
+                if result.get("supported").and_then(Json::as_bool).is_none()
+                    && json_str(result, "driver").trim().is_empty() =>
+            {
+                // Naming neither support nor a driver is
+                // not "unsupported here": keep the cache,
+                // show the problem.
+                self.settings_page.computer_problem = UNREADABLE_ANSWER.to_string();
+            }
             "settings.computer" => {
                 // Driver/OS words compare verbatim (cursor
                 // switch, permission rows); driver options
@@ -568,20 +663,22 @@ impl Koko {
             "settings.computer.notes" => {
                 // Note ids fire edit/save/delete and key
                 // the editor; the app rides save/delete.
-                self.settings_page.computer_notes = crate::canonical_json_rows(
-                    result
-                        .get("notes")
-                        .and_then(Json::as_array)
-                        .cloned()
-                        .unwrap_or_default(),
-                    "id",
-                )
-                .into_iter()
-                .map(|mut note| {
-                    crate::trim_json_field(&mut note, "app");
-                    note
-                })
-                .collect();
+                // No note list keeps the cached notes.
+                match result.get("notes").and_then(Json::as_array) {
+                    Some(rows) => {
+                        self.settings_page.computer_notes =
+                            crate::canonical_json_rows(rows.clone(), "id")
+                                .into_iter()
+                                .map(|mut note| {
+                                    crate::trim_json_field(&mut note, "app");
+                                    note
+                                })
+                                .collect();
+                    }
+                    None => {
+                        self.settings_page.computer_problem = UNREADABLE_ANSWER.to_string();
+                    }
+                }
             }
             "settings.computer.changed" => {
                 self.surface_call_tagged(store, "settings.computer", "computer.status", json!({}));
