@@ -377,6 +377,9 @@ impl SettingsUi {
             rows.extend(self.pairing_rows(env, ctx.privacy));
         }
         let mut token_rows = Vec::new();
+        if !self.tokens_problem.is_empty() {
+            token_rows.push(note_row("tokens-problem", &self.tokens_problem, ""));
+        }
         if !self.tokens_loaded {
             token_rows.push(note_row(
                 "tokens-loading",

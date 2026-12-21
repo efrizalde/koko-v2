@@ -133,7 +133,12 @@ impl SettingsUi {
             skill_rows.push(note_row("skills-problem", &self.skills_problem, ""));
         }
         match &self.skills {
-            None => skill_rows.push(note_row("skills-loading", "Loading skills\u{2026}", "")),
+            // A failed first load shows its problem line
+            // above, not a loading line under it forever.
+            None if self.skills_problem.is_empty() => {
+                skill_rows.push(note_row("skills-loading", "Loading skills\u{2026}", ""))
+            }
+            None => {}
             Some(inventory) => {
                 if let Some(machines) = inventory.get("machines").and_then(Json::as_array) {
                     for machine in machines {
@@ -277,7 +282,10 @@ impl SettingsUi {
             plugin_rows.push(note_row("plugins-problem", &self.plugins_problem, ""));
         }
         match &self.plugins {
-            None => plugin_rows.push(note_row("plugins-loading", "Loading plugins\u{2026}", "")),
+            None if self.plugins_problem.is_empty() => {
+                plugin_rows.push(note_row("plugins-loading", "Loading plugins\u{2026}", ""))
+            }
+            None => {}
             Some(inventory) => {
                 if let Some(machines) = inventory.get("machines").and_then(Json::as_array) {
                     for machine in machines {

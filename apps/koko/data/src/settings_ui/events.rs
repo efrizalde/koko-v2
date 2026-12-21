@@ -74,6 +74,7 @@ impl Koko {
                         |provider| &mut provider.kind,
                     );
                     self.settings_page.providers_loaded = true;
+                    self.settings_page.providers_problem.clear();
                 }
                 if let Some(map) = result
                     .get("coordinator_mcp_servers")
@@ -330,6 +331,7 @@ impl Koko {
                         |token| &mut token.id,
                     );
                     self.settings_page.tokens_loaded = true;
+                    self.settings_page.tokens_problem.clear();
                 }
             }
             "settings.tokens.changed" => {
@@ -581,11 +583,44 @@ impl Koko {
                 self.settings_page.share_base = None;
                 self.onboarding_permission_write_failed(store);
             }
-            "settings.accounts" => {
+            // A failed first load settles `loaded` like the
+            // worktrees arm below: the sections check
+            // `!loaded` before the problem line, so problem
+            // alone left "Loading…" up for the session and
+            // the error unreachable. A refresh failure over
+            // loaded rows keeps the rows and shows the error.
+            "settings.accounts" | "settings.accounts.changed" => {
+                self.settings_page.accounts_loaded = true;
                 self.settings_page.accounts_problem = message.to_string();
             }
-            "settings.acp.agents" | "settings.acp.registry" | "settings.acp.changed" => {
+            "settings.providers" => {
+                self.settings_page.providers_loaded = true;
+                self.settings_page.providers_problem = message.to_string();
+            }
+            "settings.acp.agents" => {
+                self.settings_page.acp_loaded = true;
                 self.settings_page.acp_problem = message.to_string();
+            }
+            "settings.acp.registry" => {
+                self.settings_page.acp_registry_loaded = true;
+                self.settings_page.acp_problem = message.to_string();
+            }
+            "settings.acp.changed" => {
+                self.settings_page.acp_problem = message.to_string();
+            }
+            "settings.tokens" | "settings.tokens.changed" => {
+                self.settings_page.tokens_loaded = true;
+                self.settings_page.tokens_problem = message.to_string();
+            }
+            "settings.share" => {
+                // The share never landed: its "Waiting for…"
+                // lines must not outlive the call, or every
+                // shared field reads queued forever.
+                self.settings_page.share_waiting.clear();
+                self.settings_page.share_base = None;
+            }
+            "settings.network.code" => {
+                self.settings_page.machines_problem = message.to_string();
             }
             "settings.pairing.create" => {
                 self.settings_page.pairing.creating = false;
@@ -612,6 +647,7 @@ impl Koko {
             }
             "settings.integrations" | "settings.integrations.changed" => {
                 self.settings_page.integrations_busy.clear();
+                self.settings_page.integrations_loaded = true;
                 self.settings_page.integrations_problem = message.to_string();
             }
             "settings.skills" => self.settings_page.skills_problem = message.to_string(),

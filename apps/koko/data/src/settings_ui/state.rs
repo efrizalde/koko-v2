@@ -213,6 +213,8 @@ pub struct SettingsUi {
     pub coordinator_mcp: Vec<(String, Vec<String>)>,
     /// Providers have answered.
     pub providers_loaded: bool,
+    /// Providers problem line.
+    pub providers_problem: String,
     /// Harness update states by kind (raw `harness_updates.list`).
     pub harness_updates: HashMap<String, Json>,
     /// Harness update busy kinds.
@@ -263,6 +265,8 @@ pub struct SettingsUi {
     pub tokens: Vec<AccessToken>,
     /// Tokens have answered.
     pub tokens_loaded: bool,
+    /// Tokens problem line.
+    pub tokens_problem: String,
     /// Tailscale exposure (raw `access.exposure.get`).
     pub exposure: Option<Json>,
     /// Exposure problem line.
@@ -420,6 +424,7 @@ impl Default for SettingsUi {
             providers: Vec::new(),
             coordinator_mcp: Vec::new(),
             providers_loaded: false,
+            providers_problem: String::new(),
             harness_updates: HashMap::new(),
             harness_busy: Vec::new(),
             accounts: Vec::new(),
@@ -445,6 +450,7 @@ impl Default for SettingsUi {
             pairing: PairingState::default(),
             tokens: Vec::new(),
             tokens_loaded: false,
+            tokens_problem: String::new(),
             exposure: None,
             exposure_problem: String::new(),
             storage: None,
