@@ -214,11 +214,13 @@ impl Koko {
         };
         fork.machine_id = Some(machine_id.to_string());
         fork.note_loading = true;
+        let thread_id = fork.thread_id.clone();
+        let tag = format!("fork.note#{}", self.next_surface_generation("fork.note"));
         self.link
             .surface_call(
-                "fork.note",
+                &tag,
                 "threads.fork_note",
-                json!({ "thread_id": fork.thread_id, "machine_id": machine_id }),
+                json!({ "thread_id": thread_id, "machine_id": machine_id }),
             )
             .send
     }

@@ -63,14 +63,15 @@ impl Koko {
 
     /// Fetches the selected thread's tasks.
     pub fn shell_tasks_fetch(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         self.shell.tasks_loading = true;
-        self.shell.tasks_thread = thread_id.to_string();
+        self.shell.tasks_thread.clone_from(&thread_id);
+        let tag = format!("tasks.list#{}", self.next_surface_generation("tasks.list"));
         self.link
             .surface_call(
-                "tasks.list",
+                &tag,
                 methods::tasks::LIST,
                 json!({ "thread_id": thread_id }),
             )
@@ -84,9 +85,13 @@ impl Koko {
         };
         self.shell.explorer_query = query;
         self.shell.explorer_loading = true;
+        let tag = format!(
+            "explorer.search#{}",
+            self.next_surface_generation("explorer.search")
+        );
         self.link
             .surface_call(
-                "explorer.search",
+                &tag,
                 "files.search",
                 json!({ "project_id": project_id, "query": self.shell.explorer_query, "limit": 50 }),
             )
@@ -96,36 +101,48 @@ impl Koko {
     /// Refreshes the Changes panel: git status, checkpoints,
     /// recent commits, and the scoped diff.
     pub fn shell_changes_refresh(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         if self.shell.changes.thread_id != thread_id {
-            self.shell.changes.reset_for_thread(thread_id);
+            self.shell.changes.reset_for_thread(&thread_id);
         }
         self.shell.changes.loading = true;
         let mut frames = Vec::new();
+        let tag = format!(
+            "dock.gitstatus#{}",
+            self.next_surface_generation("dock.gitstatus")
+        );
         frames.extend(
             self.link
                 .surface_call(
-                    "dock.gitstatus",
+                    &tag,
                     methods::git::STATUS,
                     json!({ "thread_id": thread_id }),
                 )
                 .send,
         );
+        let tag = format!(
+            "dock.checkpoints#{}",
+            self.next_surface_generation("dock.checkpoints")
+        );
         frames.extend(
             self.link
                 .surface_call(
-                    "dock.checkpoints",
+                    &tag,
                     methods::threads::CHECKPOINTS,
                     json!({ "thread_id": thread_id }),
                 )
                 .send,
         );
+        let tag = format!(
+            "dock.gitlog#{}",
+            self.next_surface_generation("dock.gitlog")
+        );
         frames.extend(
             self.link
                 .surface_call(
-                    "dock.gitlog",
+                    &tag,
                     methods::git::LOG,
                     json!({ "thread_id": thread_id, "limit": 30 }),
                 )
@@ -137,7 +154,7 @@ impl Koko {
 
     /// Fetches the scoped diff (file list, no patches).
     pub fn shell_changes_fetch_diff(&mut self) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         let Some(source) = self.shell.changes.source() else {
@@ -156,18 +173,19 @@ impl Koko {
         };
         self.shell.changes.loading = true;
         self.shell.changes.diff_error.clear();
+        let tag = format!("dock.diff#{}", self.next_surface_generation("dock.diff"));
         self.link
             .surface_call(
-                "dock.diff",
+                &tag,
                 methods::threads::DIFF,
-                changes_diff_params(thread_id, source, PatchInclusion::Omit, None),
+                changes_diff_params(&thread_id, source, PatchInclusion::Omit, None),
             )
             .send
     }
 
     /// Fetches one file's patch for the current scope.
     pub fn shell_changes_fetch_patch(&mut self, path: &str) -> Vec<String> {
-        let Some(thread_id) = self.selected_id.as_deref() else {
+        let Some(thread_id) = self.selected_id.clone() else {
             return Vec::new();
         };
         let Some(source) = self.shell.changes.source() else {
@@ -177,11 +195,12 @@ impl Koko {
         self.shell.changes.patch_state = "loading";
         self.shell.changes.patch_text.clear();
         self.shell.changes.patch_truncated = false;
+        let tag = format!("dock.patch#{}", self.next_surface_generation("dock.patch"));
         self.link
             .surface_call(
-                "dock.patch",
+                &tag,
                 methods::threads::DIFF,
-                changes_diff_params(thread_id, source, PatchInclusion::Include, Some(path)),
+                changes_diff_params(&thread_id, source, PatchInclusion::Include, Some(path)),
             )
             .send
     }
@@ -439,9 +458,13 @@ impl Koko {
             "30d" => json!({ "days": 30 }),
             _ => json!({}),
         };
+        let tag = format!(
+            "usage.summary#{}",
+            self.next_surface_generation("usage.summary")
+        );
         frames.extend(
             self.link
-                .surface_call("usage.summary", methods::usage::SUMMARY, params)
+                .surface_call(&tag, methods::usage::SUMMARY, params)
                 .send,
         );
         frames.extend(

@@ -70,6 +70,12 @@ impl Koko {
         {
             self.shell.prev_selected_id = Some(previous.to_string());
             self.shell.dock.save_thread(previous);
+            // Coordinator context tokens answer the previous
+            // thread's coordinator; a refresh still in
+            // flight must not land them on this one.
+            self.shell.coord_context_tokens = None;
+            self.shell.coord_refreshing = false;
+            self.invalidate_surface("coordinator.refresh");
         }
         self.unread.remove(thread_id);
         self.shell.toasts.retain(|toast| {
@@ -107,6 +113,23 @@ impl Koko {
         if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Changes {
             frames.extend(self.shell_changes_refresh());
             frames.extend(self.git_graph_fetch());
+        }
+        // As Changes: an open tasks/explorer panel answers
+        // the selected thread/project, so switching
+        // refetches instead of showing the previous
+        // thread's tasks or project's files.
+        if self.shell.dock.open
+            && matches!(
+                self.shell.dock.active_panel,
+                ShellPanel::Agents | ShellPanel::Activity | ShellPanel::Tasks
+            )
+            && self.shell.tasks_thread != thread_id
+        {
+            frames.extend(self.shell_tasks_fetch());
+        }
+        if self.shell.dock.open && self.shell.dock.active_panel == ShellPanel::Explorer {
+            let query = self.shell.explorer_query.clone();
+            frames.extend(self.shell_explorer_search(query));
         }
         if self.link.is_live() {
             frames.extend(self.link.open_thread(thread_id).send);

@@ -759,9 +759,13 @@ impl Koko {
                         "force": worktree.force,
                         "delete_branch": worktree.delete_branch,
                     });
+                    let tag = format!(
+                        "worktree.remove#{}",
+                        self.next_surface_generation("worktree")
+                    );
                     frames.extend(
                         self.link
-                            .surface_call("worktree.remove", "threads.worktree.remove", params)
+                            .surface_call(&tag, "threads.worktree.remove", params)
                             .send,
                     );
                 }
