@@ -95,7 +95,7 @@ impl Serialize for RootAccess {
 }
 
 /// Live state of a group member or additional folder.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemberStatus {
     /// Present (and a repository, for members).
@@ -106,9 +106,14 @@ pub enum MemberStatus {
     /// The folder exists but is no longer a git repository.
     NotGit,
     /// A status this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(MemberStatus {
+    "ok" => Ok,
+    "missing" => Missing,
+    "not_git" => NotGit
+});
 
 /// One git repository of a group project.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -373,7 +378,7 @@ pub struct ProjectsMembersRetryParams {
 pub const PROJECT_ROOTS_MAX: usize = 63;
 
 /// Why a folder cannot join a project.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RootProblemKind {
     /// Not an absolute path.
@@ -401,9 +406,23 @@ pub enum RootProblemKind {
     /// A root id that is not one of the project's folders.
     UnknownRoot,
     /// A problem kind this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(RootProblemKind {
+    "not_absolute" => NotAbsolute,
+    "not_found" => NotFound,
+    "not_directory" => NotDirectory,
+    "is_main" => IsMain,
+    "inside_main" => InsideMain,
+    "contains_main" => ContainsMain,
+    "duplicate" => Duplicate,
+    "overlaps" => Overlaps,
+    "too_many" => TooMany,
+    "alias_taken" => AliasTaken,
+    "alias_invalid" => AliasInvalid,
+    "unknown_root" => UnknownRoot
+});
 
 /// A folder problem the user can act on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

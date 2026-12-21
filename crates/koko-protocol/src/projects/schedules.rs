@@ -9,8 +9,7 @@ pub const REPO_SCHEDULES_FILE: &str = ".koko/schedules.json";
 
 /// When a schedule runs. Wall-clock rules are read in the
 /// schedule's `time_zone`.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleTiming {
     /// One run at this RFC 3339 moment.
     Once {
@@ -48,13 +47,50 @@ pub enum ScheduleTiming {
     },
     /// A timing kind this client predates. Display-only: never
     /// send it back in a draft (the daemon would refuse it).
-    #[serde(other)]
     Unknown,
 }
 
+impl<'de> Deserialize<'de> for ScheduleTiming {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire {
+            Once { at: String },
+            EveryHours { hours: u32, from: String },
+            AfterFinish { minutes: u32 },
+            Daily { time: String },
+            Weekly { days: Vec<u8>, time: String },
+            Cron { expr: String },
+        }
+        let wire = crate::decode_trimmed_tagged(
+            deserializer,
+            "kind",
+            Some(&[
+                "once",
+                "every_hours",
+                "after_finish",
+                "daily",
+                "weekly",
+                "cron",
+            ]),
+        )?;
+        Ok(match wire {
+            None => Self::Unknown,
+            Some(Wire::Once { at }) => Self::Once { at },
+            Some(Wire::EveryHours { hours, from }) => Self::EveryHours { hours, from },
+            Some(Wire::AfterFinish { minutes }) => Self::AfterFinish { minutes },
+            Some(Wire::Daily { time }) => Self::Daily { time },
+            Some(Wire::Weekly { days, time }) => Self::Weekly { days, time },
+            Some(Wire::Cron { expr }) => Self::Cron { expr },
+        })
+    }
+}
+
 /// Which machine a run starts on.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ScheduleMachine {
     /// The schedule's home machine.
     Home,
@@ -68,8 +104,30 @@ pub enum ScheduleMachine {
     /// Any online machine with the project, home first.
     Any,
     /// A machine kind this client predates.
-    #[serde(other)]
     Unknown,
+}
+
+impl<'de> Deserialize<'de> for ScheduleMachine {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire {
+            Home,
+            Fixed { machine_id: String, name: String },
+            Any,
+        }
+        let wire =
+            crate::decode_trimmed_tagged(deserializer, "kind", Some(&["home", "fixed", "any"]))?;
+        Ok(match wire {
+            None => Self::Unknown,
+            Some(Wire::Home) => Self::Home,
+            Some(Wire::Fixed { machine_id, name }) => Self::Fixed { machine_id, name },
+            Some(Wire::Any) => Self::Any,
+        })
+    }
 }
 
 // `Unknown` timing/machine values are display-only: there is
@@ -419,7 +477,7 @@ pub struct MovedThreadTarget {
 }
 
 /// What started a run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleRunTrigger {
     /// Due time reached.
@@ -429,12 +487,17 @@ pub enum ScheduleRunTrigger {
     /// Run now.
     Manual,
     /// A trigger this client predates.
-    #[serde(other)]
     Unknown,
 }
 
+crate::trimmed_wire_enum!(ScheduleRunTrigger {
+    "scheduled" => Scheduled,
+    "catch_up" => CatchUp,
+    "manual" => Manual
+});
+
 /// How a run ended (or that it is still going).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ScheduleRunOutcome {
     /// Starting.
@@ -448,9 +511,16 @@ pub enum ScheduleRunOutcome {
     /// Finished badly.
     Failed,
     /// An outcome this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ScheduleRunOutcome {
+    "starting" => Starting,
+    "started" => Started,
+    "skipped" => Skipped,
+    "succeeded" => Succeeded,
+    "failed" => Failed
+});
 
 /// One recorded schedule run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

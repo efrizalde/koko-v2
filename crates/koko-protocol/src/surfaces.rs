@@ -463,7 +463,7 @@ pub struct DaemonUpdateStatus {
 }
 
 /// Source selector for a `threads.diff` request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum DiffSource {
     /// Everything since the thread started.
@@ -486,6 +486,40 @@ pub enum DiffSource {
         /// Commit hash from `git.log`.
         commit: String,
     },
+}
+
+impl<'de> serde::Deserialize<'de> for DiffSource {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(serde::Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum Wire {
+            Thread,
+            Turn {
+                turn_id: String,
+            },
+            Uncommitted,
+            Branch {
+                #[serde(default)]
+                base: Option<String>,
+            },
+            Commit {
+                commit: String,
+            },
+        }
+        // Strict: no Unknown variant, unknown tags refuse.
+        let wire = crate::decode_trimmed_tagged::<D, Wire>(deserializer, "kind", None)?
+            .ok_or_else(|| serde::de::Error::custom("unknown diff source kind"))?;
+        Ok(match wire {
+            Wire::Thread => Self::Thread,
+            Wire::Turn { turn_id } => Self::Turn { turn_id },
+            Wire::Uncommitted => Self::Uncommitted,
+            Wire::Branch { base } => Self::Branch { base },
+            Wire::Commit { commit } => Self::Commit { commit },
+        })
+    }
 }
 
 /// `threads.diff` params.

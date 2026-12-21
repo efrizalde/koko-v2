@@ -19,7 +19,7 @@ pub struct FederationSection {
 }
 
 /// Why a machine was skipped in a federated read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FederationSkipReason {
     /// Offline.
@@ -35,9 +35,17 @@ pub enum FederationSkipReason {
     /// Answered with an error.
     Failed,
     /// A reason this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(FederationSkipReason {
+    "offline" => Offline,
+    "paused" => Paused,
+    "unsupported" => Unsupported,
+    "refused" => Refused,
+    "timed_out" => TimedOut,
+    "failed" => Failed
+});
 
 // A future scope has no safe word to send back (widening it
 // would move the item), so serialization fails instead of
@@ -139,7 +147,7 @@ pub struct NoteChecklist {
 }
 
 /// Special project-note roles.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectNoteRole {
     /// Project brief.
@@ -147,12 +155,16 @@ pub enum ProjectNoteRole {
     /// Setup notes.
     Setup,
     /// A role this client predates.
-    #[serde(other)]
     Unknown,
 }
 
+crate::trimmed_wire_enum!(ProjectNoteRole {
+    "brief" => Brief,
+    "setup" => Setup
+});
+
 /// Note category.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoteCategory {
     /// A preference.
@@ -164,9 +176,15 @@ pub enum NoteCategory {
     /// A gotcha (history).
     Gotcha,
     /// A category this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(NoteCategory {
+    "preference" => Preference,
+    "decision" => Decision,
+    "convention" => Convention,
+    "gotcha" => Gotcha
+});
 
 /// A note claim flagged stale against a path/commit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

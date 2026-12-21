@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Directory entry kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum FileEntryKind {
     /// Regular file.
@@ -10,9 +10,13 @@ pub enum FileEntryKind {
     /// Directory.
     Directory,
     /// Anything else.
-    #[serde(other)]
     Other,
 }
+
+crate::trimmed_wire_enum!(FileEntryKind, Other {
+    "file" => File,
+    "directory" => Directory
+});
 
 /// One directory entry for the file explorer.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]

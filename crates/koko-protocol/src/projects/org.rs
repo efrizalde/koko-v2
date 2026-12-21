@@ -578,7 +578,7 @@ pub struct ThreadsFindParams {
 }
 
 /// Which side of the conversation a find hit came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadFindRole {
     /// The person.
@@ -588,12 +588,17 @@ pub enum ThreadFindRole {
     /// A tool.
     Tool,
     /// A role this client predates.
-    #[serde(other)]
     Unknown,
 }
 
+crate::trimmed_wire_enum!(ThreadFindRole {
+    "user" => User,
+    "assistant" => Assistant,
+    "tool" => Tool
+});
+
 /// Which text of a transcript row a find hit is in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThreadFindPart {
     /// Prompt or assistant message text.
@@ -605,9 +610,15 @@ pub enum ThreadFindPart {
     /// Tool call result text.
     ToolOutput,
     /// A part this client predates.
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(ThreadFindPart {
+    "message" => Message,
+    "reasoning" => Reasoning,
+    "tool_input" => ToolInput,
+    "tool_output" => ToolOutput
+});
 
 /// One `threads.find` hit.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

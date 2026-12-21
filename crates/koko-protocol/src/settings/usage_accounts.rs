@@ -198,8 +198,7 @@ pub struct UsageLimitsParams {
 }
 
 /// Where a provider's current limits came from.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitsSource {
     /// Turn-free live read of the account.
     Live,
@@ -210,13 +209,18 @@ pub enum LimitsSource {
     /// User-configured HTTP quota source.
     QuotaSource,
     /// A source this client does not know.
-    #[serde(other)]
     Unknown,
 }
 
+crate::trimmed_wire_enum!(LimitsSource {
+    "live" => Live,
+    "session" => Session,
+    "stored" => Stored,
+    "quota_source" => QuotaSource
+});
+
 /// Why a live read left limit values as they were.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LimitsStale {
     /// Login due for refresh; only the provider's session renews it.
     LoginRefresh,
@@ -229,9 +233,16 @@ pub enum LimitsStale {
     /// Cache from an earlier daemon run; no live read has succeeded yet.
     FromLastRun,
     /// A reason this client does not know (show no caption, as main does).
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(LimitsStale {
+    "login_refresh" => LoginRefresh,
+    "throttled" => Throttled,
+    "unavailable" => Unavailable,
+    "signed_out" => SignedOut,
+    "from_last_run" => FromLastRun
+});
 
 /// Banked reset credits for an account.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -432,8 +443,7 @@ pub struct ResetCreditRedeemResult {
 // ---- accounts ----
 
 /// Sign-in state of one account.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AccountStatus {
     /// Signed in and usable.
     SignedIn,
@@ -443,9 +453,14 @@ pub enum AccountStatus {
     SignedOut,
     /// State not known / not recognized.
     #[default]
-    #[serde(other)]
     Unknown,
 }
+
+crate::trimmed_wire_enum!(AccountStatus {
+    "signed_in" => SignedIn,
+    "needs_sign_in" => NeedsSignIn,
+    "signed_out" => SignedOut
+});
 
 /// Identity a harness reports for an account.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
