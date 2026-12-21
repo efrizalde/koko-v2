@@ -829,6 +829,22 @@ seeded Geist numbers are still the pre-delta ones
 model picker ~90.5-91.3), transcript ~85.5%
 largest gap; device test still zero, unsigned
 exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++), and again at
+`0a90028` (round 106 merged — docs78 `a5f9c8a`,
+tests90 `78fbb98` in-flight mutation guards and
+M8CallDone error-generation settle, data 929;
+testscore80 `4b5d0e1` mask admin command, snmpd,
+torrc secret forms, core 665; quality52 still in
+flight, not landed; picker-parity still unmerged;
+transcript parity still not re-captured after
+transcript-delta `373199a`; CI run 50860321930
+success all 10 jobs at `0bf9c23`; MVP build
+50858931699 success at `53d32d0`; latest seeded
+Geist numbers are still the pre-delta ones
+(sidebar ~94.6, transcript ~85.5, composer ~93.5,
+model picker ~90.5-91.3), transcript ~85.5%
+largest gap; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
 honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
