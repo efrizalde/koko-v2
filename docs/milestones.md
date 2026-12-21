@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `87f295a` (2026-12-21): M1–M4 done;
+Status at integration HEAD `3ecc200` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -29,14 +29,19 @@ unsigned per-user `koko-setup.exe`, merged at `fc2cd5f` from
 device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
-green CI run 50721096035 success, all 10 passing;
-round 82 merged at `87f295a` — docs54 `57bf6bf`,
+green CI run 50723892526 success, all 10 passing;
+round 83 merged at `3ecc200` — docs55 `e1ed9d5`,
+testscore57 `df8b644` (padded tagged/remaining
+wire words; protocol 171 tests), tests67 `8d3dd47`
+(stale login/secret/scan answers drop; data 794
+tests); round 82 merged at `87f295a` — docs54 `57bf6bf`,
 testscore56 `dc8d317` (padded resaved wire words),
 tests66 `b8669ad` (stale settings/picker generation
 drops; data 790 tests); inline-code chip +
 image-redirect fork slices recorded pending
-recapture/device proof; MVP run 50718213876 was
-queued, no result claimed; round 81 merged at
+recapture/device proof; MVP run 50718213876 still
+in progress at audit, no result claimed;
+round 81 merged at
 `12660eb` — docs53 `4c00461`,
 testscore55 `58a4e6a` (padded wire words, find order,
 attention tie), tests65 `947815d` (stale surface answers

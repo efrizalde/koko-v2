@@ -1,14 +1,19 @@
 # Release checklist (M11)
 
-State at 2026-12-21, integration HEAD `87f295a`
-(CI run 50721096035 success, 10/10;
-round 82 merged at `87f295a` — docs54 `57bf6bf`,
+State at 2026-12-21, integration HEAD `3ecc200`
+(CI run 50723892526 success, 10/10;
+round 83 merged at `3ecc200` — docs55 `e1ed9d5`,
+testscore57 `df8b644` (padded tagged/remaining
+wire words; protocol 171 tests), tests67 `8d3dd47`
+(stale login/secret/scan answers drop; data 794
+tests); round 82 merged at `87f295a` — docs54 `57bf6bf`,
 testscore56 `dc8d317` (padded resaved wire words),
 tests66 `b8669ad` (stale settings/picker generation
 drops; data 790 tests); inline-code chip +
 image-redirect fork slices recorded pending
-recapture/device proof; MVP run 50718213876 was
-queued, no result claimed; round 81 merged at
+recapture/device proof; MVP run 50718213876 still
+in progress at audit, no result claimed;
+round 81 merged at
 `12660eb` — docs53 `4c00461`,
 testscore55 `58a4e6a` (padded wire words, find order,
 attention tie), tests65 `947815d` (stale surface answers
