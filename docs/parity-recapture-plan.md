@@ -659,7 +659,23 @@ latest seeded Geist numbers unchanged, transcript
 ~85.5% largest gap, nothing re-captured; device test
 still zero, unsigned exe/installer device-untested,
 not release-ready; honest estimate ~89-90%, not
-verified 90++; quality40 still unmerged/dirty)
+verified 90++; quality40 still unmerged/dirty), and
+again at `b58b8d2` (round 95 merged at `ac3d219` —
+docs67 `bf4070d`, tests79 `147412a` malformed
+settings answers settle like failures, data 857
+tests; testscore69 `88c18dd` structured credential
+format privacy leaks, core 630; quality41 `437a2e0`
+fakedaemon/text-chunk silent passes closed,
+test-scripts 1179, superseding the quality40
+unmerged/dirty note; CI run 50778325009 failed the
+Rust job on clippy `too_many_lines`, fixed at
+`b58b8d2`, rerun pending, not claimed green, last
+green CI run 50772530653 success 10/10 at `77cf887`;
+latest seeded Geist numbers unchanged, transcript
+~85.5% largest gap, nothing re-captured; device test
+still zero, unsigned exe/installer device-untested,
+not release-ready; honest estimate ~89-90%, not
+verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `77cf887` (2026-12-21): M1–M4 done;
+Status at integration HEAD `b58b8d2` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,21 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50772530653 success, all 10 passing;
+round 95 merged at `ac3d219` — docs67 `bf4070d`,
+tests79 `147412a` (malformed settings answers settle
+like failures; data 857 tests), testscore69 `88c18dd`
+(structured credential format privacy leaks; core 630),
+quality41 `437a2e0` (fakedaemon/text-chunk silent
+passes closed; test-scripts 1179, superseding the
+quality40 unmerged/dirty note); CI run 50778325009
+failed the Rust job on clippy `too_many_lines`, fixed
+at `b58b8d2`, rerun pending — not claimed green (last
+green CI run 50772530653 success all 10 jobs at
+`77cf887`); transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope (device
+test zero);
 round 94 merged at `77cf887` — docs66 `c759e6f`,
 tests78 `0202725` (malformed shell answers settle like
 failures instead of leaving pending/loading state stuck;

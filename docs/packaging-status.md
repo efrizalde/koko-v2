@@ -284,10 +284,29 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-66 audit at
-integration `77cf887` (CI run 50772530653 success all 10 jobs; earlier CI run 50764847410 failed
+fork-tests wired `5dfaffa`; round-68 audit at
+integration `b58b8d2` (CI run 50778325009 failed the
+Rust job on clippy `too_many_lines`, fixed at
+`b58b8d2`, rerun pending, not claimed green; earlier
+CI run 50772530653 success all 10 jobs at `77cf887`;
+earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 95 merged at `ac3d219` — docs67 `bf4070d`,
+tests79 `147412a` (malformed settings answers settle
+like failures; data 857 tests), testscore69 `88c18dd`
+(structured credential format privacy leaks; core 630),
+quality41 `437a2e0` (fakedaemon/text-chunk silent
+passes closed; test-scripts 1179, superseding the
+quality40 unmerged/dirty note); CI run 50778325009
+failed the Rust job on clippy `too_many_lines`, fixed
+at `b58b8d2`, rerun pending — not claimed green (last
+green CI run 50772530653 success all 10 jobs at
+`77cf887`); transcript ~85.5% remains the largest
+parity gap; honest estimate ~89-90%, not verified
+90++, not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope (device
+test zero);
 round 94 merged at `77cf887` — docs66 `c759e6f`,
 tests78 `0202725` (malformed shell answers settle like
 failures instead of leaving pending/loading state stuck;
