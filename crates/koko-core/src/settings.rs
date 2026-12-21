@@ -508,7 +508,16 @@ fn rail_entry(entry: &ProviderLimits, refresh: RefreshState) -> RailUsageEntry {
             }
         })
         .collect();
-    windows.sort_by(|a, b| a.remaining_percent.total_cmp(&b.remaining_percent));
+    // Equal remaining percents tie-break by window identity
+    // so a daemon that reorders its windows between reads
+    // cannot flip the card's rows back and forth.
+    windows.sort_by(|a, b| {
+        a.remaining_percent
+            .total_cmp(&b.remaining_percent)
+            .then_with(|| a.name.trim().cmp(b.name.trim()))
+            .then_with(|| a.window_minutes.cmp(&b.window_minutes))
+            .then_with(|| a.resets_at.cmp(&b.resets_at))
+    });
     // A blank/padded plan is no plan: it must not leave a
     // dangling separator (or its padding) in the label.
     let label = match entry.plan.as_deref().map(str::trim) {
@@ -563,11 +572,25 @@ pub fn rail_usage(result: &UsageLimitsResult, untracked: &BTreeSet<String>) -> V
             )
         })
         .collect();
-    entries.sort_by(|a, b| match (a.tightest_remaining, b.tightest_remaining) {
-        (Some(x), Some(y)) => x.total_cmp(&y),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => a.label.cmp(&b.label),
+    // Equal tightest percents tie-break by entry identity,
+    // like the no-windows case always did: daemon order
+    // alone would flip tied entries between reads.
+    entries.sort_by(|a, b| {
+        let tightest = match (a.tightest_remaining, b.tightest_remaining) {
+            (Some(x), Some(y)) => x.total_cmp(&y),
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => std::cmp::Ordering::Equal,
+        };
+        tightest
+            .then_with(|| a.label.cmp(&b.label))
+            .then_with(|| a.provider.trim().cmp(b.provider.trim()))
+            .then_with(|| {
+                a.instance
+                    .as_deref()
+                    .map(str::trim)
+                    .cmp(&b.instance.as_deref().map(str::trim))
+            })
     });
     entries
 }
@@ -916,6 +939,42 @@ mod tests {
         assert_eq!(entries[1].tightest_remaining, Some(75.0));
         assert!(entries[1].refreshing);
         assert_eq!(entries[1].label, "Claude Code");
+    }
+
+    #[test]
+    fn rail_usage_ties_order_by_identity_not_daemon_order() {
+        // Tied tightest percents (and tied windows inside an
+        // entry) must read the same whichever order the
+        // daemon listed them in, or the card flips rows
+        // between reads.
+        let window = |name: &str, minutes: u64| UsageLimit {
+            name: name.to_string(),
+            used_percent: 50.0,
+            window_minutes: Some(minutes),
+            resets_at: None,
+        };
+        let mut codex = limits("codex", 50.0);
+        codex.limits = vec![window("Weekly", 10_080), window("Session", 300)];
+        let mut claude = limits("claude-code", 50.0);
+        claude.limits = vec![window("Session", 300), window("Weekly", 10_080)];
+        let forward = rail_usage(
+            &UsageLimitsResult {
+                providers: vec![codex.clone(), claude.clone()],
+                ..Default::default()
+            },
+            &BTreeSet::new(),
+        );
+        let reversed = rail_usage(
+            &UsageLimitsResult {
+                providers: vec![claude, codex],
+                ..Default::default()
+            },
+            &BTreeSet::new(),
+        );
+        assert_eq!(forward, reversed);
+        assert_eq!(forward[0].label, "Claude Code");
+        assert_eq!(forward[0].windows[0].name, "Session");
+        assert_eq!(forward[1].windows[0].name, "Session");
     }
 
     #[test]
