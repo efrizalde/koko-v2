@@ -1428,7 +1428,30 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             // marker is distinctive enough to claim it.
             let word_inside = word_inside
                 && !(name == "PWD" && &text[name_start..after] == "Pwd" && rest.starts_with("::"));
-            if !word_inside && sep_len > 0 && !locator_suffix {
+            // A command namespace (`heroku auth:token`
+            // prints a token; it assigns nothing):
+            // `auth:` glued to a bare secret noun is
+            // the subcommand name, not a value. A real
+            // value after `auth:` still masks.
+            let namespace = name == "AUTH"
+                && rest.starts_with(':')
+                && [
+                    "token",
+                    "password",
+                    "passwd",
+                    "secret",
+                    "credentials",
+                    "passphrase",
+                ]
+                .iter()
+                .any(|noun| {
+                    rest[sep_len..].strip_prefix(noun).is_some_and(|tail| {
+                        tail.chars()
+                            .next()
+                            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+                    })
+                });
+            if !word_inside && sep_len > 0 && !locator_suffix && !namespace {
                 let colon = rest.starts_with([':', '\u{ff1a}']);
                 assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
             }
@@ -4063,9 +4086,11 @@ fn single_dash_long_flag_ranges(text: &str, lower: &str, ranges: &mut Vec<Sensit
             && !(name == "passwd" && lower[seg_start..start].contains("dscl"))
             && (cli_secret_flag(name, &parts)
                 || matches!(name, "storepass" | "keypass" | "truststorepass" | "pw"))
+            && !name.starts_with("ask-")
+            && !name.starts_with("prompt-")
             && !matches!(
                 parts.last(),
-                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env")
+                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env" | &"stdin" | &"prompt")
             );
         if secret_flag {
             let after = name_start + name_len;
@@ -4106,10 +4131,19 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         let secret_flag = cli_secret_flag(name, &parts);
         // `--password-file <path>` / `--secret-name <name>`
         // name where the secret lives, not the secret.
+        // Boolean spellings name where the secret
+        // comes from, not the secret: `--password-
+        // stdin`, `--ask-vault-pass`, `--password-
+        // prompt`, and OpenVPN's `--auth-user-pass
+        // [file]` (the file path stays; the inline
+        // block's contents mask as XML).
         let secret_flag = secret_flag
+            && name != "auth-user-pass"
+            && !name.starts_with("ask-")
+            && !name.starts_with("prompt-")
             && !matches!(
                 parts.last(),
-                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env")
+                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env" | &"stdin" | &"prompt")
             );
         if boundary && secret_flag {
             let after = name_start + name_len;
@@ -4599,6 +4633,13 @@ fn prose_is_ranges(
         "pwd" | "passwd" | "passcode" | "token" | "api-key" | "apikey" => {
             if net_is(text, tokens, i + 1, "is") {
                 net_is_value(text, tokens, i + 2, ranges);
+            } else if net_is(text, tokens, i + 1, "for") {
+                for j in i + 2..tokens.len().min(i + 6) {
+                    if net_is(text, tokens, j, "is") {
+                        net_is_value(text, tokens, j + 1, ranges);
+                        break;
+                    }
+                }
             }
         }
         "pin" => {
@@ -4667,6 +4708,19 @@ fn network_keyword_ranges(
             "password" | "passphrase" | "pass-phrase" | "psk" | "psksecret" => {
                 if net_is(text, tokens, i + 1, "is") {
                     net_is_value(text, tokens, i + 2, ranges);
+                } else if net_is(text, tokens, i + 1, "for") {
+                    // `password for the wifi is …`: a
+                    // short qualifier rides between the
+                    // keyword and `is`; only a secret-
+                    // shaped value claims it, so
+                    // `password for the account is
+                    // expired` stays prose.
+                    for j in i + 2..tokens.len().min(i + 6) {
+                        if net_is(text, tokens, j, "is") {
+                            net_is_value(text, tokens, j + 1, ranges);
+                            break;
+                        }
+                    }
                 } else {
                     let value = net_value_idx(text, tokens, i + 1);
                     net_mask_value(text, tokens, value, set_line, ranges);
@@ -4675,6 +4729,13 @@ fn network_keyword_ranges(
             "secret" => {
                 if net_is(text, tokens, i + 1, "is") {
                     net_is_value(text, tokens, i + 2, ranges);
+                } else if net_is(text, tokens, i + 1, "for") {
+                    for j in i + 2..tokens.len().min(i + 6) {
+                        if net_is(text, tokens, j, "is") {
+                            net_is_value(text, tokens, j + 1, ranges);
+                            break;
+                        }
+                    }
                 } else {
                     // A bare `secret` is an English word
                     // (`secret ingredient`): it claims a
@@ -4691,6 +4752,26 @@ fn network_keyword_ranges(
                 }
             }
             "community" => community_ranges(text, tokens, i, set_line, ranges),
+            _ => network_keyword_extra_ranges(text, tokens, i, &kw, indented, set_line, ranges),
+        }
+    }
+}
+
+/// The remaining keyword arms of
+/// `network_keyword_ranges`: hyphenated key
+/// commands, `IKEv2` pre-shared keys, HSRP
+/// authentication, Redis/LDAP/snmpd/torrc config
+/// keywords, and the weak `key`.
+fn network_keyword_extra_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    kw: &str,
+    indented: bool,
+    set_line: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    match kw {
             "key-string"
             | "wpa-psk"
             | "authentication-key"
@@ -4731,13 +4812,19 @@ fn network_keyword_ranges(
             // Redis config auth (`requirepass …`,
             // `masterauth …`, `sentinel-pass …`).
             "requirepass" | "masterauth" | "sentinel-pass" | "rootpw" | "bindpw" | "olcrootpw"
-            | "defcommunity" | "defauthpassphrase" | "defprivpassphrase" => {
+            | "defcommunity" | "defauthpassphrase" | "defprivpassphrase"
+            // snmpd.conf community lines and torrc's
+            // control password (plain or hashed): the
+            // keyword is distinctive config vocabulary,
+            // so the next token is the credential even
+            // when it reads as an ordinary word.
+            | "rocommunity" | "rwcommunity" | "rocommunity6" | "rwcommunity6"
+            | "controlpassword" | "hashedcontrolpassword" => {
                 net_mask_value(text, tokens, i + 1, true, ranges);
             }
             "auth-pass" => auth_pass_ranges(text, tokens, i, ranges),
             "key" => network_key_ranges(text, tokens, i, indented, set_line, ranges),
-            _ => {}
-        }
+        _ => {}
     }
 }
 
@@ -5797,6 +5884,94 @@ fn config_extra_ranges(
     true
 }
 
+/// Admin-tool flag credentials: Sysinternals
+/// psexec, ipmitool, OpenShift/Concourse logins,
+/// and the Jenkins CLI basic-auth pair.
+fn admin_flag_command_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let flag_value = |flag: &str, ranges: &mut Vec<SensitiveRange>| {
+        for j in i + 1..tokens.len() {
+            let raw = &text[tokens[j].start..tokens[j].end];
+            if raw == flag {
+                mask_cli_token(text, tokens, j + 1, ranges);
+            } else if raw.starts_with(flag) && !raw.starts_with("--") && raw.len() > flag.len() {
+                mask_attached(text, tokens[j], flag.len(), ranges);
+            }
+        }
+    };
+    match cmd {
+        "psexec" | "psexec64" => {
+            // Sysinternals `psexec \\host -u <user>
+            // -p <password> cmd` (the impacket
+            // spelling carries `user:pass@host`).
+            flag_value("-p", ranges);
+        }
+        "ipmitool" => {
+            // `-P` is the BMC password and `-k`/`-y`
+            // the KG key; `-f <file>` and `-E` (env)
+            // name where it lives and stay.
+            flag_value("-P", ranges);
+            flag_value("-k", ranges);
+            flag_value("-y", ranges);
+        }
+        "oc" if (i + 1..tokens.len()).any(|j| net_is(text, tokens, j, "login")) => {
+            // OpenShift `oc login -u <user> -p
+            // <password>`; other `oc` verbs' `-p`
+            // (patch type, project) stay.
+            flag_value("-p", ranges);
+        }
+        "fly"
+            if (i + 1..tokens.len()).any(|j| net_is(text, tokens, j, "login"))
+                && (i + 1..tokens.len()).any(|j| {
+                    let raw = &text[tokens[j].start..tokens[j].end];
+                    raw == "-u" || raw.starts_with("--username")
+                }) =>
+        {
+            // Concourse `fly -t <target> login -u
+            // <user> -p <password>`; the username
+            // requirement keeps fly.io's `fly auth
+            // login` (no password flag) readable.
+            flag_value("-p", ranges);
+        }
+        "jenkins-cli" => {
+            // `jenkins-cli -auth <user>:<password>`;
+            // `-auth @<file>` names a file and stays.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                let value = if raw == "-auth" {
+                    tokens.get(j + 1).map(|t| (0, *t))
+                } else if let Some(rest) = raw.strip_prefix("-auth=") {
+                    let _ = rest;
+                    Some((6, tokens[j]))
+                } else {
+                    None
+                };
+                if let Some((skip, token)) = value {
+                    let raw = &text[token.start + skip..token.end];
+                    if !raw.starts_with('@')
+                        && let Some(colon) = raw.find(':')
+                    {
+                        let pass = raw[colon + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                        if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                            ranges.push(SensitiveRange {
+                                start: token.start + skip + colon + 1,
+                                end: token.start + skip + colon + 1 + pass.len(),
+                            });
+                        }
+                    }
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Command-scoped single-dash flags and positionals:
 /// the flag letter means password only under its own
 /// command (`sqlcmd -P`, `snmpwalk -A/-X/-c`,
@@ -5822,6 +5997,9 @@ fn single_dash_command_ranges(
             }
         }
     };
+    if admin_flag_command_ranges(text, tokens, i, cmd, ranges) {
+        return true;
+    }
     match cmd {
         "sqlcmd" | "osql" | "bcp" | "mosquitto_pub" | "mosquitto_sub" | "mosquitto_rr" => {
             flag_value("-P", ranges);
@@ -5998,6 +6176,104 @@ fn positional_command_ranges(
     true
 }
 
+/// Positional admin credentials: neo4j/grafana
+/// password resets, drush, cloudflared/ngrok
+/// tokens, and radtest's password/shared-secret
+/// positionals.
+fn admin_positional_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "neo4j-admin" => {
+            // `neo4j-admin dbms set-initial-password
+            // <password>` (older spelling drops the
+            // `dbms` verb); the `=` form is already
+            // an assignment.
+            for j in i + 1..tokens.len() {
+                if net_is(text, tokens, j, "set-initial-password") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        "grafana-cli" | "grafana" => {
+            // `grafana-cli admin reset-admin-password
+            // <password>`.
+            for j in i + 1..tokens.len() {
+                if net_is(text, tokens, j, "reset-admin-password") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        "drush" => {
+            // `drush user:password <user> <password>`
+            // (alias `upwd`); the `--password=` form
+            // is already a flag.
+            for j in i + 1..tokens.len() {
+                if matches!(net_kw(text, tokens[j]).as_str(), "user:password" | "upwd") {
+                    mask_cli_token(text, tokens, j + 2, ranges);
+                }
+            }
+        }
+        "cloudflared" => {
+            // `cloudflared tunnel token <token>` and
+            // `cloudflared service install <token>`
+            // carry the tunnel token positionally;
+            // `--token` is already a flag.
+            for j in i + 1..tokens.len() {
+                if (net_is(text, tokens, j, "tunnel") && net_is(text, tokens, j + 1, "token"))
+                    || (net_is(text, tokens, j, "service")
+                        && net_is(text, tokens, j + 1, "install"))
+                {
+                    mask_cli_token(text, tokens, j + 2, ranges);
+                }
+            }
+        }
+        "ngrok" => {
+            // `ngrok config add-authtoken <token>`
+            // (older spelling `ngrok authtoken …`).
+            for j in i + 1..tokens.len() {
+                if matches!(
+                    net_kw(text, tokens[j]).as_str(),
+                    "add-authtoken" | "authtoken"
+                ) {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        "radtest" => {
+            // `radtest <user> <password> <server>
+            // <nas-port> <shared-secret>`: the second
+            // and fifth positionals are credentials;
+            // `-d/-t/-i` take values of their own.
+            let mut pos: Vec<usize> = Vec::new();
+            let mut j = i + 1;
+            while j < tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if matches!(raw, "-d" | "-t" | "-i") {
+                    j += 2;
+                    continue;
+                }
+                if !raw.starts_with('-') {
+                    pos.push(j);
+                }
+                j += 1;
+            }
+            if let Some(pass) = pos.get(1) {
+                mask_cli_token(text, tokens, *pass, ranges);
+            }
+            if let Some(secret) = pos.get(4) {
+                mask_cli_token(text, tokens, *secret, ranges);
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Login/config positional credentials: `vault
 /// login <token>`, rclone config key/value pairs,
 /// `vercel env add`, `isql <dsn> <user> <password>`.
@@ -6008,6 +6284,9 @@ fn login_command_ranges(
     cmd: &str,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
+    if admin_positional_ranges(text, tokens, i, cmd, ranges) {
+        return true;
+    }
     match cmd {
         "vault" if net_is(text, tokens, i + 1, "login") => {
             // `vault login <token>`; method logins take
@@ -12920,6 +13199,144 @@ mod tests {
             "ansible-playbook site.yml --ask-become-pass",
             "COMPASS=northwest",
             "credibility: high",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn admin_command_and_config_forms_mask() {
+        for (text, expected) in [
+            // Command-scoped `-p`/`-P`: Sysinternals
+            // psexec, ipmitool's BMC password and KG
+            // key, OpenShift and Concourse logins.
+            (
+                "psexec \\\\host -u bob -p hunter2secret cmd",
+                format!("psexec \\\\host -u bob -p {MASK} cmd"),
+            ),
+            (
+                "ipmitool -I lanplus -H host -U admin -P hunter2secret power status",
+                format!("ipmitool -I lanplus -H host -U admin -P {MASK} power status"),
+            ),
+            (
+                "ipmitool -H host -U admin -Phunter2secret power status",
+                format!("ipmitool -H host -U admin -P{MASK} power status"),
+            ),
+            (
+                "oc login -u bob -p hunter2secret https://api.example.com",
+                format!("oc login -u bob -p {MASK} https://api.example.com"),
+            ),
+            (
+                "fly -t main login -u bob -p hunter2secret",
+                format!("fly -t main login -u bob -p {MASK}"),
+            ),
+            // Jenkins CLI basic-auth pair; the `@file`
+            // spelling stays below.
+            (
+                "jenkins-cli -s https://ci.example.com -auth bob:hunter2secret list-jobs",
+                format!("jenkins-cli -s https://ci.example.com -auth bob:{MASK} list-jobs"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn admin_positional_and_config_forms_mask() {
+        for (text, expected) in [
+            // Positional admin passwords/tokens.
+            (
+                "neo4j-admin dbms set-initial-password hunter2secret",
+                format!("neo4j-admin dbms set-initial-password {MASK}"),
+            ),
+            (
+                "grafana-cli admin reset-admin-password hunter2secret",
+                format!("grafana-cli admin reset-admin-password {MASK}"),
+            ),
+            (
+                "drush user:password bob hunter2secret",
+                format!("drush user:password bob {MASK}"),
+            ),
+            (
+                "cloudflared tunnel token hunter2secretvalue",
+                format!("cloudflared tunnel token {MASK}"),
+            ),
+            (
+                "cloudflared service install hunter2secretvalue",
+                format!("cloudflared service install {MASK}"),
+            ),
+            (
+                "ngrok config add-authtoken hunter2secretvalue",
+                format!("ngrok config add-authtoken {MASK}"),
+            ),
+            (
+                "ngrok authtoken hunter2secretvalue",
+                format!("ngrok authtoken {MASK}"),
+            ),
+            // radtest: password and shared secret are
+            // the second and fifth positionals.
+            (
+                "radtest bob hunter2secret localhost 0 sharedsecret99",
+                format!("radtest bob {MASK} localhost 0 {MASK}"),
+            ),
+            // snmpd.conf communities and torrc control
+            // passwords, plain and hashed.
+            ("rocommunity hunter2secret", format!("rocommunity {MASK}")),
+            (
+                "rwcommunity hunter2secret 10.0.0.0/8",
+                format!("rwcommunity {MASK} 10.0.0.0/8"),
+            ),
+            (
+                "ControlPassword hunter2secret",
+                format!("ControlPassword {MASK}"),
+            ),
+            (
+                "HashedControlPassword 16:ABCDEF0123456789ABCDEF0123456789ABCDEF01",
+                format!("HashedControlPassword {MASK}"),
+            ),
+            // Prose with a qualifier between the
+            // keyword and `is`.
+            (
+                "the passphrase for the disk is hunter2secret today",
+                format!("the passphrase for the disk is {MASK} today"),
+            ),
+            (
+                "password for the wifi is hunter2secret today",
+                format!("password for the wifi is {MASK} today"),
+            ),
+            (
+                "token for the api is hunter2secretvalue today",
+                format!("token for the api is {MASK} today"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            // Boolean stdin/prompt/ask flags name where
+            // the secret comes from; the next argument
+            // is not the secret.
+            "docker login -u bob --password-stdin registry.example.com",
+            "openconnect --passwd-on-stdin vpn.example.com",
+            "ansible-playbook --ask-vault-pass site.yml",
+            "tool --ask-password example.com",
+            "tool --password-prompt example.com",
+            // OpenVPN's file argument stays readable.
+            "openvpn --auth-user-pass creds.txt --config client.ovpn",
+            // A command namespace assigns nothing.
+            "heroku auth:token",
+            "run heroku auth:token to print it",
+            // File/env spellings and other verbs' flags.
+            "ipmitool -H host -U admin -f /etc/ipmi.pass power status",
+            "jenkins-cli -auth @/home/bob/.jenkins-token list-jobs",
+            "oc get pods -p wide",
+            "fly auth login",
+            "ngrok http 8080",
+            "cloudflared tunnel run mytunnel",
+            "drush upwd bob --password-from-env",
+            // Prose qualifiers with plain values stay.
+            "a passphrase for the key is required to unlock it",
+            "the password for the account is expired now",
+            "the token for the api is rotated weekly",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
