@@ -29,8 +29,8 @@ impl Koko {
         match trigger.kind {
             TriggerKind::Mention => {
                 if let Some(project_id) = &project {
-                    if self.composer.files_query != trigger.query {
-                        self.composer.files_query = trigger.query.clone();
+                    if self.composer.files_query.as_deref() != Some(trigger.query.as_str()) {
+                        self.composer.files_query = Some(trigger.query.clone());
                         self.composer.files_loading = true;
                         let out = self.link.files_search(
                             project_id,
@@ -41,10 +41,11 @@ impl Koko {
                     }
                     if trigger.query.is_empty() {
                         self.composer.mention_threads = self.recent_candidates();
-                        self.composer.mention_query = String::new();
+                        self.composer.mention_query = Some(String::new());
                         self.composer.mention_loading = false;
-                    } else if self.composer.mention_query != trigger.query {
-                        self.composer.mention_query = trigger.query.clone();
+                    } else if self.composer.mention_query.as_deref() != Some(trigger.query.as_str())
+                    {
+                        self.composer.mention_query = Some(trigger.query.clone());
                         self.composer.mention_loading = true;
                         let out = self.link.search_threads_scoped(project_id, &trigger.query);
                         frames.extend(out.send);
@@ -65,10 +66,10 @@ impl Koko {
     fn ensure_skills(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
         let key = self.skills_key();
-        if self.composer.skills_key == key {
+        if self.composer.skills_key.as_deref() == Some(key.as_str()) {
             return frames;
         }
-        self.composer.skills_key = key.clone();
+        self.composer.skills_key = Some(key.clone());
         self.composer.skills_loading = true;
         let target = self.active_target();
         let params = koko_protocol::composer::SkillsListParams {

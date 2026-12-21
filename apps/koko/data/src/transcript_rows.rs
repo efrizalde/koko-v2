@@ -345,6 +345,38 @@ impl Koko {
         (Value::list(rows), missing)
     }
 
+    /// Stores an image result under a byte cap, evicting the
+    /// oldest entries first. Data URLs run to ~11 MB of
+    /// base64 each; without a cap every image thread browsed
+    /// stays resident for the session.
+    pub(crate) fn cache_image(&mut self, source: String, value: String) {
+        const IMAGE_CACHE_CAP_BYTES: usize = 48 * 1024 * 1024;
+        if let Some(old) = self.image_cache.insert(source.clone(), value) {
+            self.image_cache_bytes -= old.len();
+            self.image_cache_order.retain(|key| key != &source);
+        }
+        self.image_cache_bytes += self.image_cache[&source].len();
+        self.image_cache_order.push_back(source);
+        while self.image_cache_bytes > IMAGE_CACHE_CAP_BYTES && self.image_cache_order.len() > 1 {
+            let Some(oldest) = self.image_cache_order.pop_front() else {
+                break;
+            };
+            if let Some(evicted) = self.image_cache.remove(&oldest) {
+                self.image_cache_bytes -= evicted.len();
+            }
+        }
+    }
+
+    /// Drops transport-failed image entries (`error:0`) so a
+    /// reconnect retries them; daemon-answered errors
+    /// (`error:{status}`, `error:toobig`) stay cached.
+    pub(crate) fn drop_transient_image_errors(&mut self) {
+        self.image_cache.retain(|_, value| value != "error:0");
+        self.image_cache_order
+            .retain(|key| self.image_cache.contains_key(key));
+        self.image_cache_bytes = self.image_cache.values().map(String::len).sum();
+    }
+
     /// Resolves an image source to a data URL / passthrough URL /
     /// error marker; `None` means a fetch is needed.
     pub(crate) fn resolve_image(&self, source: &str) -> Option<String> {

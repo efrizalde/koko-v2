@@ -68,7 +68,7 @@ impl Koko {
                         self.image_in_flight = Some(source);
                         return Some(Ok(Answer::Later(request)));
                     }
-                    self.image_cache.insert(source, "error:0".to_string());
+                    self.cache_image(source, "error:0".to_string());
                 }
                 Ok(Answer::Now(value))
             }

@@ -249,7 +249,7 @@ fn completion_lists_and_branches_fold_junk() {
         draft_project_id: Some("p1".to_string()),
         ..Koko::default()
     };
-    koko.composer.files_query = "a".to_string();
+    koko.composer.files_query = Some("a".to_string());
     fold_one(
         &mut koko,
         LinkEvent::FilesFound {
@@ -265,7 +265,7 @@ fn completion_lists_and_branches_fold_junk() {
     );
     assert_eq!(koko.composer.files, ["src/a.rs", "src/b c.rs"]);
 
-    koko.composer.skills_key = "k".to_string();
+    koko.composer.skills_key = Some("k".to_string());
     let skills: Vec<koko_protocol::composer::SkillInfo> = serde_json::from_value(json!([
         {"name": " review ", "path": "/s/review"},
         {"name": "review-again", "path": "/s/review"},
@@ -282,7 +282,7 @@ fn completion_lists_and_branches_fold_junk() {
     assert_eq!(koko.composer.skills.len(), 1);
     assert_eq!(koko.composer.skills[0].name, "review");
 
-    koko.composer.mention_query = "t".to_string();
+    koko.composer.mention_query = Some("t".to_string());
     let hits: Vec<koko_protocol::model::ThreadSearchHit> = serde_json::from_value(json!([
         {"thread": {"id": " t1 ", "project_id": " p1 ", "title": "One", "status": "idle"}},
         {"thread": {"id": "t1", "project_id": "p1", "title": "Twin", "status": "idle"}},

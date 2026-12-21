@@ -1,0 +1,195 @@
+//! Failed-fetch retry tests: a fetch that fails must not
+//! wedge its loading state or suppress every retry of the
+//! same query for the session, and the image cache must
+//! stay byte-bounded with transport errors retrying on
+//! reconnect.
+
+use super::*;
+
+fn live_koko() -> Koko {
+    let mut koko = Koko::default();
+    koko.link.on_open();
+    for frame in [
+        json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1", "features": []
+        }}),
+        json!({"id": 2, "result": {"projects": []}}),
+        json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko
+}
+
+fn fold_one(koko: &mut Koko, event: LinkEvent) -> Vec<String> {
+    koko.fold(&mut Store::default(), vec![event])
+}
+
+#[test]
+fn unscoped_composer_failure_unwedges_picker_fetches() {
+    let mut koko = Koko::default();
+    koko.composer.files_query = Some("ab".to_string());
+    koko.composer.files_loading = true;
+    koko.composer.mention_query = Some("ab".to_string());
+    koko.composer.mention_loading = true;
+    koko.composer.skills_key = Some("p1|claude-code|default".to_string());
+    koko.composer.skills_loading = true;
+    koko.composer
+        .catalog_requested
+        .insert("claude-code/default".to_string());
+    fold_one(
+        &mut koko,
+        LinkEvent::ComposerCallFailed {
+            thread_id: None,
+            message: "daemon said no".to_string(),
+        },
+    );
+    // Nothing stays loading and no recorded query/key
+    // suppresses the retry of the same spelling.
+    assert_eq!(koko.composer.files_query, None);
+    assert!(!koko.composer.files_loading);
+    assert_eq!(koko.composer.mention_query, None);
+    assert!(!koko.composer.mention_loading);
+    assert_eq!(koko.composer.skills_key, None);
+    assert!(!koko.composer.skills_loading);
+    assert!(koko.composer.catalog_requested.is_empty());
+    assert_eq!(koko.composer.feedback, "daemon said no");
+}
+
+#[test]
+fn thread_scoped_failure_keeps_picker_state() {
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
+    koko.composer.files_query = Some("ab".to_string());
+    koko.composer.files_loading = true;
+    koko.composer
+        .catalog_requested
+        .insert("claude-code/default".to_string());
+    fold_one(
+        &mut koko,
+        LinkEvent::ComposerCallFailed {
+            thread_id: Some("t1".to_string()),
+            message: "send failed".to_string(),
+        },
+    );
+    // A send/target failure says nothing about the picker
+    // fetches still in flight.
+    assert_eq!(koko.composer.files_query.as_deref(), Some("ab"));
+    assert!(koko.composer.files_loading);
+    assert_eq!(koko.composer.catalog_requested.len(), 1);
+}
+
+#[test]
+fn catalog_not_marked_requested_while_offline() {
+    let mut koko = Koko::default();
+    assert!(!koko.link.is_live());
+    assert!(koko.ensure_active_catalog().is_empty());
+    assert!(
+        koko.composer.catalog_requested.is_empty(),
+        "a dropped offline call must not suppress the live fetch"
+    );
+    let mut koko = live_koko();
+    assert!(!koko.ensure_active_catalog().is_empty());
+    assert_eq!(koko.composer.catalog_requested.len(), 1);
+    // Second ensure while in flight sends nothing.
+    assert!(koko.ensure_active_catalog().is_empty());
+}
+
+#[test]
+fn pr_detail_failure_allows_refetch() {
+    let mut koko = live_koko();
+    koko.transcript = Some(TranscriptState {
+        thread_id: "t1".to_string(),
+        blocks: vec![Block::Marker {
+            turn_id: "turn".to_string(),
+            seq: 1,
+            at: String::new(),
+            kind: koko_core::transcript::MarkerKind::PullRequest {
+                link: koko_protocol::transcript::PullRequestLink {
+                    owner: "efrizalde".to_string(),
+                    repo: "koko".to_string(),
+                    number: 7,
+                    url: "https://example.com/pr/7".to_string(),
+                    reason: "created".to_string(),
+                },
+            },
+        }],
+        ..Default::default()
+    });
+    assert!(!koko.request_pr_details().is_empty());
+    assert!(koko.request_pr_details().is_empty(), "in flight once");
+    fold_one(
+        &mut koko,
+        LinkEvent::SurfaceFailed {
+            tag: "pr.detail:7".to_string(),
+            message: "boom".to_string(),
+        },
+    );
+    assert!(
+        !koko.request_pr_details().is_empty(),
+        "a failed detail fetch retries on the next fold"
+    );
+}
+
+#[test]
+fn image_cache_evicts_oldest_over_byte_cap() {
+    let mut koko = Koko::default();
+    let chunk = "x".repeat(20 * 1024 * 1024);
+    koko.cache_image("a".to_string(), chunk.clone());
+    koko.cache_image("b".to_string(), chunk.clone());
+    koko.cache_image("c".to_string(), chunk);
+    // 60 MiB offered, 48 MiB cap: the oldest entry goes,
+    // the two newest stay.
+    assert_eq!(koko.resolve_image("a"), None);
+    assert!(koko.resolve_image("b").is_some());
+    assert!(koko.resolve_image("c").is_some());
+    assert!(koko.image_cache_bytes <= 48 * 1024 * 1024);
+    // Re-caching an existing key replaces, never double-counts.
+    let before = koko.image_cache_bytes;
+    koko.cache_image("c".to_string(), "error:404".to_string());
+    assert_eq!(
+        koko.image_cache_bytes,
+        before - 20 * 1024 * 1024 + "error:404".len()
+    );
+    assert_eq!(koko.image_cache_order.len(), koko.image_cache.len());
+}
+
+#[test]
+fn transient_image_errors_drop_for_reconnect_retry() {
+    let mut koko = Koko::default();
+    koko.cache_image("asset:1".to_string(), "error:0".to_string());
+    koko.cache_image("asset:2".to_string(), "error:404".to_string());
+    koko.cache_image("asset:3".to_string(), "error:toobig".to_string());
+    koko.cache_image(
+        "asset:4".to_string(),
+        "data:image/png;base64,AAAA".to_string(),
+    );
+    koko.drop_transient_image_errors();
+    // Only the transport failure retries; daemon-answered
+    // errors and real data stay cached.
+    assert_eq!(koko.resolve_image("asset:1"), None);
+    assert_eq!(koko.resolve_image("asset:2").as_deref(), Some("error:404"));
+    assert_eq!(
+        koko.resolve_image("asset:3").as_deref(),
+        Some("error:toobig")
+    );
+    assert!(koko.resolve_image("asset:4").is_some());
+    assert_eq!(koko.image_cache_order.len(), koko.image_cache.len());
+    assert_eq!(
+        koko.image_cache_bytes,
+        koko.image_cache.values().map(String::len).sum::<usize>()
+    );
+}
