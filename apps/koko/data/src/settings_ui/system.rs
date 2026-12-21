@@ -30,6 +30,13 @@ impl SettingsUi {
                 "Running and approval-bound threads are never released.",
             ),
         ];
+        if !self.activity_problem.is_empty() {
+            rows.push(note_row(
+                "background-activity-error",
+                &self.activity_problem,
+                "",
+            ));
+        }
         let number = |field: BackgroundField, title: &str, description: &str, value: u32| {
             let path = background_path(field);
             let mut row = SettingsRow::new(
@@ -235,6 +242,11 @@ impl SettingsUi {
         data.value = json_str(info, "data_dir");
         data.mono = true;
         let mut rows = vec![app, track, daemon, protocol, host, data];
+        if !self.daemon_info_problem.is_empty() {
+            let mut problem = note_row("about-info-problem", &self.daemon_info_problem, "");
+            problem.test_id = "about-info-problem".to_string();
+            rows.push(problem);
+        }
         if self.daemon_info.is_none() && !self.daemon_update_problem.is_empty() {
             let mut problem = note_row("about-problem", &self.daemon_update_problem, "");
             problem.test_id = "about-problem".to_string();

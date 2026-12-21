@@ -278,10 +278,16 @@ impl Koko {
     )]
     pub fn shell_on_event(&mut self, store: &Store, event: &RawEvent) -> Vec<String> {
         let mut frames = Vec::new();
-        let Some(thread_id) = event.thread_id.clone() else {
+        // The transcript/composer folds canonicalize the
+        // raw event's thread id and kind; this fold matched
+        // both verbatim, so a padded spelling dropped the
+        // toast/unread, left a resolved approval's sticky
+        // toast up, and wedged the handoff dialog sending.
+        // A blank id names no thread.
+        let Some(thread_id) = event.thread_id.as_deref().and_then(crate::canonical_id) else {
             return frames;
         };
-        let kind = event.kind.as_deref().unwrap_or_default();
+        let kind = event.kind.as_deref().unwrap_or_default().trim();
         if matches!(kind, "turn_completed" | "turn_failed")
             && self.selected_id.as_deref() == Some(thread_id.as_str())
             && self.shell.dock.open

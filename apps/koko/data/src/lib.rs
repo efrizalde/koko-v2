@@ -162,6 +162,8 @@ mod malformed_answer_tests;
 #[cfg(test)]
 mod malformed_fold_tests;
 #[cfg(test)]
+mod malformed_info_tests;
+#[cfg(test)]
 mod malformed_onboarding_tests;
 #[cfg(test)]
 mod malformed_settings_tests;

@@ -5,7 +5,7 @@
 use super::{
     AccessTokensResult, AcpAgentsListResult, AcpRegistryResult, DaemonUpdateStatus, Json, Koko,
     NetworkField, NetworkFieldValue, PairingCreateResult, READ_FAILED_LINE, Settings,
-    SettingsStore, StoragePhase, StorageStats, Store, json, json_bool, json_str, json_u64, methods,
+    SettingsStore, StoragePhase, StorageStats, Store, json, json_bool, json_str, methods,
     worktree_clean_line, worktree_usage_line,
 };
 
@@ -548,14 +548,25 @@ impl Koko {
                 }
             }
             "settings.storage.reclaim" => {
-                self.settings_page.freed_bytes = json_u64(result, "freed_bytes");
-                self.settings_page.storage_phase = StoragePhase::Done;
-                self.surface_call_tagged(
-                    store,
-                    "settings.storage.stats",
-                    methods::storage::STATS,
-                    json!({}),
-                );
+                // No freed count named is not a reclaim
+                // that freed nothing: claiming Done painted
+                // "Freed 0 B" over a compaction this build
+                // cannot confirm. Settle like the failure.
+                match result.get("freed_bytes").and_then(Json::as_u64) {
+                    Some(freed) => {
+                        self.settings_page.freed_bytes = freed;
+                        self.settings_page.storage_phase = StoragePhase::Done;
+                        self.surface_call_tagged(
+                            store,
+                            "settings.storage.stats",
+                            methods::storage::STATS,
+                            json!({}),
+                        );
+                    }
+                    None => {
+                        self.settings_page.storage_phase = StoragePhase::Failed;
+                    }
+                }
             }
             "settings.daemon_update.status" | "settings.daemon_update.check" => {
                 self.settings_page.daemon_update_busy = false;
@@ -580,6 +591,19 @@ impl Koko {
                 );
             }
             "settings.daemon.info" => {
+                // Naming neither a version/host nor a
+                // feature list is not a daemon with none:
+                // replacing the cache blanked About and
+                // unhid ACP (no feature list reads as
+                // supported). Keep the cache, show why.
+                if json_str(result, "version").trim().is_empty()
+                    && json_str(result, "hostname").trim().is_empty()
+                    && result.get("features").and_then(Json::as_array).is_none()
+                {
+                    self.settings_page.daemon_info_problem = UNREADABLE_ANSWER.to_string();
+                    self.announce();
+                    return;
+                }
                 // Feature words gate sections verbatim (a
                 // padded `acp.agents.v1` hid ACP); the
                 // about rows render the rest as-is.
@@ -589,9 +613,42 @@ impl Koko {
                     crate::trim_json_field(&mut info, field);
                 }
                 self.settings_page.daemon_info = Some(info);
+                self.settings_page.daemon_info_problem.clear();
             }
             "settings.activity" => {
-                self.settings_page.activity = Some(result.clone());
+                // Naming no counter is not an idle daemon:
+                // replacing the cache zeroed every counter
+                // ("Agents running 0") over live work.
+                // Keep the cache, show why.
+                let keys = [
+                    "agents_running",
+                    "idle_kept_warm",
+                    "shells_open",
+                    "clients_connected",
+                ];
+                if keys
+                    .iter()
+                    .any(|key| result.get(key).and_then(Json::as_u64).is_some())
+                {
+                    // A partial answer settles only the
+                    // counters it names; the rest keep the
+                    // reading already shown.
+                    let mut activity = self
+                        .settings_page
+                        .activity
+                        .take()
+                        .filter(Json::is_object)
+                        .unwrap_or_else(|| json!({}));
+                    for key in keys {
+                        if let Some(count) = result.get(key).and_then(Json::as_u64) {
+                            activity[key] = json!(count);
+                        }
+                    }
+                    self.settings_page.activity = Some(activity);
+                    self.settings_page.activity_problem.clear();
+                } else {
+                    self.settings_page.activity_problem = UNREADABLE_ANSWER.to_string();
+                }
             }
             "settings.network.status" | "settings.network.changed" => {
                 // An answer naming no member list is not
@@ -728,7 +785,17 @@ impl Koko {
                 if let Some(folder) =
                     worktree_slot(worktree_clean_path.as_deref(), &json_str(result, "path"))
                 {
-                    let line = worktree_clean_line(result);
+                    // Naming neither a freed count nor a
+                    // removal is not "Nothing to remove":
+                    // that line claimed the clean ran and
+                    // found nothing. Say it was unreadable.
+                    let line = if result.get("freed_bytes").and_then(Json::as_u64).is_some()
+                        || result.get("removed").and_then(Json::as_bool).is_some()
+                    {
+                        worktree_clean_line(result)
+                    } else {
+                        UNREADABLE_ANSWER.to_string()
+                    };
                     self.settings_page.worktree_clean.insert(folder, line);
                 }
                 self.settings_fetch_tab(store);
@@ -804,8 +871,22 @@ impl Koko {
         let harness_kind = base
             .strip_prefix("settings.harness_run:")
             .map(str::to_string);
+        // Worktree usage/clean tag their path; the failure
+        // settles that row's line (usage otherwise reads
+        // "Measuring…" for the session, a refused clean
+        // looked ignored).
+        let worktree_usage_path = base
+            .strip_prefix("settings.worktree.usage:")
+            .map(str::to_string);
+        let worktree_clean_path = base
+            .strip_prefix("settings.worktree.clean:")
+            .map(str::to_string);
         let tag = if harness_kind.is_some() {
             "settings.harness_run"
+        } else if worktree_usage_path.is_some() {
+            "settings.worktree.usage"
+        } else if worktree_clean_path.is_some() {
+            "settings.worktree.clean"
         } else {
             base.as_str()
         };
@@ -932,6 +1013,28 @@ impl Koko {
             }
             "settings.network_view" => {
                 self.settings_page.machines_problem = message.to_string();
+            }
+            // No failure arm left the cached counters /
+            // daemon info reading current with no word.
+            "settings.activity" => {
+                self.settings_page.activity_problem = message.to_string();
+            }
+            "settings.daemon.info" => {
+                self.settings_page.daemon_info_problem = message.to_string();
+            }
+            "settings.worktree.usage" => {
+                if let Some(folder) = worktree_usage_path.as_deref().and_then(crate::canonical_id) {
+                    self.settings_page
+                        .worktree_usage
+                        .insert(folder, "Size unknown".to_string());
+                }
+            }
+            "settings.worktree.clean" => {
+                if let Some(folder) = worktree_clean_path.as_deref().and_then(crate::canonical_id) {
+                    self.settings_page
+                        .worktree_clean
+                        .insert(folder, format!("Couldn\u{2019}t clean: {message}"));
+                }
             }
             _ => {}
         }
