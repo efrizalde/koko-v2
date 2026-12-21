@@ -254,6 +254,49 @@ fn paths_params(ctx: &DockContext, paths: &[String]) -> GitPathsParams {
     }
 }
 
+/// The (method, identity) a dock mutation counts under
+/// while in flight, when it is one whose issuing row or
+/// button stays live until the answer folds: a second
+/// press would send a real duplicate (a second stash pop
+/// pops the *next* stash, a second commit commits again,
+/// a second PR merge merges against the merged PR).
+/// Reads, idempotent stage/unstage, the confirm-consumed
+/// discard, and the version-guarded editor save count
+/// nothing.
+#[must_use]
+pub fn mutation_identity(effect: &DockEffect) -> Option<(&'static str, String)> {
+    Some(match effect {
+        DockEffect::StashCreate { include_untracked } => (
+            methods::git::STASH_CREATE,
+            format!("untracked:{include_untracked}"),
+        ),
+        DockEffect::StashAction { index, action } => (
+            match action {
+                StashAction::Apply => methods::git::STASH_APPLY,
+                StashAction::Pop => methods::git::STASH_POP,
+                StashAction::Drop => methods::git::STASH_DROP,
+            },
+            format!("stash:{index}"),
+        ),
+        DockEffect::Commit { include_unstaged } => {
+            (methods::git::COMMIT, format!("unstaged:{include_unstaged}"))
+        }
+        DockEffect::Push { force } => (methods::git::PUSH, format!("force:{force}")),
+        DockEffect::PullAction {
+            number,
+            action,
+            merge_method,
+        } => (
+            methods::github_pr::ACTION,
+            format!(
+                "pr:{number}:{action:?}:{}",
+                merge_method.as_deref().unwrap_or_default()
+            ),
+        ),
+        _ => return None,
+    })
+}
+
 /// Issue one dock effect through the link's typed dock pendings.
 /// Shell-side effects (composer handoff, terminal notify) and
 /// effects whose params cannot be built send nothing. The editor

@@ -541,6 +541,13 @@ pub struct Koko {
     dock_key: String,
     /// Parked dock states by key.
     dock_cache: std::collections::HashMap<String, koko_core::dock::DockState>,
+    /// Dock mutations in flight, in issue order:
+    /// (dock key, method, identity). The row/button that
+    /// issued one stays live until its answer folds, so a
+    /// second press of the same mutation sends no
+    /// duplicate behind it; the answer (or failure)
+    /// settles the oldest entry for its dock and method.
+    dock_mutation_calls: Vec<(String, &'static str, String)>,
     /// File a diff comment is being written for ("" = closed).
     comment_path: String,
     /// Line the comment targets (0 = file-level).
@@ -671,6 +678,7 @@ impl Default for Koko {
             dock: koko_core::dock::DockState::default(),
             dock_key: String::new(),
             dock_cache: std::collections::HashMap::new(),
+            dock_mutation_calls: Vec::new(),
             comment_path: String::new(),
             comment_line: 0,
             comment_side: "RIGHT".to_string(),

@@ -78,7 +78,28 @@ impl Koko {
                 self.append_diff_comments(comments);
                 continue;
             }
-            frames.extend(dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx).send);
+            // A mutation already in flight for this dock
+            // sends no duplicate behind itself: its row
+            // stays live until the answer folds (a second
+            // stash pop would pop the next stash). Count
+            // only a dispatch that actually sent: a call
+            // the link drops unsent never answers, so it
+            // must not hold the guard.
+            let mutation = dock::mutation_identity(effect);
+            if let Some((method, identity)) = &mutation
+                && self.dock_mutation_calls.iter().any(|(key, sent, counted)| {
+                    *key == ctx.key() && sent == method && counted == identity
+                })
+            {
+                continue;
+            }
+            let out = dock::dispatch_effect(&mut self.link, effect, &self.dock, &ctx);
+            if let Some((method, identity)) = mutation
+                && !out.send.is_empty()
+            {
+                self.dock_mutation_calls.push((ctx.key(), method, identity));
+            }
+            frames.extend(out.send);
         }
         frames
     }
@@ -442,6 +463,28 @@ impl Koko {
     /// reducer effects and mutation follow-ups dispatch back
     /// through the link's typed dock pendings.
     pub(crate) fn fold_dock(&mut self, store: &Store, event: &LinkEvent) -> Vec<String> {
+        // A dock answer/failure settles the oldest counted
+        // mutation for its dock and method (answers settle
+        // in issue order), releasing its double-press
+        // guard. A read's answer names no counted entry
+        // and settles nothing.
+        let answered = match event {
+            LinkEvent::Dock {
+                method, context, ..
+            }
+            | LinkEvent::DockFailed {
+                method, context, ..
+            } => Some((*method, dock::split_context(context.as_deref()).0)),
+            _ => None,
+        };
+        if let Some((method, key)) = answered
+            && let Some(pos) = self
+                .dock_mutation_calls
+                .iter()
+                .position(|(counted_key, sent, _)| *counted_key == key && *sent == method)
+        {
+            self.dock_mutation_calls.remove(pos);
+        }
         let mut frames = Vec::new();
         // A daemon preview request opens the shell dock preview tab,
         // not just core dock state.

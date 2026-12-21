@@ -333,6 +333,18 @@ impl Koko {
                             self.tidy_project_name()
                         );
                     }
+                    // A row run/delete done settles its
+                    // counted call, releasing the row's
+                    // double-press guard for a later press.
+                    if matches!(
+                        method.as_str(),
+                        "schedules.run"
+                            | "schedules.delete"
+                            | "notes.delete"
+                            | "tasks.items.delete"
+                    ) {
+                        self.settle_m8_mutation_call(&method);
+                    }
                     // Only this call's own done clears the
                     // error line, and only an error that
                     // already showed when it was issued: a
@@ -391,7 +403,13 @@ impl Koko {
                     // check's in-flight guard.
                     if matches!(
                         method.as_str(),
-                        "projects.members.retry" | "projects.update" | "projects.add"
+                        "projects.members.retry"
+                            | "projects.update"
+                            | "projects.add"
+                            | "schedules.run"
+                            | "schedules.delete"
+                            | "notes.delete"
+                            | "tasks.items.delete"
                     ) {
                         self.settle_m8_mutation_call(&method);
                     } else if method == koko_protocol::projects::methods::NOTES_TIDY_SNOOZE {

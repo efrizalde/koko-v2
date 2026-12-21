@@ -212,6 +212,16 @@ const KEY_PREFIXES: &[&str] = &[
     "sb_secret_",
     "xkeysib-",
     "sec-c-",
+    // Cerebras, Jina, RunPod, Cloudflare API/user
+    // tokens, Deno Deploy, and Xata keys: each
+    // prefix names its provider outright.
+    "csk-",
+    "jina_",
+    "rpa_",
+    "cfat_",
+    "cfut_",
+    "ddp_",
+    "xau_",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -267,6 +277,13 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     ("ck_", 32),
     ("cs_", 32),
     ("sk_", 30),
+    // Voyage AI keys (`pa-…`) and Modal token
+    // ids/secrets (`ak-…`/`as-…`): the prefixes
+    // open ordinary identifiers (`pa-1234`,
+    // `ak-47`), so only a full-length body counts.
+    ("pa-", 30),
+    ("ak-", 20),
+    ("as-", 30),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -1017,7 +1034,7 @@ fn assignment_suffix_len(rest: &str) -> usize {
 /// rather than the secret itself.
 fn locator_suffix(suffix: &str) -> bool {
     suffix.rsplit(['-', '_', '.']).next().is_some_and(|last| {
-        ["file", "path", "dir", "env"]
+        ["file", "path", "dir", "env", "eval", "cmd", "command"]
             .iter()
             .any(|word| last.eq_ignore_ascii_case(word))
     })
@@ -1307,6 +1324,30 @@ fn assignment_separator(
 }
 
 /// `NAME=value` / `NAME: value` assignments with a secret-y name.
+/// Whether a key/credentials assignment value is a
+/// file path (`--key=key.pem`, mount.cifs
+/// `credentials=/etc/smbcred`): it names where the
+/// secret lives, not the secret.
+fn assignment_path_value(name: &str, value: &str) -> bool {
+    if !matches!(name, "KEY" | "CREDENTIAL") {
+        return false;
+    }
+    let value = value.trim_start().trim_start_matches(['"', '\'']);
+    let token = value
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';' | '"' | '\'' | ')'))
+        .next()
+        .unwrap_or("");
+    let lower = token.to_ascii_lowercase();
+    token.starts_with(['/', '~'])
+        || token.starts_with("./")
+        || token.starts_with("../")
+        || [
+            ".pem", ".key", ".crt", ".cer", ".der", ".p12", ".pfx", ".kdbx", ".keytab",
+        ]
+        .iter()
+        .any(|ext| lower.ends_with(ext))
+}
+
 fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     for name in [
         "KEY",
@@ -1451,7 +1492,8 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                             .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
                     })
                 });
-            if !word_inside && sep_len > 0 && !locator_suffix && !namespace {
+            let path_value = assignment_path_value(name, &rest[sep_len..]);
+            if !word_inside && sep_len > 0 && !locator_suffix && !namespace && !path_value {
                 let colon = rest.starts_with([':', '\u{ff1a}']);
                 assignment_value_ranges(text, name_start, &rest[sep_len..], colon, ranges);
             }
@@ -3937,6 +3979,28 @@ fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Whether a flag's last component names where the
+/// secret lives or how it is produced (`--password-
+/// file`, `--token-command`), not the secret.
+fn locator_flag(parts: &[&str]) -> bool {
+    matches!(
+        parts.last(),
+        Some(
+            &"file"
+                | &"path"
+                | &"name"
+                | &"id"
+                | &"url"
+                | &"env"
+                | &"stdin"
+                | &"prompt"
+                | &"eval"
+                | &"cmd"
+                | &"command"
+        )
+    )
+}
+
 /// Whether a long CLI flag's name carries a secret.
 fn cli_secret_flag(name: &str, parts: &[&str]) -> bool {
     parts.iter().any(|part| {
@@ -4088,10 +4152,7 @@ fn single_dash_long_flag_ranges(text: &str, lower: &str, ranges: &mut Vec<Sensit
                 || matches!(name, "storepass" | "keypass" | "truststorepass" | "pw"))
             && !name.starts_with("ask-")
             && !name.starts_with("prompt-")
-            && !matches!(
-                parts.last(),
-                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env" | &"stdin" | &"prompt")
-            );
+            && !locator_flag(&parts);
         if secret_flag {
             let after = name_start + name_len;
             if text[after..].starts_with('=') {
@@ -4141,10 +4202,7 @@ fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             && name != "auth-user-pass"
             && !name.starts_with("ask-")
             && !name.starts_with("prompt-")
-            && !matches!(
-                parts.last(),
-                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env" | &"stdin" | &"prompt")
-            );
+            && !locator_flag(&parts);
         if boundary && secret_flag {
             let after = name_start + name_len;
             if text[after..].starts_with('=') {
@@ -4706,7 +4764,18 @@ fn network_keyword_ranges(
                 }
             }
             "password" | "passphrase" | "pass-phrase" | "psk" | "psksecret" => {
-                if net_is(text, tokens, i + 1, "is") {
+                // `keepassxc-cli show -a Password
+                // <db> <entry>`: the keyword is an
+                // attribute name, the next token the
+                // database file, not the password.
+                if i > 0
+                    && matches!(
+                        net_kw(text, tokens[i - 1]).as_str(),
+                        "-a" | "--attribute" | "--attributes"
+                    )
+                {
+                    // attribute name, not a value
+                } else if net_is(text, tokens, i + 1, "is") {
                     net_is_value(text, tokens, i + 2, ranges);
                 } else if net_is(text, tokens, i + 1, "for") {
                     // `password for the wifi is …`: a
@@ -5125,7 +5194,30 @@ fn secret_key_name(key: &str) -> bool {
 
 /// `chpasswd` `user:pass` pairs and Redis ACL
 /// `user … >pass` lines.
+/// `ZooKeeper` `addauth digest <user>:<password>`
+/// (zkCli/zookeeper-shell or a bare line); the
+/// scheme word alone names no secret.
+fn addauth_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<SensitiveRange>) {
+    for j in 0..tokens.len() {
+        if net_is(text, tokens, j, "addauth")
+            && let Some(token) = tokens.get(j + 2)
+        {
+            let raw = &text[token.start..token.end];
+            if let Some(colon) = raw.find(':') {
+                let pass = raw[colon + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                    ranges.push(SensitiveRange {
+                        start: token.start + colon + 1,
+                        end: token.start + colon + 1 + pass.len(),
+                    });
+                }
+            }
+        }
+    }
+}
+
 fn pair_credential_ranges(text: &str, tokens: &[NetToken], ranges: &mut Vec<SensitiveRange>) {
+    addauth_ranges(text, tokens, ranges);
     // chpasswd reads `user:password` pairs, often
     // piped in (`echo 'bob:…' | chpasswd`), so the
     // pair may sit before the command token.
@@ -5294,8 +5386,10 @@ fn account_command_ranges(
             }
         }
         "net" if net_is(text, tokens, i + 1, "rpc") && net_is(text, tokens, i + 2, "password") => {
-            // `net rpc password <user> <password> -U admin`.
+            // `net rpc password <user> <password>
+            // -U admin%<password>`: both passwords.
             mask_cli_token(text, tokens, i + 4, ranges);
+            percent_user_ranges(text, tokens, i, ranges);
         }
         _ => return account_extra_ranges(text, tokens, i, cmd, ranges),
     }
@@ -5575,6 +5669,38 @@ fn archive_command_ranges(
     true
 }
 
+/// `Samba` `-U <user>%<password>` (smbclient,
+/// rpcclient, `net rpc … -U admin%…`).
+fn percent_user_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for j in i + 1..tokens.len() {
+        let raw = &text[tokens[j].start..tokens[j].end];
+        let value = if raw == "-U" {
+            tokens.get(j + 1).map(|t| (0, *t))
+        } else if raw.starts_with("-U") && raw.len() > 2 {
+            Some((2, tokens[j]))
+        } else {
+            None
+        };
+        if let Some((skip, token)) = value {
+            let raw = &text[token.start + skip..token.end];
+            if let Some(pct) = raw.find('%') {
+                let pass = raw[pct + 1..].trim_end_matches(['\'', '"', ';', ',']);
+                if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
+                    ranges.push(SensitiveRange {
+                        start: token.start + skip + pct + 1,
+                        end: token.start + skip + pct + 1 + pass.len(),
+                    });
+                }
+            }
+        }
+    }
+}
+
 /// File-share, account-hash, and cloud config-set
 /// credentials: `smbclient -U user%pass`,
 /// `useradd -p <hash>`, `aws configure set`,
@@ -5587,30 +5713,8 @@ fn share_command_ranges(
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
     match cmd {
-        "smbclient" | "rpcclient" => {
-            for j in i + 1..tokens.len() {
-                let raw = &text[tokens[j].start..tokens[j].end];
-                let value = if raw == "-U" {
-                    tokens.get(j + 1).map(|t| (j + 1, *t))
-                } else if raw.starts_with("-U") && raw.len() > 2 {
-                    Some((j, tokens[j]))
-                } else {
-                    None
-                };
-                if let Some((at, token)) = value {
-                    let raw = &text[token.start..token.end];
-                    let skip = if at == j { 2 } else { 0 };
-                    if let Some(pct) = raw[skip..].find('%') {
-                        let pass = raw[skip + pct + 1..].trim_end_matches(['\'', '"', ';', ',']);
-                        if pass.len() >= 4 && !pass.starts_with(['<', '$', '*']) {
-                            ranges.push(SensitiveRange {
-                                start: token.start + skip + pct + 1,
-                                end: token.start + skip + pct + 1 + pass.len(),
-                            });
-                        }
-                    }
-                }
-            }
+        "smbclient" | "rpcclient" | "net" => {
+            percent_user_ranges(text, tokens, i, ranges);
         }
         "useradd" | "usermod" => {
             // `-p` takes the crypt hash (quoted or
@@ -5884,6 +5988,71 @@ fn config_extra_ranges(
     true
 }
 
+/// Mail/LDAP/web admin flag passwords: `doveadm`,
+/// `slappasswd`, and `caddy` hash-password.
+fn mail_admin_flag_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let flag_value = |flag: &str, ranges: &mut Vec<SensitiveRange>| {
+        for j in i + 1..tokens.len() {
+            let raw = &text[tokens[j].start..tokens[j].end];
+            if raw == flag {
+                mask_cli_token(text, tokens, j + 1, ranges);
+            } else if raw.starts_with(flag) && !raw.starts_with("--") && raw.len() > flag.len() {
+                mask_attached(text, tokens[j], flag.len(), ranges);
+            }
+        }
+    };
+    match cmd {
+        "doveadm" => {
+            // `doveadm pw -p <password>` hashes it;
+            // `-t <hash>` tests against a hash and
+            // `-s <scheme>` names the scheme.
+            flag_value("-p", ranges);
+            // `doveadm auth test|login <user> <pass>`.
+            for j in i + 1..tokens.len() {
+                if net_is(text, tokens, j, "auth")
+                    && matches!(
+                        tokens.get(j + 1).map(|t| net_kw(text, *t)).as_deref(),
+                        Some("test" | "login")
+                    )
+                {
+                    mask_cli_token(text, tokens, j + 3, ranges);
+                }
+            }
+        }
+        "slappasswd" => {
+            // `slappasswd -s <password>`; `-T <file>`
+            // and `-h <scheme>` stay readable.
+            flag_value("-s", ranges);
+        }
+        "caddy" => {
+            // `caddy hash-password --plaintext
+            // <password>`; a bare `--plaintext`
+            // boolean elsewhere is not claimed.
+            for j in i + 1..tokens.len() {
+                let raw = &text[tokens[j].start..tokens[j].end];
+                if raw == "--plaintext" {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                } else if let Some(value) = raw.strip_prefix("--plaintext=")
+                    && value.len() >= 4
+                {
+                    ranges.push(SensitiveRange {
+                        start: tokens[j].start + "--plaintext=".len(),
+                        end: tokens[j].end,
+                    });
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Admin-tool flag credentials: Sysinternals
 /// psexec, ipmitool, OpenShift/Concourse logins,
 /// and the Jenkins CLI basic-auth pair.
@@ -5904,6 +6073,9 @@ fn admin_flag_command_ranges(
             }
         }
     };
+    if mail_admin_flag_ranges(text, tokens, i, cmd, ranges) {
+        return true;
+    }
     match cmd {
         "psexec" | "psexec64" => {
             // Sysinternals `psexec \\host -u <user>
@@ -6176,6 +6348,47 @@ fn positional_command_ranges(
     true
 }
 
+/// Storage/database positional credentials: `MinIO`
+/// `mc` alias/user forms and `Db2` `using`.
+fn storage_positional_ranges(
+    text: &str,
+    tokens: &[NetToken],
+    i: usize,
+    cmd: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    match cmd {
+        "mc" => {
+            // MinIO client: `mc alias set <alias>
+            // <url> <access-key> <secret-key>` and
+            // `mc admin user add <alias> <user>
+            // <password>` carry credentials as bare
+            // positionals; listing/info verbs stay.
+            if net_is(text, tokens, i + 1, "alias") && net_is(text, tokens, i + 2, "set") {
+                mask_cli_token(text, tokens, i + 5, ranges);
+                mask_cli_token(text, tokens, i + 6, ranges);
+            }
+            if net_is(text, tokens, i + 1, "admin")
+                && net_is(text, tokens, i + 2, "user")
+                && net_is(text, tokens, i + 3, "add")
+            {
+                mask_cli_token(text, tokens, i + 6, ranges);
+            }
+        }
+        "db2" => {
+            // `db2 connect to <db> user <user> using
+            // <password>`; without `using` it prompts.
+            for j in i + 1..tokens.len() {
+                if net_is(text, tokens, j, "using") {
+                    mask_cli_token(text, tokens, j + 1, ranges);
+                }
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
 /// Positional admin credentials: neo4j/grafana
 /// password resets, drush, cloudflared/ngrok
 /// tokens, and radtest's password/shared-secret
@@ -6187,6 +6400,9 @@ fn admin_positional_ranges(
     cmd: &str,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
+    if storage_positional_ranges(text, tokens, i, cmd, ranges) {
+        return true;
+    }
     match cmd {
         "neo4j-admin" => {
             // `neo4j-admin dbms set-initial-password
@@ -13340,6 +13556,116 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
+    }
+
+    #[test]
+    fn storage_and_mail_admin_forms_mask() {
+        for (text, expected) in [
+            // doveadm/slappasswd/caddy flag passwords.
+            (
+                "doveadm pw -p hunter2secret -s SHA512-CRYPT",
+                format!("doveadm pw -p {MASK} -s SHA512-CRYPT"),
+            ),
+            (
+                "doveadm auth test bob hunter2secret",
+                format!("doveadm auth test bob {MASK}"),
+            ),
+            (
+                "slappasswd -s hunter2secret",
+                format!("slappasswd -s {MASK}"),
+            ),
+            (
+                "caddy hash-password --plaintext hunter2secret",
+                format!("caddy hash-password --plaintext {MASK}"),
+            ),
+            (
+                "caddy hash-password --plaintext=hunter2secret",
+                format!("caddy hash-password --plaintext={MASK}"),
+            ),
+            // MinIO positional access/secret keys and
+            // admin user password.
+            (
+                "mc alias set myminio https://s3.example.com AKIDEXAMPLE hunter2secret",
+                format!("mc alias set myminio https://s3.example.com {MASK} {MASK}"),
+            ),
+            (
+                "mc admin user add myminio bob hunter2secret",
+                format!("mc admin user add myminio bob {MASK}"),
+            ),
+            // Db2 `using`, ZooKeeper addauth, and the
+            // second `net rpc` password after `-U`.
+            (
+                "db2 connect to sample user bob using hunter2secret",
+                format!("db2 connect to sample user bob using {MASK}"),
+            ),
+            (
+                "zookeeper-shell host:2181 addauth digest bob:hunter2secret",
+                format!("zookeeper-shell host:2181 addauth digest bob:{MASK}"),
+            ),
+            (
+                "net rpc password bob hunter2secret -U admin%hunter2secret -S dc",
+                format!("net rpc password bob {MASK} -U admin%{MASK} -S dc"),
+            ),
+        ] {
+            assert_eq!(mask_sensitive_text(text), expected, "{text}");
+        }
+        for text in [
+            "doveadm pw -s SHA512-CRYPT",
+            "doveadm user bob",
+            "slappasswd -T /etc/pass.txt -h {SSHA}",
+            "caddy hash-password",
+            "grpcurl -plaintext host:50051 list",
+            "mc alias list",
+            "mc admin user list myminio",
+            "db2 connect to sample user bob",
+            "addauth digest is a command",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn newer_provider_prefixes_and_locator_values() {
+        // Distinctive provider prefixes mask at a
+        // plausible body; the generic ones need a
+        // full-length body.
+        let body = "Zqx9Wobble42Zqx9Wobble42Zqx9Wobble42Zqx9";
+        for prefix in [
+            "csk-", "jina_", "rpa_", "cfat_", "cfut_", "ddp_", "xau_", "pa-", "ak-", "as-",
+        ] {
+            let text = format!("key {prefix}{body} here");
+            assert_eq!(
+                mask_sensitive_text(&text),
+                format!("key {MASK} here"),
+                "{text}"
+            );
+        }
+        for text in [
+            "pa-1234 is a part number here",
+            "ak-47 is a rifle model name",
+            "as-1234 flight number today",
+            "the csk- prefix is documented here",
+            // Locator values name where the secret
+            // lives: a key/credentials file path, an
+            // eval/cmd command, a keepass attribute.
+            "kubectl create secret tls mytls --key=key.pem --cert=cert.pem",
+            "mount.cifs //server/share /mnt -o credentials=/etc/smbcred",
+            "keepassxc-cli show -a Password database.kdbx EntryName",
+            "password_eval = \"gpg --decrypt ~/.mail.gpg\"",
+            "tool --password-cmd gpg --decrypt ~/.pass.gpg",
+            "tool --token-command vault read secret/app",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // The same names with a real value still mask.
+        assert_eq!(
+            mask_sensitive_text("--key=hunter2secretvalue"),
+            format!("--key={MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("credentials = hunter2secretvalue"),
+            format!("credentials = {MASK}")
+        );
     }
 
     #[test]

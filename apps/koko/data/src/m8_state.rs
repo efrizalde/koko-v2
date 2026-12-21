@@ -380,6 +380,30 @@ impl Koko {
         self.send_m8(store, req);
     }
 
+    /// Sends one row mutation (run/delete) whose row stays
+    /// live until the answer re-lists it: a second press
+    /// while the same call for the same row is in flight
+    /// sends no duplicate behind it (a second run would
+    /// run the schedule twice; a second delete would fail
+    /// against the row the first already removed and paint
+    /// that failure over the success). The done/failure
+    /// fold settles the counted call, so a later press
+    /// after the answer sends again.
+    pub(crate) fn send_m8_row_mutation(
+        &mut self,
+        store: &mut Store,
+        req: Option<projects::Request>,
+        id: &str,
+    ) {
+        if let Some(req) = &req {
+            if self.m8_mutation_in_flight(req.method, id) {
+                return;
+            }
+            self.note_m8_mutation_call(req.method, id, 0);
+        }
+        self.send_m8(store, req);
+    }
+
     /// Issues one M8 request-builder call through the typed link.
     pub(crate) fn send_m8(&mut self, store: &mut Store, req: Option<projects::Request>) {
         if let Some(req) = req {

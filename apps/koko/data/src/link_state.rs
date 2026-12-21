@@ -403,6 +403,9 @@ impl Koko {
         // the tidy-start guard they held clears with them.
         self.m8_mutation_calls.clear();
         self.m8_tidy_busy = false;
+        // Dock mutations died too; their double-press
+        // guards must not wedge the dock after reconnect.
+        self.dock_mutation_calls.clear();
         // Done-answering calls died too; a done after
         // reconnect is no dead call's and must not clear
         // an error raised since.

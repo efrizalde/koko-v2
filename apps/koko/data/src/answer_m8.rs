@@ -302,7 +302,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::schedules_run(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -310,7 +310,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::schedules_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -437,7 +437,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::notes_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -445,7 +445,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if is_canonical_id(&id) {
                     let req = projects::tasks_delete(&id);
-                    self.send_m8(store, req);
+                    self.send_m8_row_mutation(store, req, &id);
                 }
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
