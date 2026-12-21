@@ -336,6 +336,22 @@ preview job), no artifact claimed from it; MVP run
 result claimed from it; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested, not
+release-ready; honest estimate ~89%, not 90%), and again at `68a1c0a` (round
+76 merged — docs48 `46e93e0`, tests60 `d41008b` failed
+fetches retry, image cache byte-capped, testscore50
+`2ef337a` instant stamp sorts, search paging edges;
+CI run 50698823372 10/10; fork slice 18 landed;
+seeded Geist numbers unchanged — sidebar 94.68% /
+94.61%, transcript 85.51% / 85.43%, composer draft
+93.47% / 93.60%, model-picker 90.45% / 91.36%
+light/dark, no parity claim; quality40 scripts slice
+still dirty/in flight; MVP run 50692839168 on
+integration `3642192` settled failed (Windows Exact
+preview job), no artifact claimed from it; MVP run
+50696426391 in progress on integration `58a0d5e`, no
+result claimed from it; fork pin unchanged at
+`a6be2ba2be`; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested, not
 release-ready; honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

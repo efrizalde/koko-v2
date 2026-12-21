@@ -280,10 +280,10 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-48 audit at
-integration `58a0d5e` (round 75 merged — docs47
-`285c19d`, tests59 `015b455`, testscore49 `e24b230`),
-CI run 50695832081 10/10;
+fork-tests wired `5dfaffa`; round-49 audit at
+integration `68a1c0a` (round 76 merged — docs48
+`46e93e0`, tests60 `d41008b`, testscore50 `2ef337a`),
+CI run 50698823372 10/10;
 MVP run 50692839168 on integration `3642192`
 settled failed (Windows Exact preview job), no
 artifact claimed from it; MVP run 50696426391 in

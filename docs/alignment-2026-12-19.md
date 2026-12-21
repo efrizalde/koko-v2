@@ -1,12 +1,12 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `58a0d5e`; CI is 10 jobs including `cargo-deny`
-> (last verified green on HEAD `58a0d5e`: run
-> 50695832081, all 10 passing; round 75 merged — docs47
-> `285c19d`, tests59 `015b455` dock, PR, diff, and org
-> folds canonical, testscore49 `e24b230` server frames,
-> home fallback, blocked pulls;
+> HEAD `68a1c0a`; CI is 10 jobs including `cargo-deny`
+> (last verified green on HEAD `68a1c0a`: run
+> 50698823372, all 10 passing; round 76 merged — docs48
+> `46e93e0`, tests60 `d41008b` failed fetches retry,
+> image cache byte-capped, testscore50 `2ef337a` instant
+> stamp sorts, search paging edges;
 > parity merge `0fb2172` landed the seeded Geist
 > capture (`f3136d6`) and numbers (`c5f6b64`) from MVP
 > run 50663825220 on integration; quality40 scripts
