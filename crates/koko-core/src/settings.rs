@@ -611,13 +611,14 @@ pub fn usage_row_caption(row: &UsageRow) -> String {
 /// machines are stale (named, never silently dropped).
 #[must_use]
 pub fn stale_machines(result: &UsageSummaryResult) -> Vec<&str> {
-    // One machine named twice (any padding) is named once,
-    // and a blank name names nothing: the caption joining
-    // these must not carry "" or a repeated machine.
+    // One machine named twice (any padding) is named once.
+    // A blank name stays as one "" entry: the caption layer
+    // renders it "unnamed machine", and a stale machine is
+    // never silently dropped from the warning.
     let mut out: Vec<&str> = Vec::new();
     for machine in result.machines.iter().filter(|m| m.stale || !m.reachable) {
         let name = machine.name.trim();
-        if !name.is_empty() && !out.contains(&name) {
+        if !out.contains(&name) {
             out.push(name);
         }
     }
@@ -721,7 +722,8 @@ mod tests {
             [] as [&str; 0]
         );
         // A machine listed twice (any padding) is named
-        // once; a blank name names nothing.
+        // once; a blank name stays as one "" entry for the
+        // caption layer's "unnamed machine".
         let dup: UsageSummaryResult = serde_json::from_value(json!({
             "machines": [
                 { "machine_id": "m2", "name": " desk ", "reachable": true, "stale": true },
@@ -730,7 +732,7 @@ mod tests {
             ]
         }))
         .unwrap();
-        assert_eq!(stale_machines(&dup), ["desk"]);
+        assert_eq!(stale_machines(&dup), ["desk", ""]);
     }
 
     #[test]
