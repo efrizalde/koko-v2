@@ -405,6 +405,38 @@ fork diff minimal for rebase.
     below the reference, sidebar Alpha expanded with no
     Recents, model-picker popover empty under the seed
     catalog, inline-code chip unpainted in prose.
+    Seed alignment landed after that measurement: the
+    references were captured per milestone against a changing
+    seed, so `fakedaemon.py` now takes a profile per scene
+    (sidebar = M2 seed without the M3 fixture threads, so
+    Recents is on screen; composer = M4 Alpha order with
+    Streaming second; full = transcript order), Recents/
+    Continue order is Brainstorm before Quick question, the
+    provider catalog is seeded (reference agent order, Codex
+    models, Claude Sonnet/Opus), transcript footer stamps run
+    9:12–9:16 like the reference, and the composer scenes
+    click New chat first (free-chat draft, not the boot
+    project draft). Remaining deltas are not seed state and
+    were not faked: the transcript offset is cumulative row
+    pitch (bitmap capture turn pitch ~158px vs reference
+    ~135px; the bottom anchor aligns the last turn and the
+    first turn falls off the top), so scrolling the harness
+    up would mask a geometry delta; the model-picker chip
+    still reads Claude Code/Default because the reference's
+    Codex/GPT-6.1-Sol/Low came from stored client defaults,
+    and the popover overflows the top of the frame (agent
+    rows for Codex/Claude/OpenCode off screen, as in the M4
+    new-app capture), so the Codex pane cannot be reached by
+    capture clicks until the popover fits; the free-chat
+    draft shows a Continue list the reference draft does not.
+    Local bitmap A/B at the same plan/logic (light, old seed
+    and clicks vs aligned): sidebar 94.68→95.07% (mean-delta
+    3.46→2.93), composer draft 93.64→95.49% (3.85→3.23),
+    model-picker 90.63→90.95% similarity with mean-delta
+    4.33→4.47 (seeded Claude pane ink where the reference
+    shows the Codex pane), transcript unchanged at 85.30%
+    (footer stamps only). Re-measure seeded Geist on the
+    next MVP windows run after merge.
     (2) Baseline: single-line labels paint ~0–2px below the
     reference ink top depending on row geometry ("New chat"
     ink y 143–152 vs reference 141–150; "This computer"
