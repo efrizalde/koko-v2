@@ -279,22 +279,23 @@ and numbers landed on integration at `0fb2172`
 (`c5f6b64`/`f3136d6`); fork slice 18 has since landed
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
-merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-50 audit at
-integration `cb0c385` (round 77 merged — docs49
-`6d203eb`, tests61, testscore51, then
-`cb0c385` blank-name stale-machine fix;
-round 76 — docs48 `46e93e0`, tests60 `d41008b`,
-testscore50 `2ef337a`), last verified green
-CI run 50698823372 10/10 on `68a1c0a`; CI run
-50702308715 failed the Rust job on `5192ab8`
-(blank-name stale machine dropped), fixed by
-`cb0c385`, new CI pending at this audit;
-MVP run 50692839168 on integration `3642192`
-settled failed (Windows Exact preview job), no
-artifact claimed from it; MVP run 50701718111 in progress on
-integration `68a1c0a`, no result claimed
-from it in this audit); the exe/installer remain
+merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
+fork-tests wired `5dfaffa`; round-51 audit at
+integration `3651936` (round 78 merged — docs50,
+testscore52 `3e5b263`, tests62 `62a5993` (data 769
+tests, core 590 / client 121), then `3651936` fork
+slice 18 green MVP proof; round 77 — docs49
+`6d203eb`, tests61, testscore51, `cb0c385`
+blank-name fix), CI run 50705517154 success 10/10;
+MVP run 50701718111 succeeded — first success
+after failures 50689079130, 50692839168, and
+50696426391 (integration `68a1c0a`; seeded Geist
+sidebar 94.65% / 94.58%, transcript 85.48% /
+85.40%, composer 93.45% / 93.57%, model-picker
+90.45% / 91.34% light/dark, no parity claim);
+quality40 scripts slice still dirty/in flight;
+honest estimate ~89%, not 90%, device test still
+zero; the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
 `koko-mvp-windows-exact-preview-<sha>` is a

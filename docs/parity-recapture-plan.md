@@ -368,7 +368,22 @@ progress on integration `68a1c0a`, no result
 claimed from it; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested, not
-release-ready; honest estimate ~89%, not 90%)
+release-ready; honest estimate ~89%, not 90%), and again at `3651936` (round
+78 merged — docs50, testscore52 `3e5b263`,
+tests62 `62a5993` (data 769 tests, core 590 /
+client 121); CI run 50705517154 success 10/10;
+MVP run 50701718111 succeeded — first success
+after failures 50689079130, 50692839168, and
+50696426391 (integration `68a1c0a`, fork head
+`bb30a5e2f7`); latest seeded Geist numbers —
+sidebar 94.65% / 94.58%, transcript 85.48% /
+85.40%, composer 93.45% / 93.57%, model-picker
+90.45% / 91.34% light/dark, no parity claim;
+quality40 scripts slice still dirty/in flight;
+fork pin unchanged at `a6be2ba2be`; device test
+still zero, single-file `koko.exe` and unsigned
+installer device-untested, not release-ready;
+honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
