@@ -379,6 +379,11 @@ impl Koko {
                 if self.shell.pending_handoff_thread.as_deref() == Some(&thread_id) =>
             {
                 self.shell.pending_handoff_thread = None;
+                // The seeded create landed: close the
+                // dialog instead of leaving it open and
+                // sending (rows disabled) over the new
+                // thread, as fork confirm closes on success.
+                self.shell.handoff = None;
                 return self.shell_select_thread(&thread_id);
             }
             _ => {}

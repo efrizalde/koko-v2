@@ -124,7 +124,25 @@ impl Koko {
                     self.announce();
                     return frames;
                 }
-                let _ = thread_id;
+                // A hand-off create failing settles its
+                // dialog the same way: left sending, the
+                // rows stay disabled for the session and the
+                // pending thread id waits for a
+                // thread_created that will never come.
+                if self
+                    .shell
+                    .pending_handoff_thread
+                    .as_deref()
+                    .is_some_and(|pending| same_id(pending, thread_id))
+                {
+                    self.shell.pending_handoff_thread = None;
+                    if let Some(handoff) = &mut self.shell.handoff {
+                        handoff.sending = false;
+                        handoff.error = fallback;
+                    }
+                    self.announce();
+                    return frames;
+                }
                 if !message_id.is_empty() {
                     self.pending_sends.fail(&message_id, fallback);
                 }

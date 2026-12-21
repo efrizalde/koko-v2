@@ -193,3 +193,126 @@ fn transient_image_errors_drop_for_reconnect_retry() {
         koko.image_cache.values().map(String::len).sum::<usize>()
     );
 }
+
+fn m8_failed(koko: &mut Koko, method: &str) {
+    fold_one(
+        koko,
+        LinkEvent::M8CallFailed {
+            method: method.to_string(),
+            message: "daemon said no".to_string(),
+        },
+    );
+}
+
+#[test]
+fn failed_note_detail_settles_editor_without_saving_empty_body() {
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "note".to_string();
+    koko.m8_editor.id = "n1".to_string();
+    koko.m8_editor.title = "Plan".to_string();
+    koko.m8_editor.loading = true;
+    m8_failed(&mut koko, "notes.get");
+    assert!(!koko.m8_editor.loading, "no loading line forever");
+    assert!(
+        koko.m8_editor.target_missing,
+        "save must not write the empty body over the note"
+    );
+    assert_eq!(koko.m8_error, "daemon said no");
+    // A failure after the detail landed settles nothing.
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "note".to_string();
+    koko.m8_editor.id = "n1".to_string();
+    koko.m8_editor.body = "real body".to_string();
+    m8_failed(&mut koko, "notes.get");
+    assert!(!koko.m8_editor.target_missing);
+    assert_eq!(koko.m8_editor.body, "real body");
+}
+
+#[test]
+fn failed_members_and_map_first_loads_close_detail_panel() {
+    let mut koko = Koko {
+        m8_detail_kind: "members".to_string(),
+        m8_detail_project: "p1".to_string(),
+        m8_members_project: "p1".to_string(),
+        ..Koko::default()
+    };
+    assert_eq!(koko.detail_summary(), "Loading\u{2026}");
+    m8_failed(&mut koko, "projects.members.status");
+    assert!(koko.m8_detail_kind.is_empty(), "panel not loading forever");
+    assert!(koko.m8_detail_project.is_empty());
+
+    let mut koko = Koko {
+        m8_detail_kind: "map".to_string(),
+        m8_detail_project: "p1".to_string(),
+        ..Koko::default()
+    };
+    assert_eq!(koko.detail_summary(), "Loading\u{2026}");
+    m8_failed(&mut koko, "projects.map");
+    assert!(koko.m8_detail_kind.is_empty());
+    assert!(koko.m8_detail_project.is_empty());
+}
+
+#[test]
+fn failed_roots_and_schedule_previews_clear_checking_text() {
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "roots".to_string();
+    koko.m8_editor.id = "p1".to_string();
+    koko.m8_editor.preview = "Checking folder\u{2026}".to_string();
+    koko.m8_editor.roots_preview_project = "p1".to_string();
+    m8_failed(&mut koko, "projects.roots.preview");
+    assert!(koko.m8_editor.preview.is_empty());
+    assert!(koko.m8_editor.roots_preview_project.is_empty());
+
+    let mut koko = Koko::default();
+    koko.m8_editor.kind = "schedule".to_string();
+    koko.m8_editor.preview = "Next runs: tomorrow".to_string();
+    m8_failed(&mut koko, "schedules.preview");
+    assert!(
+        koko.m8_editor.preview.is_empty(),
+        "stale runs are not the failed preview's answer"
+    );
+}
+
+#[test]
+fn handoff_create_failure_and_success_settle_dialog() {
+    let mut koko = Koko::default();
+    koko.shell.handoff = Some(shell_ui::HandoffUi {
+        thread_id: "t1".to_string(),
+        sending: true,
+        error: String::new(),
+    });
+    koko.shell.pending_handoff_thread = Some("t2".to_string());
+    fold_one(
+        &mut koko,
+        LinkEvent::SendFailed {
+            thread_id: "t2".to_string(),
+            message_id: "m1".to_string(),
+            message: "provider unavailable".to_string(),
+        },
+    );
+    assert_eq!(koko.shell.pending_handoff_thread, None);
+    let handoff = koko.shell.handoff.as_ref().unwrap();
+    assert!(!handoff.sending, "rows re-enable for a retry pick");
+    assert_eq!(handoff.error, "provider unavailable");
+
+    // Success closes the dialog over the new thread instead
+    // of leaving it open and sending.
+    let mut koko = Koko::default();
+    koko.shell.handoff = Some(shell_ui::HandoffUi {
+        thread_id: "t1".to_string(),
+        sending: true,
+        error: String::new(),
+    });
+    koko.shell.pending_handoff_thread = Some("t2".to_string());
+    let event = koko_protocol::model::RawEvent {
+        seq: 1,
+        thread_id: Some("t2".to_string()),
+        at: None,
+        kind: Some("thread_created".to_string()),
+        body: json!({}),
+    };
+    koko.shell_on_event(&Store::default(), &event);
+    assert_eq!(koko.shell.pending_handoff_thread, None);
+    assert!(koko.shell.handoff.is_none(), "dialog closed on success");
+    assert_eq!(koko.selected_id.as_deref(), Some("t2"));
+}
