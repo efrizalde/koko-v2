@@ -167,6 +167,7 @@ fn padded_changes_terminal_and_fork_picks_act_on_nothing() {
         lines: Vec::new(),
         partial: String::new(),
         running: true,
+        subscribed: false,
         input: String::new(),
     }];
     koko.shell.fork = Some(ForkUi {

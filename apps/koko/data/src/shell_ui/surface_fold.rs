@@ -117,6 +117,39 @@ impl Koko {
             .then(|| base.to_string())
     }
 
+    /// Subscribes a known terminal that is not already
+    /// subscribed, tagged per terminal: a refused
+    /// subscribe leaves the tab open with no output ever
+    /// arriving, so its failure must name the terminal
+    /// it starves (and a re-subscribe supersedes the
+    /// earlier ask). Already-subscribed terminals are
+    /// not re-asked: a second subscription could replay
+    /// or duplicate output. The flag clears on refusal
+    /// and on disconnect, so the next list retries.
+    fn shell_terminal_subscribe(&mut self, id: &str) -> Vec<String> {
+        let Some(terminal) = self
+            .shell
+            .terminals
+            .iter_mut()
+            .find(|terminal| crate::same_id(&terminal.id, id))
+        else {
+            return Vec::new();
+        };
+        if terminal.subscribed {
+            return Vec::new();
+        }
+        terminal.subscribed = true;
+        let id = terminal.id.clone();
+        let tag = self.tagged_surface(&format!("terminals.subscribe:{id}"));
+        self.link
+            .surface_call(
+                &tag,
+                methods::terminals::SUBSCRIBE,
+                json!({ "terminal_id": id }),
+            )
+            .send
+    }
+
     /// Folds a `terminals.create` answer: registers and
     /// subscribes the terminal, opening its tab; `focus`
     /// decides whether it also takes the panel/active tab
@@ -153,24 +186,11 @@ impl Koko {
                     lines: Vec::new(),
                     partial: String::new(),
                     running: info.running,
+                    subscribed: false,
                     input: String::new(),
                 });
             }
-            // Tagged per terminal: a refused subscribe
-            // leaves the tab open with no output ever
-            // arriving, so its failure must name the
-            // terminal it starves (and a re-subscribe
-            // supersedes the earlier ask).
-            let tag = self.tagged_surface(&format!("terminals.subscribe:{id}"));
-            frames.extend(
-                self.link
-                    .surface_call(
-                        &tag,
-                        methods::terminals::SUBSCRIBE,
-                        json!({ "terminal_id": id }),
-                    )
-                    .send,
-            );
+            frames.extend(self.shell_terminal_subscribe(&id));
             // The tab opens either way (the terminal
             // exists); only the latest create takes the
             // panel and the active tab.
@@ -594,19 +614,59 @@ impl Koko {
                 // (a failure would have restored it).
                 self.shell.terminal_pending_inputs.remove(&base);
             }
+            _ if base.starts_with("terminals.subscribe:") => {
+                // The ask already marked the terminal; the
+                // landed answer confirms it (a refusal
+                // clears the flag for the next list).
+                if let Some(id) = base.strip_prefix("terminals.subscribe:")
+                    && let Some(terminal) = self
+                        .shell
+                        .terminals
+                        .iter_mut()
+                        .find(|terminal| crate::same_id(&terminal.id, id))
+                {
+                    terminal.subscribed = true;
+                }
+            }
             "terminals.list" => {
                 if let Some(items) = result.get("terminals").and_then(Json::as_array) {
+                    // A repeat (padded twin included) lists
+                    // and subscribes once.
+                    let mut seen = HashSet::new();
                     for item in items {
-                        if let Ok(info) = TerminalInfo::deserialize(item)
-                            && let Some(id) = crate::canonical_id(&info.id)
-                            && !self
-                                .shell
-                                .terminals
-                                .iter()
-                                .any(|t| crate::same_id(&t.id, &id))
+                        let Ok(info) = TerminalInfo::deserialize(item) else {
+                            continue;
+                        };
+                        let Some(id) = crate::canonical_id(&info.id) else {
+                            continue;
+                        };
+                        if !seen.insert(id.clone()) {
+                            continue;
+                        }
+                        if let Some(terminal) = self
+                            .shell
+                            .terminals
+                            .iter_mut()
+                            .find(|terminal| crate::same_id(&terminal.id, &id))
                         {
+                            // The daemon's word settles a
+                            // terminal that stopped elsewhere;
+                            // it never resurrects one already
+                            // seen exited (that answer predates
+                            // the exit). Blank fields clobber
+                            // nothing known.
+                            if !info.running {
+                                terminal.running = false;
+                            }
+                            if !info.thread_id.trim().is_empty() {
+                                terminal.thread_id = info.thread_id.trim().to_string();
+                            }
+                            if !info.command.trim().is_empty() {
+                                terminal.title = info.command.trim().to_string();
+                            }
+                        } else {
                             self.shell.terminals.push(TerminalUi {
-                                id,
+                                id: id.clone(),
                                 thread_id: info.thread_id.trim().to_string(),
                                 title: if info.command.trim().is_empty() {
                                     "Terminal".to_string()
@@ -616,10 +676,33 @@ impl Koko {
                                 lines: Vec::new(),
                                 partial: String::new(),
                                 running: info.running,
+                                subscribed: false,
                                 input: String::new(),
                             });
                         }
+                        // A listed terminal nobody subscribed
+                        // (another client, an earlier session,
+                        // a refused or socket-lost subscribe)
+                        // would sit silent forever: subscribe
+                        // it now, exited ones included, as
+                        // creation does. Already-subscribed
+                        // terminals are not re-asked.
+                        frames.extend(self.shell_terminal_subscribe(&id));
                     }
+                } else {
+                    // A success answer naming no list is not
+                    // an empty list: the cache stays and the
+                    // failure surfaces, as a refused list
+                    // does.
+                    self.shell_push_toast(
+                        store,
+                        ToastKind::Notice,
+                        "Unable to load terminals".to_string(),
+                        "The daemon returned no terminal list.".to_string(),
+                        self.selected_id.clone(),
+                        ToastAction::None,
+                        Some(DEFAULT_TOAST_TTL_MS),
+                    );
                 }
             }
             "tasks.list" => {

@@ -311,6 +311,23 @@ impl Koko {
         // run it twice); the connection failure itself
         // is the surface.
         self.shell.terminal_pending_inputs.clear();
+        // Terminal subscriptions died with the socket
+        // too: clear the flag (and stale any subscribe
+        // answer still naming the old socket) so the
+        // next list re-subscribes instead of leaving
+        // every known tab silent after reconnect.
+        let terminal_ids: Vec<String> = self
+            .shell
+            .terminals
+            .iter()
+            .map(|terminal| terminal.id.clone())
+            .collect();
+        for terminal in &mut self.shell.terminals {
+            terminal.subscribed = false;
+        }
+        for terminal_id in terminal_ids {
+            self.invalidate_surface(&format!("terminals.subscribe:{terminal_id}"));
+        }
         // A sessions fetch whose provider queries died
         // settles like every provider failing: partial rows
         // stay, the dialog stops loading. A resume in flight

@@ -1,8 +1,20 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `0d94ce7`; CI is 10 jobs including `cargo-deny`
-> (CI run 50753219214 success, all 10 passing;
+> HEAD `d73ced7`; CI is 10 jobs including `cargo-deny`
+> (CI run 50757086124 success, all 10 passing;
+> round 92 merged at `d73ced7` — docs64 `f433459`,
+> tests76 `d46bd8e` (terminals failure surfacing landed:
+> `terminals.create`/`input`/`subscribe` failures now
+> toast, input line restored/named unsent, subscribe
+> marks its buffer; superseding the round-91 error-
+> surface-owed note), testscore66 `e1c5c19`
+> (signature/session-id/form/name-value privacy leaks);
+> transcript ~85.5% remains the largest parity gap;
+> honest estimate ~89-90%, not verified 90++, not
+> release-ready, single-file `koko.exe` + unsigned
+> installer device-untested by Grope (device test
+> zero);
 > round 91 merged at `0d94ce7` — docs63 `711fa8e`,
 > tests75 `66df0fc` (archive/undo per-thread generation
 > slots, `projects.update` failure resync, onboarding

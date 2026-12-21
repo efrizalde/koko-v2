@@ -147,6 +147,22 @@ const KEY_PREFIXES: &[&str] = &[
     "EAACEdEose0cBA",
     "sntrys_",
     "xoxe-",
+    // Docker Hub, Linear, Supabase, PlanetScale, New
+    // Relic, Grafana, Postman, Notion, Figma, Render,
+    // and Heroku tokens: each prefix names its provider
+    // outright, so a plausible body is the credential.
+    "dckr_pat_",
+    "lin_api_",
+    "sbp_",
+    "pscale_tkn_",
+    "pscale_pw_",
+    "NRAK-",
+    "glsa_",
+    "PMAK-",
+    "ntn_",
+    "figd_",
+    "rnd_",
+    "HRKU-",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -164,6 +180,10 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     ("dapi", 32),
     ("xprv", 40),
     ("ATATT", 20),
+    // Replicate tokens (`r8_…`): the prefix is two
+    // characters of ordinary identifier, so only the
+    // full-length body counts.
+    ("r8_", 30),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -180,9 +200,12 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
         return ranges;
     }
     key_prefix_ranges(text, &mut ranges);
+    provider_shape_ranges(text, &mut ranges);
+    financial_ranges(text, &mut ranges);
     email_ranges(text, &mut ranges);
     assignment_ranges(text, &mut ranges);
     pairing_code_ranges(text, &mut ranges);
+    recovery_code_ranges(text, &mut ranges);
     link_param_ranges(text, &mut ranges);
     named_value_ranges(text, &mut ranges);
     mnemonic_ranges(text, &mut ranges);
@@ -230,6 +253,297 @@ fn key_prefix_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             }
             from = start + prefix.len();
         }
+    }
+}
+
+/// Provider credentials whose shape is more than a
+/// prefix: Airtable personal access tokens
+/// (`pat<14>.<secret>`), PASETO local tokens
+/// (`v4.local.…`, encrypted, unlike the signed
+/// `v4.public.…`), and Bitcoin WIF private keys
+/// (51-52 base58 characters opening `5`/`K`/`L`).
+fn provider_shape_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    // Airtable: `pat` alone is an ordinary word start
+    // (`pattern…`); the dot after a 14-character id is
+    // the shape.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("pat") {
+        let start = from + at;
+        let dot = start + 3 + 14;
+        if boundary(start)
+            && text[start + 3..]
+                .get(..14)
+                .is_some_and(|id| id.chars().all(|c| c.is_ascii_alphanumeric()))
+            && text[dot..].starts_with('.')
+        {
+            let body = &text[dot + 1..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !is_token_char(*c))
+                .map_or(body.len(), |(i, _)| i);
+            if len >= 8 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: dot + 1 + len,
+                });
+            }
+        }
+        from = start + 3;
+    }
+    // PASETO local tokens, any version.
+    for version in ["v1.local.", "v2.local.", "v3.local.", "v4.local."] {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(version) {
+            let start = from + at;
+            let body = &text[start + version.len()..];
+            let len = body
+                .char_indices()
+                .find(|(_, c)| !is_token_char(*c))
+                .map_or(body.len(), |(i, _)| i);
+            if boundary(start) && len >= 20 {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: start + version.len() + len,
+                });
+            }
+            from = start + version.len();
+        }
+    }
+    // WIF private keys: base58 has no `0`/`O`/`I`/`l`,
+    // and the length is fixed, so a word that merely
+    // starts with `5`/`K`/`L` never qualifies.
+    let bytes = text.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if matches!(bytes[at], b'5' | b'K' | b'L') && boundary(at) {
+            let mut end = at;
+            while end < bytes.len()
+                && (bytes[end].is_ascii_alphanumeric()
+                    && !matches!(bytes[end], b'0' | b'O' | b'I' | b'l'))
+            {
+                end += 1;
+            }
+            if (51..=52).contains(&(end - at))
+                && text[end..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric())
+            {
+                ranges.push(SensitiveRange { start: at, end });
+            }
+            at = end.max(at + 1);
+        } else {
+            at += 1;
+        }
+    }
+}
+
+/// Whether the digit string passes the Luhn check a
+/// payment card number carries.
+fn luhn_ok(digits: &[u8]) -> bool {
+    let mut sum = 0u32;
+    for (i, digit) in digits.iter().rev().enumerate() {
+        let mut value = u32::from(digit - b'0');
+        if i % 2 == 1 {
+            value *= 2;
+            if value > 9 {
+                value -= 9;
+            }
+        }
+        sum += value;
+    }
+    !digits.is_empty() && sum.is_multiple_of(10)
+}
+
+/// Payment cards, SSNs, and IBANs: none names itself,
+/// so each detector validates the number (Luhn, the
+/// SSN area/group/serial rules, IBAN mod-97) rather
+/// than masking every long digit run an order or
+/// tracking number would also match.
+fn financial_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let bytes = text.as_bytes();
+    // Digit groups joined by single spaces or hyphens:
+    // a card is one 13-19 digit group or several short
+    // groups (`4111 1111 …`, Amex `3782 822463 10005`).
+    let mut groups: Vec<(usize, usize)> = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at].is_ascii_digit() {
+            let start = at;
+            while at < bytes.len() && bytes[at].is_ascii_digit() {
+                at += 1;
+            }
+            groups.push((start, at));
+        } else {
+            at += 1;
+        }
+    }
+    card_ranges(text, &groups, ranges);
+    ssn_ranges(text, &groups, ranges);
+    iban_ranges(text, ranges);
+}
+
+/// Payment card numbers, Luhn-validated.
+fn card_ranges(text: &str, groups: &[(usize, usize)], ranges: &mut Vec<SensitiveRange>) {
+    let bytes = text.as_bytes();
+    let joined =
+        |a: (usize, usize), b: (usize, usize)| b.0 == a.1 + 1 && matches!(bytes[a.1], b' ' | b'-');
+    for (index, &(start, end)) in groups.iter().enumerate() {
+        // A bare long group is the whole number; a
+        // longer one is an order/tracking id, and no
+        // sub-slice of it is a card.
+        if (13..=19).contains(&(end - start))
+            && matches!(bytes[start], b'2'..=b'6')
+            && luhn_ok(&bytes[start..end])
+        {
+            ranges.push(SensitiveRange { start, end });
+            continue;
+        }
+        if end - start > 6 || !matches!(bytes[start], b'2'..=b'6') {
+            continue;
+        }
+        let mut digits: Vec<u8> = Vec::new();
+        let mut last = (start, end);
+        for &(group_start, group_end) in &groups[index..] {
+            if group_start != start
+                && (!joined(last, (group_start, group_end)) || group_end - group_start > 6)
+            {
+                break;
+            }
+            digits.extend_from_slice(&bytes[group_start..group_end]);
+            last = (group_start, group_end);
+            if digits.len() > 19 {
+                break;
+            }
+            if digits.len() >= 13 && luhn_ok(&digits) {
+                ranges.push(SensitiveRange {
+                    start,
+                    end: group_end,
+                });
+            }
+        }
+    }
+}
+
+/// SSNs in `AAA-GG-SSSS` form, issued ranges only
+/// (area 001-665/667-899, group and serial non-zero),
+/// so a date or part number in the same shape stays.
+fn ssn_ranges(text: &str, groups: &[(usize, usize)], ranges: &mut Vec<SensitiveRange>) {
+    let bytes = text.as_bytes();
+    for &(start, end) in groups {
+        if end - start != 3 {
+            continue;
+        }
+        let shape = text[start..].get(..11).is_some_and(|window| {
+            let w = window.as_bytes();
+            w[3] == b'-'
+                && w[6] == b'-'
+                && w.iter()
+                    .enumerate()
+                    .all(|(i, b)| matches!(i, 3 | 6) || b.is_ascii_digit())
+        });
+        if !shape {
+            continue;
+        }
+        let number =
+            |from: usize, to: usize| text[start + from..start + to].parse::<u32>().unwrap_or(0);
+        let (area, group, serial) = (number(0, 3), number(4, 6), number(7, 11));
+        let boundary = (start == 0 || !bytes[start - 1].is_ascii_digit())
+            && bytes.get(start + 11).is_none_or(|b| !b.is_ascii_digit());
+        let issued = (1..=665).contains(&area) || (667..=899).contains(&area);
+        if boundary && issued && group > 0 && serial > 0 {
+            ranges.push(SensitiveRange {
+                start,
+                end: start + 11,
+            });
+        }
+    }
+}
+
+/// IBANs, compact or in printed groups of four,
+/// mod-97 validated.
+fn iban_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let bytes = text.as_bytes();
+    let iban_ok = |candidate: &str| {
+        let compact: String = candidate.chars().filter(|c| *c != ' ').collect();
+        if !(15..=34).contains(&compact.len())
+            || !compact[..2].chars().all(|c| c.is_ascii_uppercase())
+            || !compact[2..4].chars().all(|c| c.is_ascii_digit())
+            || !compact.chars().all(|c| c.is_ascii_alphanumeric())
+        {
+            return false;
+        }
+        let rearranged = format!("{}{}", &compact[4..], &compact[..4]);
+        let mut remainder = 0u32;
+        for c in rearranged.chars() {
+            let value = c.to_digit(36).unwrap_or(0);
+            if value >= 10 {
+                remainder = (remainder * 100 + value) % 97;
+            } else {
+                remainder = (remainder * 10 + value) % 97;
+            }
+        }
+        remainder == 1
+    };
+    let mut at = 0;
+    while at + 4 <= bytes.len() {
+        let opens = bytes[at].is_ascii_uppercase()
+            && bytes[at + 1].is_ascii_uppercase()
+            && bytes[at + 2].is_ascii_digit()
+            && bytes[at + 3].is_ascii_digit()
+            && (at == 0 || !bytes[at - 1].is_ascii_alphanumeric());
+        if !opens {
+            at += 1;
+            continue;
+        }
+        // Compact spelling: one alphanumeric run.
+        let mut end = at;
+        while end < bytes.len() && bytes[end].is_ascii_alphanumeric() {
+            end += 1;
+        }
+        if iban_ok(&text[at..end]) {
+            ranges.push(SensitiveRange { start: at, end });
+        }
+        // Printed spelling: groups of four, the last
+        // possibly short. A following uppercase word is
+        // another group candidate, so keep the longest
+        // prefix that validates.
+        let mut group_end = at;
+        let mut best = None;
+        loop {
+            let group_start = if group_end == at { at } else { group_end + 1 };
+            let mut cursor = group_start;
+            while cursor < bytes.len()
+                && bytes[cursor].is_ascii_alphanumeric()
+                && cursor - group_start < 4
+            {
+                cursor += 1;
+            }
+            if cursor == group_start {
+                break;
+            }
+            group_end = cursor;
+            if iban_ok(&text[at..group_end]) {
+                best = Some(group_end);
+            }
+            if bytes.get(group_end) != Some(&b' ')
+                || !bytes
+                    .get(group_end + 1)
+                    .is_some_and(u8::is_ascii_alphanumeric)
+            {
+                break;
+            }
+        }
+        if let Some(end) = best {
+            ranges.push(SensitiveRange { start: at, end });
+        }
+        at = end.max(at + 1);
     }
 }
 
@@ -850,6 +1164,17 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "confirmation_code",
         "one_time_code",
         "otp code",
+        "recovery code",
+        "recovery codes",
+        "backup code",
+        "backup codes",
+        "recovery-code",
+        "backup-code",
+        "recovery_code",
+        "backup_code",
+        "one-time password",
+        "your code",
+        "otp",
         "2fa code",
         "mfa code",
         "totp code",
@@ -859,7 +1184,23 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     ] {
         let mut from = 0;
         while let Some(at) = lower[from..].find(label) {
-            let after = from + at + label.len();
+            let start = from + at;
+            let after = start + label.len();
+            // A label inside a longer word (`hotpot`,
+            // `passcodes` under `passcode` handled by the
+            // plural labels above) names no code.
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+                && text[after..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !c.is_ascii_alphanumeric());
+            if !boundary {
+                from = after;
+                continue;
+            }
             let mut window_end = (after + 32).min(text.len());
             while !text.is_char_boundary(window_end) {
                 window_end -= 1;
@@ -872,12 +1213,98 @@ fn pairing_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             if digits.len() >= 6 {
                 let start = after + digits[0].0;
                 let end = after + digits[5].0 + 1;
-                // Only when nothing but separators sit between label and code.
-                if text[after..start]
+                // Only separators and a filler `is`/`was`
+                // sit between label and code (`your code
+                // is 123456`); any other word is prose
+                // that happens to precede a number.
+                let between: String = text[after..start]
                     .chars()
-                    .all(|c| !c.is_ascii_alphanumeric())
-                {
+                    .filter(char::is_ascii_alphanumeric)
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                if matches!(between.as_str(), "" | "is" | "was") {
                     ranges.push(SensitiveRange { start, end });
+                }
+            }
+            from = after;
+        }
+    }
+}
+
+/// Alphanumeric recovery/backup codes
+/// (`recovery code: abcd-efgh-ijkl`, a list of them):
+/// the digit detector above cannot claim them, and a
+/// bare grouped token is an ordinary identifier, so
+/// the label is the shape. A token counts when it is
+/// hyphen-grouped or mixes letters with digits, so
+/// `recovery code is required` stays prose.
+fn recovery_code_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    for label in [
+        "recovery code",
+        "recovery codes",
+        "backup code",
+        "backup codes",
+        "recovery-code",
+        "backup-code",
+        "recovery_code",
+        "backup_code",
+    ] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(label) {
+            let start = from + at;
+            let after = start + label.len();
+            let boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+            if boundary {
+                let mut cursor = after;
+                // Separators and a filler `is`, then the
+                // code list: tokens split by commas,
+                // spaces, or newlines, each judged alone.
+                loop {
+                    let rest = text[cursor..].trim_start_matches([' ', '\t', ':', '=', ',']);
+                    cursor = text.len() - rest.len();
+                    if rest
+                        .get(..2)
+                        .is_some_and(|word| word.eq_ignore_ascii_case("is"))
+                        && rest[2..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| !c.is_ascii_alphanumeric())
+                    {
+                        cursor += 2;
+                        continue;
+                    }
+                    break;
+                }
+                loop {
+                    let token_len = text[cursor..]
+                        .char_indices()
+                        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+                        .map_or(text.len() - cursor, |(i, _)| i);
+                    let token = &text[cursor..cursor + token_len];
+                    let grouped = token.split('-').count() >= 2
+                        && token.split('-').all(|part| {
+                            part.len() >= 3 && part.chars().all(|c| c.is_ascii_alphanumeric())
+                        });
+                    let mixed = token.len() >= 8
+                        && token.chars().any(|c| c.is_ascii_digit())
+                        && token.chars().any(|c| c.is_ascii_alphabetic());
+                    if !(grouped || mixed) {
+                        break;
+                    }
+                    ranges.push(SensitiveRange {
+                        start: cursor,
+                        end: cursor + token_len,
+                    });
+                    cursor += token_len;
+                    let rest = text[cursor..].trim_start_matches([' ', '\t', ',', '\n', '\r']);
+                    if rest.len() == text[cursor..].len() {
+                        break;
+                    }
+                    cursor = text.len() - rest.len();
                 }
             }
             from = after;
@@ -943,7 +1370,10 @@ fn compound_param_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRang
             .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
             .map_or(text.len() - name_start, |(i, _)| i);
         let name = &lower[name_start..name_start + name_len];
-        let secret_name = matches!(name, "samlresponse" | "samlrequest")
+        // CloudFront signed URLs carry the policy
+        // document itself in `Policy=`; the length
+        // floor below keeps `?policy=privacy` readable.
+        let secret_name = matches!(name, "samlresponse" | "samlrequest" | "policy")
             || name.split(['-', '_', '.']).any(|part| {
                 matches!(
                     part,
@@ -980,7 +1410,7 @@ fn compound_param_ranges(text: &str, lower: &str, ranges: &mut Vec<SensitiveRang
             }
             end = value_start + i + c.len_utf8();
         }
-        if end > value_start {
+        if end > value_start && (name != "policy" || end - value_start >= 20) {
             ranges.push(SensitiveRange {
                 start: value_start,
                 end,
@@ -1184,9 +1614,28 @@ fn mnemonic_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 .chars()
                 .next_back()
                 .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
-            let rest = text[after..].trim_start();
-            if boundary && rest.starts_with([':', '=']) {
-                let mut cursor = text.len() - rest.len() + 1;
+            let raw_rest = &text[after..];
+            let rest = raw_rest.trim_start();
+            // `seed phrase is abandon …` and a phrase on
+            // the next line name the same secret as the
+            // colon spelling; the 12-word floor below is
+            // what keeps prose after the label readable.
+            let filler = if rest.starts_with([':', '=']) {
+                Some(1)
+            } else if rest
+                .get(..2)
+                .is_some_and(|word| word.eq_ignore_ascii_case("is"))
+                && rest[2..].chars().next().is_some_and(char::is_whitespace)
+            {
+                Some(2)
+            } else {
+                // Bare (`seed phrase abandon …`) or on
+                // the next line: the 12-word floor is
+                // the guard, not the separator.
+                Some(0)
+            };
+            if boundary && let Some(filler) = filler {
+                let mut cursor = text.len() - rest.len() + filler;
                 let rest = text[cursor..].trim_start();
                 cursor = text.len() - rest.len();
                 if let Some(q @ ('"' | '\'')) = rest.chars().next() {
@@ -2182,8 +2631,13 @@ mod tests {
             mask_sensitive_text("pairing code: 123456"),
             format!("pairing code: {MASK}")
         );
-        // Words between label and digits break the claim.
-        let text = "pairing code is 123456";
+        // A filler `is` still names the code; any other
+        // word between label and digits breaks the claim.
+        assert_eq!(
+            mask_sensitive_text("pairing code is 123456"),
+            format!("pairing code is {MASK}")
+        );
+        let text = "pairing code entry 123456";
         assert_eq!(mask_sensitive_text(text), text);
         // Five digits is not a code.
         let text = "access code 12345";
@@ -3151,6 +3605,131 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
+    }
+
+    #[test]
+    fn provider_payment_and_labeled_code_leaks_mask() {
+        // Provider prefixes and shaped tokens.
+        for secret in [
+            "dckr_pat_abcdefgh12345678",
+            "lin_api_abcdefgh12345678",
+            "sbp_abcdefgh12345678",
+            "pscale_tkn_abcdefgh12345678",
+            "pscale_pw_abcdefgh12345678",
+            "NRAK-ABCDEFGH12345678",
+            "glsa_abcdefgh12345678",
+            "PMAK-abcdefgh12345678",
+            "ntn_abcdefgh12345678",
+            "figd_abcdefgh12345678",
+            "rnd_abcdefgh12345678",
+            "HRKU-abcdefgh12345678",
+            "r8_abcdefgh12345678abcdefgh12345678",
+            "patabcdefghijklmn.abcdefgh12345678",
+            "v4.local.abcdefgh12345678abcdefgh",
+            "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyTJ",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        // Short bodies, ordinary words, and the signed
+        // (not secret) PASETO spelling stay readable.
+        for text in [
+            "dckr_pat_short end",
+            "r8_abcdefgh1234 end",
+            "pattern matching is documented here",
+            "v4.public.abcdefgh12345678abcdefgh end",
+            "5HueCGU8rMjxEXxiPuD5BDku4MkFqeZyd4dZ1jvhTVqvbTLvyT end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Cards validate by Luhn in every grouping;
+        // SSNs by issued ranges; IBANs by mod-97.
+        for text in [
+            "card 4111-1111-1111-1111 end",
+            "card 4111 1111 1111 1111 end",
+            "card 3782 822463 10005 end",
+            "card 4111111111111111 end",
+            "ssn 123-45-6789 end",
+            "iban DE89370400440532013000 end",
+            "iban DE89 3704 0044 0532 0130 00 end",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+            assert!(!masked.contains("4111"), "{masked}");
+            assert!(!masked.contains("123-45"), "{masked}");
+            assert!(!masked.contains("DE89"), "{masked}");
+        }
+        for text in [
+            // Luhn-invalid, SSN areas never issued,
+            // IBAN check digits wrong, order numbers.
+            "card 4111-1111-1111-1112 end",
+            "ssn 000-45-6789 end",
+            "ssn 666-45-6789 end",
+            "ssn 900-45-6789 end",
+            "ssn 123-00-6789 end",
+            "iban DE88370400440532013000 end",
+            "iban DE88 3704 0044 0532 0130 00 end",
+            "order 12345678901234567890 end",
+            "isbn 978-3-16-148410-0 end",
+            "date 2026-12-21 end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn labeled_code_and_mnemonic_prose_leaks_mask() {
+        // Labelled codes with a filler `is`, and
+        // alphanumeric recovery codes, alone or listed.
+        for text in [
+            "otp is 123456",
+            "your code is 123456",
+            "verification code is 123456",
+            "recovery code: abcd-efgh-ijkl",
+            "backup code abcd-efgh",
+            "recovery codes: abcd-efgh-ijkl, mnop-qrst-uvwx",
+            "recovery code is abc12345xyz",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+            assert!(!masked.contains("123456"), "{masked}");
+            assert!(!masked.contains("abcd-efgh"), "{masked}");
+            assert!(!masked.contains("mnop-qrst"), "{masked}");
+        }
+        for text in [
+            "recovery code is required for login",
+            "your codebase has 123456 lines",
+            "hotpot 123456 is a dish",
+            "your code is 200 lines long",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A mnemonic after `is`, bare, or on the next
+        // line masks like the colon spelling.
+        let phrase =
+            "abandon ability able about above absent absorb abstract absurd abuse access accident";
+        for text in [
+            format!("seed phrase is {phrase}"),
+            format!("seed phrase {phrase}"),
+            format!("seed phrase\n{phrase}"),
+        ] {
+            let masked = mask_sensitive_text(&text);
+            assert!(!masked.contains("abandon"), "{text} -> {masked}");
+            assert!(masked.contains(MASK), "{masked}");
+        }
+        // CloudFront's signed policy document; a short
+        // policy name stays readable.
+        let masked = mask_sensitive_text(
+            "https://cdn.example.com/k?Policy=eyJabcdefgh12345678abcdefgh&Signature=abcdefgh12345678",
+        );
+        assert!(!masked.contains("eyJabcdefgh"), "{masked}");
+        assert_eq!(
+            mask_sensitive_text("https://x.test/?policy=privacy"),
+            "https://x.test/?policy=privacy"
+        );
     }
 
     #[test]
