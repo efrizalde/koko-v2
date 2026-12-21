@@ -50,7 +50,10 @@ impl PermissionMode {
     /// Parse a wire string (unknown values decode as supervised).
     #[must_use]
     pub fn parse(s: &str) -> Self {
-        match s {
+        // Padding is not part of the wire word: a padded
+        // stored mode is that mode, not a silent downgrade
+        // to supervised on the next save.
+        match s.trim() {
             "accept-edits" => Self::AcceptEdits,
             "auto" => Self::Auto,
             "full-access" => Self::FullAccess,
@@ -833,6 +836,12 @@ mod tests {
             assert_eq!(PermissionMode::parse(wire), PermissionMode::Supervised);
         }
         assert_eq!(PermissionMode::default(), PermissionMode::Supervised);
+        // Padding is not part of the wire word.
+        assert_eq!(
+            PermissionMode::parse(" full-access "),
+            PermissionMode::FullAccess
+        );
+        assert_eq!(PermissionMode::parse("\tauto\n"), PermissionMode::Auto);
     }
 
     #[test]

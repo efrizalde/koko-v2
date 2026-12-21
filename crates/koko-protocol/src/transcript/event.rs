@@ -255,7 +255,14 @@ pub enum TranscriptEvent {
     reason = "single surface builder, splitting scatters it"
 )]
 pub fn decode_event(body: &Value) -> TranscriptEvent {
-    match body.get("kind").and_then(Value::as_str).unwrap_or_default() {
+    // Padding is not part of the kind word: a padded kind
+    // is that event, not a silently dropped unknown.
+    match body
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+    {
         "turn_started" => TranscriptEvent::TurnStarted {
             message_id: get_str(body, "message_id"),
             message: decode(body, "message"),
@@ -365,7 +372,14 @@ pub fn decode_event(body: &Value) -> TranscriptEvent {
 
 /// Decodes request/notice/marker event kinds.
 fn decode_request_event(body: &Value) -> TranscriptEvent {
-    match body.get("kind").and_then(Value::as_str).unwrap_or_default() {
+    // Padding is not part of the kind word: a padded kind
+    // is that event, not a silently dropped unknown.
+    match body
+        .get("kind")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .trim()
+    {
         "approval_requested" | "user_input_requested" => TranscriptEvent::ApprovalRequested {
             approval: decode(body, "approval"),
         },
@@ -456,6 +470,26 @@ mod tests {
             }
             other => panic!("expected AsyncQuestionsAnswered, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn padded_kind_decodes_as_that_event() {
+        // Padding is not part of the kind word, in the main
+        // and request-family decoders alike.
+        let event = decode_event(&json!({
+            "kind": " assistant_text_delta ",
+            "message_id": "m1",
+            "delta": "hi"
+        }));
+        assert!(matches!(
+            event,
+            TranscriptEvent::AssistantTextDelta { delta, .. } if delta == "hi"
+        ));
+        let event = decode_event(&json!({"kind": "\tsession_cleared\n"}));
+        assert!(matches!(event, TranscriptEvent::SessionCleared));
+        // Case stays exact.
+        let event = decode_event(&json!({"kind": " Session_Cleared "}));
+        assert!(matches!(event, TranscriptEvent::Unknown));
     }
 
     #[test]

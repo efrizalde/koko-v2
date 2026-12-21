@@ -1066,6 +1066,33 @@ fn attention_duplicate_quiet_copy_does_not_suppress_blocked() {
 }
 
 #[test]
+fn attention_duplicate_tie_keeps_higher_last_seq() {
+    // Same rank, same instant: the copy that has seen more
+    // events wins regardless of listing order, so the bell
+    // row records the live seq/project, not the stale copy.
+    let mut stale = thread("t1", "p-old", "Stale", "2026-12-20T10:00:00Z");
+    stale.status = ThreadStatus::Failed;
+    stale.last_seq = 3;
+    let mut live = thread("t1", "p-new", "Live", "2026-12-20T10:00:00Z");
+    live.status = ThreadStatus::Failed;
+    live.last_seq = 9;
+    for threads in [
+        vec![stale.clone(), live.clone()],
+        vec![live.clone(), stale.clone()],
+    ] {
+        let items = attention_items(
+            &threads,
+            &std::collections::HashMap::new(),
+            &HashSet::new(),
+            &std::collections::HashMap::new(),
+        );
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].last_seq, 9);
+        assert_eq!(items[0].project_id, "p-new");
+    }
+}
+
+#[test]
 fn attention_order_is_by_instant_not_stamp_string() {
     // 12:00+09:00 is 03:00Z — earlier than 04:00Z, though
     // the string sorts later. Newest first must use the
