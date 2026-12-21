@@ -180,6 +180,30 @@ const KEY_PREFIXES: &[&str] = &[
     "dp.scim.",
     "dp.audit.",
     "dp.sa.",
+    // GitLab's remaining token families (deploy, CI
+    // build, agent, SCIM, feed, incoming-mail), Matrix
+    // access tokens, Sourcegraph, Buildkite, CircleCI,
+    // Pinecone, LangSmith, Tavily, Perplexity, Sentry
+    // user tokens, and NIP-49 encrypted Nostr keys:
+    // each prefix names its provider and purpose.
+    "gldt-",
+    "glcbt-",
+    "glagent-",
+    "glsoat-",
+    "glft-",
+    "glimt-",
+    "syt_",
+    "sgp_",
+    "sgph_",
+    "bkua_",
+    "CCIPAT_",
+    "pcsk_",
+    "lsv2_pt_",
+    "lsv2_sk_",
+    "tvly-",
+    "pplx-",
+    "sntryu_",
+    "ncryptsec1",
 ];
 
 /// Prefixes that collide with ordinary identifiers at a
@@ -207,6 +231,21 @@ const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
     // full-length body is the credential.
     ("ops_", 30),
     ("EAAA", 56),
+    // Fireworks keys (`fw_…`) and the SLIP-132 extended
+    // private keys (`zprv…`/`yprv…`/`tprv…` and kin;
+    // the `…pub` spellings are public and stay): the
+    // prefixes open ordinary identifiers, so only a
+    // full-length body is the credential.
+    ("fw_", 24),
+    ("yprv", 40),
+    ("zprv", 40),
+    ("tprv", 40),
+    ("uprv", 40),
+    ("vprv", 40),
+    ("Yprv", 40),
+    ("Zprv", 40),
+    ("Uprv", 40),
+    ("Vprv", 40),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -240,6 +279,7 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     webhook_ranges(text, &mut ranges);
     hash_ranges(text, &mut ranges);
     path_token_ranges(text, &mut ranges);
+    structured_token_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
@@ -2637,6 +2677,198 @@ fn path_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Self-identifying credential formats no prefix or
+/// assignment claims: Nostr secret keys (`nsec1…`, the
+/// `npub1…` spelling is public), Discord bot/user
+/// tokens (three dotted segments, the first the
+/// base64 user id), Google refresh tokens (`1//…`),
+/// 1Password secret keys (`A3-…` grouped), New Relic
+/// license keys (a hex run ending `NRAL`), and `PuTTY`
+/// private-key files (a header block, not PEM). Each
+/// shape is exact enough that a lookalike identifier,
+/// a short fragment, or a header mentioned in prose
+/// stays readable.
+fn structured_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let boundary = |at: usize| {
+        text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+    };
+    let run_len = |from: usize, ok: &dyn Fn(char) -> bool| {
+        text[from..]
+            .char_indices()
+            .find(|(_, c)| !ok(*c))
+            .map_or(text.len() - from, |(i, _)| i)
+    };
+    // Nostr secret key: `nsec1` plus exactly 58 bech32
+    // characters. A longer run is some other string
+    // that merely opens the same way.
+    for (at, _) in text.match_indices("nsec1") {
+        let body_at = at + "nsec1".len();
+        let len = run_len(body_at, &|c| "qpzry9x8gf2tvdw0s3jn54khce6mua7l".contains(c));
+        if boundary(at) && len == 58 {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: body_at + len,
+            });
+        }
+    }
+    // Google refresh token: `1//` plus a long
+    // alphanumeric body. A fraction or path fragment
+    // (`1//2`, `1//home`) never reaches the floor.
+    for (at, _) in text.match_indices("1//") {
+        let body_at = at + 3;
+        let len = run_len(body_at, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        let body = &text[body_at..body_at + len];
+        if boundary(at)
+            && len >= 20
+            && body.chars().any(|c| c.is_ascii_digit())
+            && body.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: body_at + len,
+            });
+        }
+    }
+    // 1Password secret key: `A3-` then six uppercase
+    // groups of 6/6/5/5/5/5. An ordinary SKU or part
+    // number does not carry all six groups.
+    for (at, _) in text.match_indices("A3-") {
+        let mut cursor = at + 3;
+        let mut shaped = boundary(at);
+        for (group, want) in [6usize, 6, 5, 5, 5, 5].iter().enumerate() {
+            let len = run_len(cursor, &|c| c.is_ascii_uppercase() || c.is_ascii_digit());
+            if len != *want {
+                shaped = false;
+                break;
+            }
+            cursor += len;
+            if group < 5 {
+                if text[cursor..].starts_with('-') {
+                    cursor += 1;
+                } else {
+                    shaped = false;
+                    break;
+                }
+            }
+        }
+        let after_ok = text[cursor..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '-');
+        if shaped && after_ok {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: cursor,
+            });
+        }
+    }
+    // New Relic license key: a long hex run whose
+    // `NRAL` suffix names the provider. The suffix
+    // alone (a word ending in it) claims nothing.
+    for (at, _) in text.match_indices("NRAL") {
+        let start = text[..at]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_hexdigit())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let after_ok = text[at + 4..]
+            .chars()
+            .next()
+            .is_none_or(|c| !c.is_ascii_alphanumeric());
+        if (24..=40).contains(&(at - start)) && boundary(start) && after_ok {
+            ranges.push(SensitiveRange { start, end: at + 4 });
+        }
+    }
+    discord_token_ranges(text, ranges);
+    putty_key_ranges(text, ranges);
+}
+
+/// Discord bot/user tokens: a 24-28 character base64
+/// user id (current ids encode to an `M`/`N`/`O`
+/// opening), a 6-character segment, and a 27-38
+/// character secret, dot-joined. A dotted identifier
+/// of any other segment lengths stays readable.
+fn discord_token_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let segment = |from: usize, ok: &dyn Fn(char) -> bool| {
+        let len = text[from..]
+            .char_indices()
+            .find(|(_, c)| !ok(*c))
+            .map_or(text.len() - from, |(i, _)| i);
+        (from, from + len)
+    };
+    for (at, c) in text.char_indices() {
+        if !matches!(c, 'M' | 'N' | 'O') {
+            continue;
+        }
+        let boundary = text[..at]
+            .chars()
+            .next_back()
+            .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_');
+        if !boundary {
+            continue;
+        }
+        let (_, id_end) = segment(at, &|c| c.is_ascii_alphanumeric());
+        if !(24..=28).contains(&(id_end - at)) || !text[id_end..].starts_with('.') {
+            continue;
+        }
+        let (_, mid_end) = segment(id_end + 1, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        if mid_end - id_end - 1 != 6 || !text[mid_end..].starts_with('.') {
+            continue;
+        }
+        let (_, secret_end) = segment(mid_end + 1, &|c| {
+            c.is_ascii_alphanumeric() || matches!(c, '-' | '_')
+        });
+        let id = &text[at..id_end];
+        let secret = &text[mid_end + 1..secret_end];
+        if (27..=38).contains(&(secret_end - mid_end - 1))
+            && id.chars().any(|c| c.is_ascii_digit())
+            && secret.chars().any(|c| c.is_ascii_digit())
+            && secret.chars().any(|c| c.is_ascii_alphabetic())
+        {
+            ranges.push(SensitiveRange {
+                start: at,
+                end: secret_end,
+            });
+        }
+    }
+}
+
+/// `PuTTY` private-key files: a `PuTTY-User-Key-File-`
+/// header, public/private line counts with base64
+/// bodies, and a `Private-MAC:` line. The private
+/// lines are the credential and no PEM marker claims
+/// them, so the whole block masks like a PEM block;
+/// a header mentioned without private lines is prose
+/// and stays. A truncated file (no MAC line) masks
+/// to the end rather than showing the lines left.
+fn putty_key_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    for (at, _) in text.match_indices("PuTTY-User-Key-File-") {
+        let rest = &text[at..];
+        // The private lines follow the header within
+        // the file's own size; a `Private-Lines:` far
+        // below a prose mention is some other text.
+        let Some(private_at) = rest.find("\nPrivate-Lines:").filter(|at| *at <= 16_384) else {
+            continue;
+        };
+        let end = rest[private_at..]
+            .find("\nPrivate-MAC:")
+            .map_or(text.len(), |mac| {
+                let line_at = at + private_at + mac + 1;
+                text[line_at..]
+                    .find('\n')
+                    .map_or(text.len(), |nl| line_at + nl)
+            });
+        ranges.push(SensitiveRange { start: at, end });
+    }
+}
+
 /// JSON Web Tokens: three base64url segments, the first two
 /// starting `eyJ` (a JSON object header/claims). The
 /// encrypted form (JWE) has five segments and only the
@@ -4228,6 +4460,145 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
+    }
+
+    #[test]
+    fn structured_credential_formats_mask() {
+        // Provider prefixes that name their purpose.
+        for secret in [
+            "gldt-abcdefgh12345678",
+            "glcbt-abcdefgh12345678",
+            "glagent-abcdefgh12345678",
+            "glsoat-abcdefgh12345678",
+            "syt_abcdefgh12345678",
+            "sgp_abcdefgh12345678",
+            "bkua_abcdefgh12345678",
+            "CCIPAT_abcdefgh12345678",
+            "pcsk_abcdefgh12345678",
+            "lsv2_pt_abcdefgh12345678",
+            "tvly-abcdefgh12345678",
+            "pplx-abcdefgh12345678",
+            "sntryu_abcdefgh12345678",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("leak {secret} end")),
+                format!("leak {MASK} end"),
+                "{secret}"
+            );
+        }
+        // Full-length bodies only for the colliding
+        // prefixes; the public extended key stays.
+        let zprv = format!("zprv{}", "a".repeat(107));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {zprv} end")),
+            format!("leak {MASK} end")
+        );
+        let zpub = format!("zpub{}", "a".repeat(107));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {zpub} end")),
+            format!("leak {zpub} end")
+        );
+        assert_eq!(mask_sensitive_text("fw_short end"), "fw_short end");
+
+        // Nostr secret key: exact bech32 length masks,
+        // the public spelling and a fragment stay.
+        let nsec = format!("nsec1{}", "q".repeat(58));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {nsec} end")),
+            format!("leak {MASK} end")
+        );
+        let npub = format!("npub1{}", "q".repeat(58));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {npub} end")),
+            format!("leak {npub} end")
+        );
+        let short = format!("nsec1{}", "q".repeat(57));
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {short} end")),
+            format!("leak {short} end")
+        );
+
+        // Discord bot token: exact segment lengths mask;
+        // any other dotted shape stays. Built from
+        // segments so the fixture itself is no literal
+        // credential in the source.
+        let discord = [
+            "MTIzNDU2Nzg5MDEyMzQ1Njc4",
+            "Ab3dEf",
+            "abcdefghijklmnopqrstuvwxyz0",
+        ]
+        .join(".");
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {discord} end")),
+            format!("leak {MASK} end")
+        );
+        for text in [
+            format!(
+                "{} end",
+                [
+                    "MTIzNDU2Nzg5MDEyMzQ1Njc4",
+                    "Ab3dE",
+                    "abcdefghijklmnopqrstuvwxyz0"
+                ]
+                .join(".")
+            ),
+            format!(
+                "{} end",
+                [
+                    "ATIzNDU2Nzg5MDEyMzQ1Njc4",
+                    "Ab3dEf",
+                    "abcdefghijklmnopqrstuvwxyz0"
+                ]
+                .join(".")
+            ),
+            "ModuleName0123456789abcd.Ab3dEf.short end".to_string(),
+        ] {
+            assert_eq!(mask_sensitive_text(&text), text, "{text}");
+        }
+
+        // Google refresh token; fractions and paths stay.
+        let refresh = "1//0gAbCdEfGhIjKlMnOpQrStUvWx";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {refresh} end")),
+            format!("leak {MASK} end")
+        );
+        for text in ["ratio 1//2 end", "path 1//home/user end"] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+
+        // 1Password secret key: all six groups mask; a
+        // shorter grouped code stays.
+        let secret_key = "A3-ABCDEF-123456-ABCDE-12345-FGHIJ-67890";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {secret_key} end")),
+            format!("leak {MASK} end")
+        );
+        let sku = "A3-ABCDEF-123456 end";
+        assert_eq!(mask_sensitive_text(sku), sku);
+
+        // New Relic license key: the hex run plus NRAL
+        // masks; the suffix on a short run stays.
+        let license = "0123456789abcdef0123456789abcdef0123NRAL";
+        assert_eq!(
+            mask_sensitive_text(&format!("leak {license} end")),
+            format!("leak {MASK} end")
+        );
+        let short = "0123abcdNRAL end";
+        assert_eq!(mask_sensitive_text(short), short);
+
+        // PuTTY private-key file masks whole, header
+        // through the MAC line; a header mentioned in
+        // prose and a truncated file behave honestly.
+        let putty = "PuTTY-User-Key-File-2: ssh-rsa\nEncryption: none\nComment: rsa-key\nPublic-Lines: 1\nAAAAB3NzaC1yc2E=\nPrivate-Lines: 1\nAAAAsecretbodyline\nPrivate-MAC: 0123456789abcdef0123456789abcdef01234567";
+        assert_eq!(mask_sensitive_text(putty), MASK);
+        assert_eq!(
+            mask_sensitive_text(&format!("before\n{putty}\nafter")),
+            format!("before\n{MASK}\nafter")
+        );
+        let mention = "the PuTTY-User-Key-File-2 header names the format";
+        assert_eq!(mask_sensitive_text(mention), mention);
+        let truncated = "PuTTY-User-Key-File-2: ssh-rsa\nPrivate-Lines: 1\nAAAAsecretbodyline";
+        assert_eq!(mask_sensitive_text(truncated), MASK);
     }
 
     #[test]
