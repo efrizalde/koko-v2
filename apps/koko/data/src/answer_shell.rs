@@ -22,6 +22,10 @@ impl Koko {
                     return Some(Ok(Answer::Now(self.link_value())));
                 }
                 self.socket_open = false;
+                // A restart forgets the old stream, so its
+                // in-flight calls die unanswered; settle
+                // their loading state.
+                self.unwedge_in_flight();
                 match self.ticket_request(store, 0) {
                     Ok(req) => Ok(Answer::Later(req)),
                     Err(_) => {

@@ -189,6 +189,7 @@ impl Koko {
                     self.composer.skills_key = None;
                     self.composer.skills_loading = false;
                     self.composer.catalog_requested.clear();
+                    self.shell.agents_checking = false;
                 }
                 if !stale {
                     self.composer.feedback = message.clone();
@@ -219,6 +220,10 @@ impl Koko {
                 self.announce();
             }
             LinkEvent::Providers { providers } => {
+                // The reload-agents check settled; nothing
+                // else cleared this, so it spun for the
+                // whole session after one reload.
+                self.shell.agents_checking = false;
                 // Blank/padded/duplicate kinds list junk picker
                 // rows no pick can match; models fold the same.
                 self.composer.providers = dedupe_by_id(providers.clone(), |p| &mut p.kind)
