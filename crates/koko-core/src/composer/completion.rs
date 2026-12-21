@@ -773,7 +773,13 @@ pub fn mention_items(
             .filter(|s| s.enabled && s.scope == SkillScope::Plugin && !s.name.trim().is_empty())
             .filter_map(|s| skill_rank(query, s).map(|score| (score, s)))
             .collect();
-        plugins.sort_by_key(|r| std::cmp::Reverse(r.0));
+        // Tied scores order by name, then path (the plugin
+        // identity), never daemon order.
+        plugins.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| a.1.name.trim().cmp(b.1.name.trim()))
+                .then_with(|| a.1.path.trim().cmp(b.1.path.trim()))
+        });
         let mut seen_plugins: Vec<(&str, &str)> = Vec::new();
         for (_, item) in plugins
             .iter()

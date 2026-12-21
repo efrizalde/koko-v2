@@ -603,7 +603,17 @@ impl DockState {
             .filter(|p| p.number != 0 && seen.insert(p.number))
             .collect();
         match self.pull_sort {
-            PullSort::Readiness => rows.sort_by_key(|p| readiness_rank(p)),
+            // Queue position is the merge order within the
+            // queued rank; other readiness ties break by
+            // number so tied rows cannot flip with daemon
+            // order between reads.
+            PullSort::Readiness => rows.sort_by_key(|p| {
+                (
+                    readiness_rank(p),
+                    p.merge_queue.as_ref().map_or(0, |q| q.position),
+                    p.number,
+                )
+            }),
             // Recency by instant, not string: GitHub stamps
             // with fractional seconds or offsets sort
             // lexically wrong. Unparseable stamps last.

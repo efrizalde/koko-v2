@@ -703,7 +703,8 @@ fn pull_rows_sort_modes_and_readiness_order() {
     };
     blocked.pull_sort = PullSort::Readiness;
     let order: Vec<u64> = blocked.pull_rows().iter().map(|p| p.number).collect();
-    assert_eq!(order, vec![1, 2, 4, 3]);
+    // Blocked/behind tie on rank and order by number.
+    assert_eq!(order, vec![1, 2, 3, 4]);
 }
 
 #[test]
@@ -1147,4 +1148,37 @@ fn dock_loaded_lists_dedupe_by_identity() {
         DockIntent::HistoryLoaded(vec![entry(1), entry(1), entry(0), entry(0)]),
     );
     assert_eq!(s.history.len(), 3, "id-less rows never collapse");
+}
+
+#[test]
+fn pull_rows_readiness_orders_queue_position_then_number() {
+    let queued = |n: u64, position: u32| PullRequest {
+        number: n,
+        merge_queue: Some(PrMergeQueue {
+            position,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let clean = |n: u64| PullRequest {
+        number: n,
+        merge_state_status: Some("CLEAN".into()),
+        ..Default::default()
+    };
+    // Queue position is the merge order: a later queue entry
+    // must not list ahead of an earlier one just because the
+    // daemon listed it first, and readiness ties break by
+    // number so tied rows cannot flip between reads.
+    for pulls in [
+        vec![queued(9, 3), clean(8), queued(7, 1), clean(6)],
+        vec![clean(6), queued(7, 1), clean(8), queued(9, 3)],
+    ] {
+        let mut s = DockState {
+            pulls,
+            ..DockState::default()
+        };
+        s.pull_sort = PullSort::Readiness;
+        let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
+        assert_eq!(order, vec![7, 9, 6, 8]);
+    }
 }
