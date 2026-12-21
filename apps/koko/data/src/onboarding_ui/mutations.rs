@@ -120,7 +120,7 @@ impl Koko {
                         });
                     }
                     None => {
-                        self.surface_call(
+                        self.surface_call_tagged(
                             store,
                             "onboarding.sign_in",
                             methods::providers::ACCOUNTS_SIGN_IN,
@@ -138,7 +138,7 @@ impl Koko {
                 let kind = arg_str(args, 0);
                 let update = source == "agentUpdate";
                 if kind == "cursor" {
-                    self.surface_call(
+                    self.surface_call_tagged(
                         store,
                         "onboarding.sign_in",
                         methods::providers::ACCOUNTS_SIGN_IN,

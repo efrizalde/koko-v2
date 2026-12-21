@@ -15,10 +15,17 @@ impl Koko {
         };
         // Per-slot tags fold under their base name, as in
         // the success fold.
+        let archive_thread = base.strip_prefix("threads.archive:").map(str::to_string);
         let tag = if base.starts_with("delegations.worktree_remove:") {
             "delegations.worktree_remove"
         } else if base.starts_with("github.pr.action:") {
             "github.pr.action"
+        } else if base.starts_with("projects.update:") {
+            "projects.update"
+        } else if archive_thread.is_some() {
+            "threads.archive"
+        } else if base.starts_with("threads.unarchive:") {
+            "threads.unarchive"
         } else {
             base.as_str()
         };
@@ -126,6 +133,36 @@ impl Koko {
             // daemon instead of trusting the optimistic edit.
             "projects.remove" => {
                 frames.extend(self.link.refresh_projects().send);
+            }
+            // The optimistic rename/space move/coordinator
+            // reset folded nowhere on failure (the per-
+            // project tag matched no arm): the row kept the
+            // edit the daemon refused. Resync the list.
+            "projects.update" => {
+                frames.extend(self.link.refresh_projects().send);
+            }
+            // Archiving removed the row (and painted the
+            // archived bar) optimistically; a failure left
+            // both though the daemon kept the thread live.
+            // Drop that thread's bar and resync the list
+            // (which also recomputes the archived counts).
+            "threads.archive" => {
+                if let Some(thread_id) = &archive_thread
+                    && self
+                        .shell
+                        .archived_selected
+                        .as_ref()
+                        .is_some_and(|thread| crate::same_id(&thread.id, thread_id))
+                {
+                    self.shell.archived_selected = None;
+                }
+                frames.extend(self.link.refresh_threads(None).send);
+            }
+            // The bar/row stayed (they clear on success);
+            // say why the undo did not land instead of
+            // leaving the press looking ignored.
+            "threads.unarchive" => {
+                self.shell.archived.error = message.to_string();
             }
             "tasks.stop" => {
                 frames.extend(self.shell_tasks_fetch());

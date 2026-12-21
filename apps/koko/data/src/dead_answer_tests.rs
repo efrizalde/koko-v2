@@ -5,7 +5,12 @@
 //! (merge silently, removal upserting any summary); the
 //! optimistic project-remove / task-stop / terminal-close
 //! failures resynced nothing; and the terminal-exit and
-//! revert answers were dropped entirely.
+//! revert answers were dropped entirely. Likewise the
+//! optimistic archive (one global slot, so a second
+//! archive superseded the first's failure), the undo
+//! (bar/row cleared at ask time), the per-project update
+//! (its tag matched no failure arm), and the onboarding
+//! direct sign-in.
 
 use super::*;
 
@@ -241,4 +246,132 @@ fn revert_answers_refresh_changes_and_toast_failure() {
     assert_eq!(koko.shell.toasts.len(), 1);
     assert_eq!(koko.shell.toasts[0].title, "Unable to undo");
     assert_eq!(koko.shell.toasts[0].body, "checkpoint is gone");
+}
+
+#[test]
+fn archive_failure_resyncs_and_other_threads_archive_supersedes_nothing() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.threads = vec![thread("t1", "One"), thread("t2", "Two")];
+    koko.selected_id = Some("t1".to_string());
+    // Archive t1, then t2 before t1's answer lands: the
+    // second archive used to supersede the first (one
+    // global slot), so t1's failure folded nowhere and
+    // its row stayed gone though the daemon kept it.
+    koko.shell_archive_thread(&store, "t1");
+    let archive_t1 = format!(
+        "threads.archive:t1#{}",
+        koko.shell.surface_generations["threads.archive:t1"]
+    );
+    assert!(koko.shell.archived_selected.is_some());
+    koko.shell_archive_thread(&store, "t2");
+    let archive_t2 = format!(
+        "threads.archive:t2#{}",
+        koko.shell.surface_generations["threads.archive:t2"]
+    );
+    let frames = koko.shell_on_surface_failed(&archive_t1, "boom");
+    assert!(
+        frames.iter().any(|frame| frame.contains("threads.list")),
+        "{frames:?}"
+    );
+    assert!(koko.shell.archived_selected.is_none(), "bar for t1 dropped");
+    // t2's answer must name t2: a summary for t1 paints
+    // no bar over the now-selected t2; t2's own does.
+    koko.selected_id = Some("t2".to_string());
+    koko.shell_on_surface(
+        &store,
+        &archive_t2,
+        &json!({"id": "t1", "title": "One", "project_id": "p1"}),
+    );
+    assert!(koko.shell.archived_selected.is_none());
+    koko.shell_on_surface(
+        &store,
+        &archive_t2,
+        &json!({"id": "t2", "title": "Two", "project_id": "p1"}),
+    );
+    assert_eq!(
+        koko.shell
+            .archived_selected
+            .as_ref()
+            .map(|thread| thread.id.as_str()),
+        Some("t2")
+    );
+}
+
+#[test]
+fn unarchive_failure_keeps_bar_and_row_and_says_why() {
+    let mut koko = live_koko();
+    let store = Store::default();
+    koko.selected_id = Some("t1".to_string());
+    koko.shell.archived_selected = Some(thread("t1", "One"));
+    koko.shell.archived.rows = vec![shell_ui::ArchivedRow {
+        id: "t1".to_string(),
+        title: "One".to_string(),
+        detail: "Title match".to_string(),
+        project_name: String::new(),
+        updated_at: String::new(),
+    }];
+    // The undo press used to clear the bar and the row at
+    // ask time; a failure left neither though the thread
+    // stayed archived.
+    koko.shell_unarchive_thread("t1");
+    assert!(koko.shell.archived_selected.is_some());
+    assert_eq!(koko.shell.archived.rows.len(), 1);
+    let unarchive = format!(
+        "threads.unarchive:t1#{}",
+        koko.shell.surface_generations["threads.archive:t1"]
+    );
+    koko.shell_on_surface_failed(&unarchive, "still running");
+    assert!(koko.shell.archived_selected.is_some());
+    assert_eq!(koko.shell.archived.rows.len(), 1);
+    assert_eq!(koko.shell.archived.error, "still running");
+    // A landed undo still clears both and selects.
+    koko.shell_unarchive_thread("t1");
+    let unarchive = format!(
+        "threads.unarchive:t1#{}",
+        koko.shell.surface_generations["threads.archive:t1"]
+    );
+    koko.shell_on_surface(
+        &store,
+        &unarchive,
+        &json!({"id": "t1", "title": "One", "project_id": "p1"}),
+    );
+    assert!(koko.shell.archived_selected.is_none());
+    assert!(koko.shell.archived.rows.is_empty());
+    assert!(koko.threads.iter().any(|thread| thread.id == "t1"));
+}
+
+#[test]
+fn projects_update_failure_resyncs_the_optimistic_edit() {
+    let mut koko = live_koko();
+    // Rename/space-move/coordinator-reset paint the row
+    // optimistically and tag per project; that tag matched
+    // no failure arm, so a refused edit stayed painted.
+    let stale = koko.tagged_surface("projects.update:p1");
+    let current = koko.tagged_surface("projects.update:p1");
+    let frames = koko.shell_on_surface_failed(&stale, "boom");
+    assert!(
+        frames.is_empty(),
+        "stale failure resyncs nothing: {frames:?}"
+    );
+    let frames = koko.shell_on_surface_failed(&current, "name taken");
+    assert!(
+        frames.iter().any(|frame| frame.contains("projects.list")),
+        "{frames:?}"
+    );
+}
+
+#[test]
+fn onboarding_sign_in_failure_toasts_and_stale_drops() {
+    let mut koko = live_koko();
+    // The direct sign-in failure folded nowhere (and the
+    // call was untagged, so a superseded attempt's failure
+    // would toast over the live one).
+    let stale = koko.tagged_surface("onboarding.sign_in");
+    let current = koko.tagged_surface("onboarding.sign_in");
+    koko.onboarding_surface_failed(&stale, "boom");
+    assert!(koko.onboarding.toasts.is_empty());
+    koko.onboarding_surface_failed(&current, "no browser");
+    assert_eq!(koko.onboarding.toasts.len(), 1);
+    assert_eq!(koko.onboarding.toasts[0].title, "Unable to sign in");
 }

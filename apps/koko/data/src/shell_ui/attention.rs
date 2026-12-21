@@ -528,7 +528,11 @@ impl Koko {
         let Some(thread) = self.shell_thread(thread_id).cloned() else {
             return frames;
         };
-        let tag = self.tagged_surface("threads.archive");
+        // Tagged per thread: archiving a second thread
+        // supersedes nothing about the first, whose answer
+        // (above all its failure, which resyncs) must still
+        // fold; the undo shares this thread's slot.
+        let tag = self.tagged_surface(&format!("threads.archive:{thread_id}"));
         frames.extend(
             self.link
                 .surface_call(
@@ -569,25 +573,17 @@ impl Koko {
         if !crate::is_canonical_id(thread_id) {
             return Vec::new();
         }
-        let tag = self.tagged_surface("threads.unarchive");
-        let frames = self
-            .link
+        let tag = self.tagged_surface(&format!("threads.unarchive:{thread_id}"));
+        // The archived bar/row clear in the success fold,
+        // not here: a failed undo keeps both, matching the
+        // thread that stayed archived on the daemon.
+        self.link
             .surface_call(
                 &tag,
                 methods::threads::UNARCHIVE,
                 json!({ "thread_id": thread_id }),
             )
-            .send;
-        if self
-            .shell
-            .archived_selected
-            .as_ref()
-            .is_some_and(|thread| thread.id == thread_id)
-        {
-            self.shell.archived_selected = None;
-        }
-        self.shell.archived.rows.retain(|row| row.id != thread_id);
-        frames
+            .send
     }
 
     /// Runs a toast's action button.
