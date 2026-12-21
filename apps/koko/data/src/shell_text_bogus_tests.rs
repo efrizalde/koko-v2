@@ -55,6 +55,7 @@ fn draft_text_bogus_arg_keeps_drafts() {
         lines: Vec::new(),
         partial: String::new(),
         running: true,
+        subscribed: false,
         input: "ls -la".to_string(),
     }];
     for source in [

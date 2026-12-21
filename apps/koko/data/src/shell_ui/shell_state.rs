@@ -19,6 +19,12 @@ pub struct TerminalUi {
     pub partial: String,
     /// The process is alive.
     pub running: bool,
+    /// A subscribe ask was issued and has not since
+    /// been refused or lost with the socket: output is
+    /// expected to arrive. Cleared on a refused
+    /// subscribe and on disconnect, so the next list
+    /// re-asks instead of leaving a silent tab.
+    pub subscribed: bool,
     /// Input line text.
     pub input: String,
 }

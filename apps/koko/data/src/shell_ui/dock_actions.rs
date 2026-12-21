@@ -418,6 +418,10 @@ impl Koko {
                 json!({ "terminal_id": terminal_id }),
             )
             .send;
+        // A subscribe still in flight for the closed
+        // terminal must not mark or toast a same-id
+        // terminal a later list re-registers.
+        self.invalidate_surface(&format!("terminals.subscribe:{terminal_id}"));
         self.shell
             .terminals
             .retain(|terminal| terminal.id != terminal_id);

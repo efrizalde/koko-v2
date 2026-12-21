@@ -264,7 +264,8 @@ impl Koko {
             // mark the terminal's own buffer (the pane
             // would otherwise read as a dead shell) and
             // toast. A terminal closed since the ask
-            // needs neither.
+            // needs neither. The flag clears so the next
+            // list re-asks instead of trusting the tab.
             "terminals.subscribe" => {
                 if let Some(terminal_id) = &subscribe_terminal
                     && let Some(terminal) = self
@@ -273,6 +274,7 @@ impl Koko {
                         .iter_mut()
                         .find(|terminal| crate::same_id(&terminal.id, terminal_id))
                 {
+                    terminal.subscribed = false;
                     let lead = if terminal.partial.is_empty() {
                         ""
                     } else {
