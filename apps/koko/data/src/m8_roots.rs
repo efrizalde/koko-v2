@@ -395,6 +395,10 @@ impl Koko {
         &mut self,
         mut project: koko_protocol::projects::ProjectDetail,
     ) {
+        // The create answered, readable or not: settle
+        // its counted call, or the scan-apply guard would
+        // block every later confirm for that folder.
+        self.settle_m8_mutation_call("projects.add");
         // A blank id names no project and lists no junk row;
         // a padded spelling updates the canonical row. A
         // junk answer also confirms nothing: it must not

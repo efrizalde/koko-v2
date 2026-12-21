@@ -230,7 +230,11 @@ fn m8_call_done_closes_saved_editor_and_clears_error() {
     };
     koko.m8_editor.kind = "schedule".to_string();
     koko.m8_editor.id = "s1".to_string();
-    // A non-editor mutation leaves the editor open.
+    // A non-editor mutation leaves the editor open; its
+    // done clears the error showing when it was issued
+    // (counted here as send_m8 counts it live).
+    koko.m8_done_calls
+        .push(("schedules.delete", koko.m8_error_gen));
     fold_one(
         &mut koko,
         LinkEvent::M8CallDone {
@@ -247,6 +251,8 @@ fn m8_call_done_closes_saved_editor_and_clears_error() {
         "schedules.update",
         Some(("schedule".to_string(), "s1".to_string(), 0)),
     ));
+    koko.m8_done_calls
+        .push(("schedules.update", koko.m8_error_gen));
     fold_one(
         &mut koko,
         LinkEvent::M8CallDone {

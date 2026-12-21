@@ -401,19 +401,29 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "rootsScanApplyMembers" => {
-                let req = self.scan_confirm_request();
                 // A member update's done re-asks the
                 // members panel only when that panel is
                 // this project's; count which project
                 // issued it. A group create answers as
-                // `ProjectAdded`, never a done.
-                if req
-                    .as_ref()
-                    .is_some_and(|req| req.method == "projects.update")
-                {
-                    self.note_m8_mutation_call("projects.update", &self.m8_editor.id.clone(), 0);
+                // `ProjectAdded`, never a done, and counts
+                // against its scan folder. Either way the
+                // selection stays applicable until the
+                // answer lands, so a second press sends
+                // no duplicate update (or second group).
+                if let Some(req) = self.scan_confirm_request() {
+                    let issued_for = if req.method == "projects.update" {
+                        self.m8_editor.id.clone()
+                    } else {
+                        self.m8_scan
+                            .as_ref()
+                            .map(|scan| scan.path.clone())
+                            .unwrap_or_default()
+                    };
+                    if !self.m8_mutation_in_flight(req.method, &issued_for) {
+                        self.note_m8_mutation_call(req.method, &issued_for, 0);
+                        self.send_m8(store, Some(req));
+                    }
                 }
-                self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -453,15 +463,20 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembersRetry" => {
-                let req = self.members_retry_request(projects::LargeCopy::Skip);
-                if req.is_some() {
-                    self.note_m8_mutation_call(
-                        "projects.members.retry",
-                        &self.m8_detail_project.clone(),
-                        0,
-                    );
+                // The panel stays retryable until the
+                // retry answers; a second press sends no
+                // duplicate behind the first.
+                if !self.m8_mutation_in_flight("projects.members.retry", &self.m8_detail_project) {
+                    let req = self.members_retry_request(projects::LargeCopy::Skip);
+                    if req.is_some() {
+                        self.note_m8_mutation_call(
+                            "projects.members.retry",
+                            &self.m8_detail_project.clone(),
+                            0,
+                        );
+                    }
+                    self.send_m8(store, req);
                 }
-                self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
@@ -473,15 +488,19 @@ impl Koko {
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }
             "projectMembersRetryConfirm" => {
-                let req = self.members_retry_request(projects::LargeCopy::Copy);
-                if req.is_some() {
-                    self.note_m8_mutation_call(
-                        "projects.members.retry",
-                        &self.m8_detail_project.clone(),
-                        0,
-                    );
+                // As projectMembersRetry; the confirm
+                // stays armed while a retry is in flight.
+                if !self.m8_mutation_in_flight("projects.members.retry", &self.m8_detail_project) {
+                    let req = self.members_retry_request(projects::LargeCopy::Copy);
+                    if req.is_some() {
+                        self.note_m8_mutation_call(
+                            "projects.members.retry",
+                            &self.m8_detail_project.clone(),
+                            0,
+                        );
+                    }
+                    self.send_m8(store, req);
                 }
-                self.send_m8(store, req);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

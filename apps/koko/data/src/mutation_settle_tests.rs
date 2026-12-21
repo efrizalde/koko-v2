@@ -8,7 +8,11 @@
 //! panel's status, superseding its own in-flight ask so
 //! its answer dropped as stale. The offer also stayed
 //! live while a start was in flight, so a second press
-//! (or a snooze) sent a second mutation.
+//! (or a snooze) sent a second mutation. The same held
+//! for a snooze in flight, a members retry, a scan
+//! confirm, and an editor save; and a done cleared the
+//! error line even when the error was raised after the
+//! call was issued (or the done named no counted call).
 
 use super::*;
 
@@ -79,9 +83,20 @@ fn failed(koko: &mut Koko, store: &mut Store, method: &str) {
 }
 
 fn fold_offer(koko: &mut Koko) {
+    fold_offer_value(koko, true);
+}
+
+fn fold_offer_value(koko: &mut Koko, offer: bool) {
     let offer: koko_protocol::projects::TidyOffer =
-        serde_json::from_value(json!({"stale": ["a"], "offer": true})).unwrap();
+        serde_json::from_value(json!({"stale": ["a"], "offer": offer})).unwrap();
     assert!(koko.fold_m8_detail(&LinkEvent::NotesTidyOffer(Box::new(offer))));
+}
+
+fn frame_count(store: &Store, needle: &str) -> usize {
+    staged_texts(store)
+        .iter()
+        .filter(|f| f.contains(needle))
+        .count()
 }
 
 fn fold_members(koko: &mut Koko, name: &str) {
@@ -291,4 +306,236 @@ fn members_retry_failure_settles_its_call() {
         !frames.iter().any(|f| f.contains("members.status")),
         "{frames:?}"
     );
+}
+
+#[test]
+fn tidy_snooze_in_flight_blocks_second_snooze_and_start() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    tidy_offer_for(&mut koko, &mut store, "p1");
+    m8(&mut koko, &mut store, "tidySnooze", &[]);
+    m8(&mut koko, &mut store, "tidySnooze", &[]);
+    m8(&mut koko, &mut store, "tidyStart", &[]);
+    assert_eq!(
+        frame_count(&store, "tidy_snooze"),
+        1,
+        "{:?}",
+        staged_texts(&store)
+    );
+    assert_eq!(
+        frame_count(&store, "tidy_start"),
+        0,
+        "{:?}",
+        staged_texts(&store)
+    );
+    // A failed snooze hands the offer back for a retry.
+    failed(&mut koko, &mut store, "notes.tidy_snooze");
+    assert!(koko.m8_tidy_offer.as_ref().is_some_and(|o| o.offer));
+    m8(&mut koko, &mut store, "tidySnooze", &[]);
+    assert_eq!(
+        frame_count(&store, "tidy_snooze"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+}
+
+#[test]
+fn tidy_snooze_answer_releases_guard() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    tidy_offer_for(&mut koko, &mut store, "p1");
+    m8(&mut koko, &mut store, "tidySnooze", &[]);
+    // The snoozed offer answers: the guard releases, so
+    // a fresh check's offer can snooze (or start) again.
+    fold_offer_value(&mut koko, false);
+    assert!(!koko.m8_tidy_offer.as_ref().is_some_and(|o| o.offer));
+    tidy_offer_for(&mut koko, &mut store, "p1");
+    m8(&mut koko, &mut store, "tidySnooze", &[]);
+    assert_eq!(
+        frame_count(&store, "tidy_snooze"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+}
+
+#[test]
+fn m8_done_clears_only_error_showing_at_issue() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    // An error already showing when the call issues
+    // clears on its done.
+    koko.set_m8_error("old".to_string());
+    m8(&mut koko, &mut store, "noteDelete", &[Value::str("n1")]);
+    done(&mut koko, &mut store, "notes.delete");
+    assert_eq!(koko.m8_error, "");
+    // An error raised after the call issued is not that
+    // call's to clear.
+    m8(&mut koko, &mut store, "noteDelete", &[Value::str("n1")]);
+    koko.set_m8_error("later".to_string());
+    done(&mut koko, &mut store, "notes.delete");
+    assert_eq!(koko.m8_error, "later");
+    // A done naming no counted call clears nothing.
+    done(&mut koko, &mut store, "schedules.delete");
+    assert_eq!(koko.m8_error, "later");
+    // A failure settles its counted call: a later done
+    // naming the method must not clear its error.
+    m8(&mut koko, &mut store, "noteDelete", &[Value::str("n1")]);
+    failed(&mut koko, &mut store, "notes.delete");
+    assert_eq!(koko.m8_error, "boom");
+    done(&mut koko, &mut store, "notes.delete");
+    assert_eq!(koko.m8_error, "boom");
+}
+
+#[test]
+fn editor_save_in_flight_blocks_second_save() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.m8_editor.kind = "schedule".to_string();
+    koko.m8_editor.title = "Morning".to_string();
+    koko.m8_editor.body = "Summarize".to_string();
+    koko.m8_editor.project_id = "p1".to_string();
+    koko.m8_editor.time = "09:00".to_string();
+    koko.m8_editor.timing_kind = "daily".to_string();
+    editor(&mut koko, &mut store, "m8EditorSave", &[]);
+    editor(&mut koko, &mut store, "m8EditorSave", &[]);
+    assert_eq!(
+        frame_count(&store, "schedules.create"),
+        1,
+        "{:?}",
+        staged_texts(&store)
+    );
+    // A failed save hands the editor back for a retry;
+    // its done then closes the editor.
+    failed(&mut koko, &mut store, "schedules.create");
+    editor(&mut koko, &mut store, "m8EditorSave", &[]);
+    assert_eq!(
+        frame_count(&store, "schedules.create"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+    done(&mut koko, &mut store, "schedules.create");
+    assert_eq!(koko.m8_editor.kind, "", "saved editor closes");
+}
+
+#[test]
+fn members_retry_in_flight_blocks_second_press() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    editor(&mut koko, &mut store, "projectMembers", &[Value::str("p1")]);
+    fold_members(&mut koko, "api");
+    editor(&mut koko, &mut store, "projectMembersRetry", &[]);
+    editor(&mut koko, &mut store, "projectMembersRetry", &[]);
+    // Arming the copy-large confirm does not let it send
+    // behind the retry in flight, and stays armed.
+    editor(&mut koko, &mut store, "projectMembersRetryLarge", &[]);
+    editor(&mut koko, &mut store, "projectMembersRetryConfirm", &[]);
+    assert!(koko.m8_retry_confirm);
+    assert_eq!(
+        frame_count(&store, "members.retry"),
+        1,
+        "{:?}",
+        staged_texts(&store)
+    );
+    // The retry's failure settles it; the armed confirm
+    // now sends for real.
+    failed(&mut koko, &mut store, "projects.members.retry");
+    editor(&mut koko, &mut store, "projectMembersRetryConfirm", &[]);
+    assert_eq!(
+        frame_count(&store, "members.retry"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+}
+
+#[test]
+fn scan_apply_in_flight_blocks_second_press() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.m8_editor.kind = "roots".to_string();
+    koko.m8_editor.id = "p1".to_string();
+    let project: koko_protocol::projects::ProjectDetail = serde_json::from_value(json!({
+        "id": "p1", "name": "group", "path": "/home/u/group",
+        "kind": "group",
+        "members": [{"path": "api", "name": "api"},
+                    {"path": "legacy", "name": "legacy"}]
+    }))
+    .unwrap();
+    koko.m8.fold_projects(vec![project]);
+    let scan: koko_protocol::projects::ProjectsScanReposResult = serde_json::from_value(json!({
+        "path": "/home/u/group", "name": "group", "is_git": false,
+        "candidates": [{"path": "api", "name": "api"},
+                       {"path": "web", "name": "web"}],
+        "rejected": []
+    }))
+    .unwrap();
+    koko.m8_scan = Some(scan);
+    koko.m8_scan_selected = vec!["api".to_string(), "legacy".to_string()];
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    assert_eq!(
+        frame_count(&store, "projects.update"),
+        1,
+        "{:?}",
+        staged_texts(&store)
+    );
+    // Its done settles the guard; applying again sends.
+    done(&mut koko, &mut store, "projects.update");
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    assert_eq!(
+        frame_count(&store, "projects.update"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+}
+
+#[test]
+fn scan_group_create_in_flight_blocks_second_press() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.m8_editor.kind = "roots".to_string();
+    let scan = || -> koko_protocol::projects::ProjectsScanReposResult {
+        serde_json::from_value(json!({
+            "path": "/home/u/group", "name": "group", "is_git": false,
+            "candidates": [{"path": "api", "name": "api"},
+                           {"path": "web", "name": "web"}],
+            "rejected": []
+        }))
+        .unwrap()
+    };
+    koko.m8_scan = Some(scan());
+    koko.m8_scan_selected = vec!["api".to_string(), "web".to_string()];
+    assert!(koko.scan_can_confirm_group());
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    assert_eq!(
+        frame_count(&store, "projects.add"),
+        1,
+        "{:?}",
+        staged_texts(&store)
+    );
+    // A failed create settles the guard; confirming
+    // again sends, and its answer settles it too.
+    failed(&mut koko, &mut store, "projects.add");
+    editor(&mut koko, &mut store, "rootsScanApplyMembers", &[]);
+    assert_eq!(
+        frame_count(&store, "projects.add"),
+        2,
+        "{:?}",
+        staged_texts(&store)
+    );
+    let added: koko_protocol::projects::ProjectDetail = serde_json::from_value(json!({
+        "id": "p9", "name": "group", "path": "/home/u/group",
+        "kind": "group",
+        "members": [{"path": "api", "name": "api"},
+                    {"path": "web", "name": "web"}]
+    }))
+    .unwrap();
+    koko.fold(&mut store, vec![LinkEvent::ProjectAdded(Box::new(added))]);
+    assert!(koko.m8_scan.is_none(), "the creating scan clears");
+    assert!(!koko.m8_mutation_in_flight("projects.add", "/home/u/group"));
 }
