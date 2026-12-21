@@ -932,6 +932,30 @@ picker 91.22 light / 91.64 dark
 pre-picker-parity); device test still zero,
 unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
+verified 90++), and again at
+`584dd7f` (round 111 merged at `584dd7f` — docs83
+`cb2714e`, tests95 `4b36558` shell load, cleared
+drafts, and queue acks settle, data 958->971;
+testscore85 `bff01b6` mask secret-command and
+substitution echo literals; quality54 `950623b`
+quoted-marker silent passes closed, test-scripts
+1492/1492; transcript-parity2 merged earlier at
+`dbf142f` — `0ec03d9` column offset, prose
+baseline, footer ink, rail + `242b0e9` seed
+previous turn the reference frames; transcript
+recapture still owed after it, picker recapture
+still owed after picker-parity `d56d58e`;
+CI run 50911012471 in progress at `584dd7f` at
+audit time, result not claimed; prior CI run
+50904597736 success all 10 jobs at `dbf142f`;
+MVP build 50858931699 success at `53d32d0`;
+latest seeded Geist numbers are still the
+pre-parity2 ones (sidebar ~94.6, transcript
+90.21/90.11 light/dark, composer ~93.5, model
+picker 91.22 light / 91.64 dark
+pre-picker-parity); device test still zero,
+unsigned exe/installer device-untested, not
+release-ready; honest estimate ~89-90%, not
 verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

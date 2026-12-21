@@ -284,11 +284,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-83 audit at
-integration `dbf142f` (CI run 50904597736 in
+fork-tests wired `5dfaffa`; round-84 audit at
+integration `584dd7f` (CI run 50911012471 in
 progress at audit time, result not claimed;
-CI run 50902392374 success all 10 jobs at
-`b2f3312`); earlier
+CI run 50904597736 success all 10 jobs at
+`dbf142f`); earlier
+round-83 audit at `dbf142f` (CI run 50904597736
+in progress at that audit, since success);
+earlier
 round-82 audit at `5a2bb2f` (CI run 50895748941
 in progress at that audit, since 9/10 success,
 macos cancelled); earlier
@@ -327,6 +330,32 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 111 merged at `584dd7f` — docs83 `cb2714e`,
+tests95 `4b36558` (shell load, cleared drafts, and
+queue acks settle; data 958->971 tests),
+testscore85 `bff01b6` (mask secret-command and
+substitution echo literals),
+quality54 `950623b` (quoted-marker silent passes
+closed; test-scripts 1492/1492);
+transcript-parity2 merged earlier at `dbf142f` —
+`0ec03d9` (column offset, prose baseline, footer
+ink, rail) + `242b0e9` (seed previous turn the
+reference frames); transcript recapture still
+owed after it (last seeded 90.21/90.11
+light/dark pre-parity2, MVP 50858931699);
+picker-parity `d56d58e`/`fa3c253` merged earlier
+at `c212da2`, picker recapture still owed;
+model-picker seeded 91.22 light / 91.64 dark
+pre-picker-parity (MVP 50858931699);
+CI run 50911012471 in progress at `584dd7f`
+at audit time, result not claimed; prior CI
+run 50904597736 success all 10 jobs at
+`dbf142f` (superseding its in-progress note);
+MVP build 50858931699 success at `53d32d0`;
+honest estimate ~89-90%, not verified 90++,
+not release-ready, single-file `koko.exe` +
+unsigned installer device-untested by Grope
+(device test zero);
 round 110 merged at `b2f3312` — docs82 `636d81c`,
 tests94 `e8f11b8` (tray edits and composer load
 race settle; data 949->958 tests),
