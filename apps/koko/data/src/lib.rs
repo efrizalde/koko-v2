@@ -130,6 +130,8 @@ mod edge_tests;
 #[cfg(test)]
 mod enum_bogus_tests;
 #[cfg(test)]
+mod fetch_failure_tests;
+#[cfg(test)]
 mod fetch_guard_tests;
 #[cfg(test)]
 mod fold_dock_detail_tests;
@@ -357,6 +359,13 @@ pub struct Koko {
     transcript: Option<TranscriptState>,
     /// Image cache: source key → data URL or `error:{status}`.
     image_cache: HashMap<String, String>,
+    /// Insertion order of `image_cache` keys, oldest first,
+    /// for byte-capped eviction (each data URL can carry
+    /// ~11 MB of base64; uncapped, browsing image-heavy
+    /// threads grows the cache for the whole session).
+    image_cache_order: std::collections::VecDeque<String>,
+    /// Total value bytes held in `image_cache`.
+    image_cache_bytes: usize,
     /// Image fetch currently in flight (source key).
     image_in_flight: Option<String>,
     /// A transcript announce is pending the next tick (66ms pacing).
@@ -496,6 +505,8 @@ impl Default for Koko {
             ui_loaded: false,
             transcript: None,
             image_cache: HashMap::new(),
+            image_cache_order: std::collections::VecDeque::new(),
+            image_cache_bytes: 0,
             image_in_flight: None,
             transcript_dirty: false,
             last_transcript_announce_ms: 0.0,
@@ -508,7 +519,14 @@ impl Default for Koko {
             transcript_first_offset: 0.0,
             id_counter: 0,
             pending_sends: koko_core::composer::PendingSends::default(),
-            composer: composer::ComposerUi::default(),
+            composer: composer::ComposerUi {
+                // The empty file query starts recorded, as
+                // the old `String::default` spelling had it:
+                // `@` alone lists recent threads, and only a
+                // typed-then-cleared query searches files.
+                files_query: Some(String::new()),
+                ..composer::ComposerUi::default()
+            },
             requests: requests::RequestsUi::default(),
             request_toasts: Vec::new(),
             shell: shell_ui::ShellUi::default(),

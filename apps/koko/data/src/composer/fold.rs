@@ -172,6 +172,24 @@ impl Koko {
                         .as_deref()
                         .is_some_and(|id| same_id(id, thread_id))
                 });
+                if thread_id.is_none() {
+                    // Unscoped failures are the picker fetches
+                    // (files/skills/mentions/catalog/providers):
+                    // the event does not name which one, so
+                    // unwedge them all. Leaving the recorded
+                    // query/key/requested set would suppress
+                    // every retry of the same query and spin
+                    // the loading row for the whole session; a
+                    // still-in-flight sibling result drops as
+                    // stale and refetches on the next refresh.
+                    self.composer.files_query = None;
+                    self.composer.files_loading = false;
+                    self.composer.mention_query = None;
+                    self.composer.mention_loading = false;
+                    self.composer.skills_key = None;
+                    self.composer.skills_loading = false;
+                    self.composer.catalog_requested.clear();
+                }
                 if !stale {
                     self.composer.feedback = message.clone();
                     self.announce();
@@ -247,7 +265,7 @@ impl Koko {
                     .collect();
             }
             LinkEvent::FilesFound { query, files, .. } => {
-                if self.composer.files_query == *query {
+                if self.composer.files_query.as_deref() == Some(query.as_str()) {
                     // Blank paths are junk rows; a repeated path
                     // is one completion, not two. Spellings keep
                     // their spaces (a path may carry them).
@@ -262,7 +280,7 @@ impl Koko {
                 }
             }
             LinkEvent::SkillsFound { key, skills } => {
-                if self.composer.skills_key == *key {
+                if self.composer.skills_key.as_deref() == Some(key.as_str()) {
                     // A blank name invokes nothing; duplicates by
                     // path (else name) list one skill once.
                     let mut seen = std::collections::HashSet::new();
@@ -287,7 +305,7 @@ impl Koko {
                 }
             }
             LinkEvent::MentionThreads { query, hits } => {
-                if self.composer.mention_query == *query {
+                if self.composer.mention_query.as_deref() == Some(query.as_str()) {
                     let hits = dedupe_by_id(hits.clone(), |hit| &mut hit.thread.id);
                     self.composer.mention_threads = hits
                         .iter()

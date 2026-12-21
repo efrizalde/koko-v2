@@ -73,6 +73,12 @@ impl Koko {
     /// chip names the real model (ACP agents resolve per instance)
     /// without waiting for the picker.
     pub fn ensure_active_catalog(&mut self) -> Vec<String> {
+        // Same offline guard as `request_pr_details`: never
+        // mark a catalog requested for a call the link will
+        // drop, or the model chip never resolves this session.
+        if !self.link.is_live() {
+            return Vec::new();
+        }
         let provider = self.active_target().provider;
         let key = format!("{}/{}", provider.kind, provider.instance);
         if self.composer.catalogs.contains_key(&key) || !self.composer.catalog_requested.insert(key)

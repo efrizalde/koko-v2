@@ -133,20 +133,24 @@ pub struct ComposerUi {
     pub at_filter: Option<AtFilter>,
     /// Latest file-search results.
     pub files: Vec<String>,
-    /// Query the file results answer.
-    pub files_query: String,
+    /// Query the file results answer (`None` = no fetch
+    /// recorded; a failed fetch resets it so the same query
+    /// can retry instead of wedging on the stale record).
+    pub files_query: Option<String>,
     /// File search in flight.
     pub files_loading: bool,
     /// Latest mention-thread candidates.
     pub mention_threads: Vec<koko_core::composer::ThreadCandidate>,
-    /// Query the mention results answer.
-    pub mention_query: String,
+    /// Query the mention results answer (`None` = none
+    /// recorded, as `files_query`).
+    pub mention_query: Option<String>,
     /// Mention search in flight.
     pub mention_loading: bool,
     /// Skills for the current project/provider.
     pub skills: Vec<SkillInfo>,
-    /// Key the skills answer.
-    pub skills_key: String,
+    /// Key the skills answer (`None` = none recorded, as
+    /// `files_query`).
+    pub skills_key: Option<String>,
     /// Skills load in flight.
     pub skills_loading: bool,
     /// Provider statuses + catalogs.

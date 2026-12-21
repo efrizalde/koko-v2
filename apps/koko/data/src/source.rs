@@ -250,7 +250,7 @@ impl DataSource for Koko {
                         Outcome::Response(resp) => format!("error:{}", resp.status),
                         _ => "error:0".to_string(),
                     };
-                    self.image_cache.insert(source, resolved);
+                    self.cache_image(source, resolved);
                 }
                 let (value, missing) = self.transcript_value(store);
                 if let Some(next) = missing {
@@ -258,7 +258,7 @@ impl DataSource for Koko {
                         self.image_in_flight = Some(next);
                         return Ok(Answer::Later(request));
                     }
-                    self.image_cache.insert(next, "error:0".to_string());
+                    self.cache_image(next, "error:0".to_string());
                     let (value, _) = self.transcript_value(store);
                     return Ok(Answer::Now(value));
                 }
@@ -314,6 +314,11 @@ impl Koko {
             }
             Outcome::Message(msg) if msg.event == "open" => {
                 self.socket_open = true;
+                // `error:0` images failed on transport (or no
+                // endpoint yet), not on the daemon's answer:
+                // a fresh socket is the retry point, else one
+                // blip breaks the image for the session.
+                self.drop_transient_image_errors();
                 self.link = Link::new();
                 self.refresh_in_flight = false;
                 let out = self.link.on_open();

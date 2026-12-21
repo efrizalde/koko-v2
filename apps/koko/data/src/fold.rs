@@ -624,6 +624,15 @@ impl Koko {
                     self.announce();
                 }
                 LinkEvent::SurfaceFailed { tag, message } => {
+                    if let Some(number) = tag
+                        .strip_prefix("pr.detail:")
+                        .and_then(|n| n.parse::<u64>().ok())
+                    {
+                        // A failed detail fetch must not mark
+                        // the PR requested forever: the next
+                        // transcript fold retries it.
+                        self.pr_requested.remove(&number);
+                    }
                     if tag.starts_with("secrets.") || tag == crate::requests::LOGIN_HANDOFF_TAG {
                         self.requests_on_surface_failed(&tag, &message);
                     } else if tag.starts_with("settings.") {
