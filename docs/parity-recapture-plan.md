@@ -811,7 +811,25 @@ transcript ~85.5, composer ~93.5, model picker
 ~90.5-91.3), transcript ~85.5% largest gap;
 device test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
-estimate ~89-90%, not verified 90++)
+estimate ~89-90%, not verified 90++), and again at
+`0bf9c23` (round 105 merged — docs77 `99e7fd8`,
+tests89 `10f6ef3` tidy and members mutations settle
+on their own answer, data 922; testscore79
+`e745c91` mask sentinel, pulumi, ssm, cracker
+secret forms, core 663; quality51 `9e892f2`
+separator/summary/comment silent passes closed,
+test-scripts 1414; mvp-verify-sigpipe `28e4ebd`
+stop SIGPIPE failing real MVP bundles; transcript
+parity still not re-captured after transcript-
+delta `373199a`; CI run 50860321930 success all
+10 jobs at `0bf9c23`; MVP build 50858931699 was
+in progress, prior MVP 50850832381 failed; latest
+seeded Geist numbers are still the pre-delta ones
+(sidebar ~94.6, transcript ~85.5, composer ~93.5,
+model picker ~90.5-91.3), transcript ~85.5%
+largest gap; device test still zero, unsigned
+exe/installer device-untested, not release-ready;
+honest estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

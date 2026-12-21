@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `8e1ba72` (2026-12-21): M1–M4 done;
+Status at integration HEAD `0bf9c23` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,24 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50772530653 success, all 10 passing;
+round 105 merged at `0bf9c23` — docs77 `99e7fd8`,
+tests89 `10f6ef3` (tidy and members mutations settle
+on their own answer; data 922 tests),
+testscore79 `e745c91` (mask sentinel, pulumi, ssm,
+cracker secret forms; core 663),
+quality51 `9e892f2` (separator/summary/comment
+silent passes closed; test-scripts 1414);
+mvp-verify-sigpipe `28e4ebd` also landed (stop
+SIGPIPE failing real MVP bundles);
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap);
+CI run 50860321930 success all 10 jobs at
+`0bf9c23`; MVP build 50858931699 was in progress,
+prior MVP 50850832381 failed; honest estimate
+~89-90%, not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 104 merged at `8e1ba72` — docs76 `ed2cc46`,
 tests88 `c9d2406` (editor saves settle only on
 their own answer; data 914 tests),

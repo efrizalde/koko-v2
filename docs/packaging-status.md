@@ -284,9 +284,11 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-77 audit at
-integration `8e1ba72` (CI run 50850054291 success
-all 10 jobs); earlier round-76 audit at `aa73c17`,
+fork-tests wired `5dfaffa`; round-78 audit at
+integration `0bf9c23` (CI run 50860321930 success
+all 10 jobs); earlier round-77 audit at `8e1ba72`,
+CI run 50850054291 success all 10 jobs; earlier
+round-76 audit at `aa73c17`,
 CI run 50843183185 success all 10 jobs; earlier
 round-75 audit at `40a206a`,
 CI run 50833734044 (9/10 pass, macOS job failed
@@ -310,6 +312,24 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 105 merged at `0bf9c23` — docs77 `99e7fd8`,
+tests89 `10f6ef3` (tidy and members mutations settle
+on their own answer; data 922 tests),
+testscore79 `e745c91` (mask sentinel, pulumi, ssm,
+cracker secret forms; core 663),
+quality51 `9e892f2` (separator/summary/comment
+silent passes closed; test-scripts 1414);
+mvp-verify-sigpipe `28e4ebd` also landed (stop
+SIGPIPE failing real MVP bundles);
+transcript parity still not re-captured after
+transcript-delta `373199a` (last seeded ~85.5%
+remains the largest gap);
+CI run 50860321930 success all 10 jobs at
+`0bf9c23`; MVP build 50858931699 was in progress,
+prior MVP 50850832381 failed; honest estimate
+~89-90%, not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 104 merged at `8e1ba72` — docs76 `ed2cc46`,
 tests88 `c9d2406` (editor saves settle only on
 their own answer; data 914 tests),
