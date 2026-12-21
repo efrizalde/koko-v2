@@ -284,9 +284,13 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-56 audit at
-integration `3ecc200` (CI run 50723892526 success
-10/10; round 83 merged at `3ecc200` — docs55
+fork-tests wired `5dfaffa`; round-57 audit at
+integration `935ca56` (CI run 50726855663 success
+10/10; round 84 merged at `935ca56` — docs56
+`568c081`, testscore58 `e6ffaf9` (seed dedupe,
+skill/task ties, padded file tokens), tests68
+`c5481c2` (stale m8 detail answers drop); round 83
+merged at `3ecc200` — docs55
 `e1ed9d5`, testscore57 `df8b644` (padded
 tagged/remaining wire words; protocol 171 tests),
 tests67 `8d3dd47` (stale login/secret/scan answers
@@ -296,9 +300,9 @@ drop; data 794 tests); round 82 merged at `87f295a`
 wire words), tests66 `b8669ad` (stale settings/picker
 generation drops; data 790 tests); inline-code chip +
 image-redirect fork slices recorded pending
-recapture/device proof; MVP run 50718213876 still
-in progress at audit, no result claimed;
-round 81 merged at
+recapture/device proof; MVP run 50724873513 in
+progress at audit, no result claimed; round 81
+merged at
 `12660eb` — docs53 `4c00461`,
 testscore55 `58a4e6a` (padded wire words, find order,
 attention tie), tests65 `947815d` (stale surface answers

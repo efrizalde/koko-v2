@@ -1,9 +1,13 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `3ecc200`; CI is 10 jobs including `cargo-deny`
-> (CI run 50723892526 success, all 10 passing;
-> round 83 merged at `3ecc200` — docs55 `e1ed9d5`,
+> HEAD `935ca56`; CI is 10 jobs including `cargo-deny`
+> (CI run 50726855663 success, all 10 passing;
+> round 84 merged at `935ca56` — docs56 `568c081`,
+> testscore58 `e6ffaf9` (seed dedupe, skill/task
+> ties, padded file tokens), tests68 `c5481c2`
+> (stale m8 detail answers drop); round 83 merged
+> at `3ecc200` — docs55 `e1ed9d5`,
 > testscore57 `df8b644` (padded tagged/remaining
 > wire words; protocol 171 tests), tests67 `8d3dd47`
 > (stale login/secret/scan answers drop; data 794
@@ -12,9 +16,9 @@
 > tests66 `b8669ad` (stale settings/picker generation
 > drops; data 790 tests); inline-code chip +
 > image-redirect fork slices recorded pending
-> recapture/device proof; MVP run 50718213876 still
-> in progress at audit, no result claimed;
-round 81 merged at
+> recapture/device proof; MVP run 50724873513 in
+> progress at audit, no result claimed; round 81
+> merged at
 > `12660eb` — docs53 `4c00461`,
 > testscore55 `58a4e6a` (padded wire words, find order,
 > attention tie), tests65 `947815d` (stale surface answers
