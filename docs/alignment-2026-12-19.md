@@ -1,9 +1,15 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-21 against integration
-> HEAD `68a1c0a`; CI is 10 jobs including `cargo-deny`
+> HEAD `cb0c385`; CI is 10 jobs including `cargo-deny`
 > (last verified green on HEAD `68a1c0a`: run
-> 50698823372, all 10 passing; round 76 merged — docs48
+> 50698823372, all 10 passing; CI run
+> 50702308715 failed the Rust job on `5192ab8`
+> (blank-name stale machine dropped), fixed by
+> `cb0c385`, new CI pending at this audit; round 77
+> merged — docs49 `6d203eb`, tests61, testscore51,
+> then `cb0c385` blank-name stale-machine fix;
+> round 76 — docs48
 > `46e93e0`, tests60 `d41008b` failed fetches retry,
 > image cache byte-capped, testscore50 `2ef337a` instant
 > stamp sorts, search paging edges;
@@ -16,9 +22,10 @@
 > `7e8893f2a3`; recorded `7dbdf76`, MVP fork-tests wired
 > `5dfaffa`; MVP run 50692839168 on integration
 > `3642192` settled failed (Windows Exact preview job),
-> no artifact claimed from it; MVP run 50696426391 in
-> progress on integration `58a0d5e`, no result claimed
-> from it in this audit); honest estimate
+> no artifact claimed from it; MVP run
+> 50701718111 in progress on integration
+> `68a1c0a`, no result claimed from it in this
+> audit); honest estimate
 > ~89%, not 90%, device test still zero, unsigned
 > exe/installer, not release-ready), and
 > the Windows carrier preview ships `koko_logic.dll` with
