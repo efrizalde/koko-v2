@@ -261,31 +261,36 @@ fn stale_archive_and_unarchive_share_one_slot() {
     koko.selected_id = Some("t1".to_string());
     // Archive, then undo before the archive answer lands.
     koko.shell_archive_thread(&store, "t1");
-    let stale_archive = latest_tag(&koko, "threads.archive", "threads.archive");
+    let stale_archive = latest_tag(&koko, "threads.archive:t1", "threads.archive:t1");
     assert!(koko.shell.archived_selected.is_some());
     koko.shell_unarchive_thread("t1");
-    let unarchive = latest_tag(&koko, "threads.unarchive", "threads.archive");
-    assert!(koko.shell.archived_selected.is_none());
-    // The archive answer must not resurrect the archived bar.
+    let unarchive = latest_tag(&koko, "threads.unarchive:t1", "threads.archive:t1");
+    // The bar clears only when the undo lands, so a
+    // failed undo keeps it (the thread stayed archived).
+    assert!(koko.shell.archived_selected.is_some());
+    // The stale archive answer folds nothing; the bar
+    // stays until the undo itself lands.
     koko.shell_on_surface(
         &store,
         &stale_archive,
         &json!({"id": "t1", "title": "One", "project_id": "p1"}),
     );
-    assert!(koko.shell.archived_selected.is_none());
-    // The undo answer still folds: row back, selected.
+    assert!(koko.shell.archived_selected.is_some());
+    // The undo answer still folds: bar cleared, row back,
+    // selected.
     koko.shell_on_surface(
         &store,
         &unarchive,
         &json!({"id": "t1", "title": "One", "project_id": "p1"}),
     );
+    assert!(koko.shell.archived_selected.is_none());
     assert!(koko.threads.iter().any(|thread| thread.id == "t1"));
     assert_eq!(koko.selected_id.as_deref(), Some("t1"));
     // Reverse: unarchive asked, then archive supersedes it;
     // the unarchive answer must not resurrect the row or
     // yank the selection back.
     koko.shell_unarchive_thread("t1");
-    let stale_unarchive = latest_tag(&koko, "threads.unarchive", "threads.archive");
+    let stale_unarchive = latest_tag(&koko, "threads.unarchive:t1", "threads.archive:t1");
     koko.shell_archive_thread(&store, "t1");
     koko.selected_id = Some("t9".to_string());
     koko.shell_on_surface(
@@ -370,7 +375,10 @@ fn disconnect_invalidates_dialog_mutations_in_flight() {
     let commit = koko.tagged_surface("dock.commit");
     koko.shell.pending_release = true;
     let release = koko.tagged_surface("threads.release");
-    let archive = koko.tagged_surface("threads.archive");
+    koko.threads = vec![
+        serde_json::from_value(json!({"id": "t0", "title": "Zero", "project_id": "p1"})).unwrap(),
+    ];
+    let archive = koko.tagged_surface("threads.archive:t0");
     koko.unwedge_in_flight();
     assert!(koko.shell.coord_pending.is_none());
     assert!(!koko.shell.new_space.as_ref().unwrap().sending);

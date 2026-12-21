@@ -337,9 +337,32 @@ impl Koko {
             "github.pr.create",
             "dock.commit",
             "threads.release",
-            "threads.archive",
         ] {
             self.invalidate_surface(surface);
+        }
+        // Archive/undo slots are per thread: invalidate
+        // every thread one could be in flight for (listed,
+        // behind the archived bar, in the archived dialog,
+        // or named by an Undo toast — the optimistic
+        // archive already removed its row from the list).
+        let mut archive_ids: Vec<String> = self
+            .threads
+            .iter()
+            .map(|thread| thread.id.clone())
+            .collect();
+        if let Some(thread) = &self.shell.archived_selected {
+            archive_ids.push(thread.id.clone());
+        }
+        archive_ids.extend(self.shell.archived.rows.iter().map(|row| row.id.clone()));
+        archive_ids.extend(self.shell.toasts.iter().filter_map(|toast| {
+            if let shell_ui::ToastAction::UndoArchive { thread_id } = &toast.action {
+                Some(thread_id.clone())
+            } else {
+                None
+            }
+        }));
+        for thread_id in archive_ids {
+            self.invalidate_surface(&format!("threads.archive:{thread_id}"));
         }
         if let Some(entry) = &mut self.shell.new_space {
             entry.sending = false;

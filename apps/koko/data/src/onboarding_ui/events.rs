@@ -241,6 +241,14 @@ impl Koko {
                 self.onboarding
                     .toast("onboarding-login", "Unable to sign in", message);
             }
+            // The direct sign-in (terminal-less kinds,
+            // Cursor install) folded its failure nowhere:
+            // the press looked ignored. Its success
+            // re-detects; its failure says so.
+            "onboarding.sign_in" => {
+                self.onboarding
+                    .toast("onboarding-sign-in", "Unable to sign in", message);
+            }
             _ => {}
         }
         self.announce();

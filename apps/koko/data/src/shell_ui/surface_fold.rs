@@ -9,8 +9,16 @@ use super::*;
 /// The generation a surface tag (or an already-mapped key)
 /// counts under: bases folding into one slot share theirs,
 /// so a newer ask of any of them supersedes the rest.
-fn surface_generation_key(base: &str) -> &str {
-    match base {
+fn surface_generation_key(base: &str) -> std::borrow::Cow<'_, str> {
+    // Archive and its undo are one slot per thread: an
+    // archive answer landing after that thread's undo must
+    // not resurrect the archived bar, and vice versa, but
+    // archiving a second thread supersedes nothing about
+    // the first (its failure still has to resync).
+    if let Some(thread_id) = base.strip_prefix("threads.unarchive:") {
+        return std::borrow::Cow::Owned(format!("threads.archive:{thread_id}"));
+    }
+    std::borrow::Cow::Borrowed(match base {
         "worktree.inspect" | "worktree.remove" => "worktree",
         "settings.integrations.changed" => "settings.integrations",
         // The network status slot paints from the status
@@ -45,7 +53,7 @@ fn surface_generation_key(base: &str) -> &str {
         "onboarding.import_get" => "onboarding.import",
         _ if base.starts_with("sessions.list:") => "sessions.list",
         _ => base,
-    }
+    })
 }
 
 /// Whether a folded terminal create takes focus.
@@ -105,7 +113,8 @@ impl Koko {
             return Some(tag.to_string());
         };
         let key = surface_generation_key(base);
-        (self.shell.surface_generations.get(key) == Some(&generation)).then(|| base.to_string())
+        (self.shell.surface_generations.get(key.as_ref()) == Some(&generation))
+            .then(|| base.to_string())
     }
 
     /// Folds a `terminals.create` answer: registers and
@@ -198,12 +207,21 @@ impl Koko {
             .strip_prefix("github.pr.action:")
             .and_then(|number| number.parse::<u64>().ok())
             .filter(|number| *number > 0);
+        // Archive/undo tag their thread, for the same
+        // per-slot reason (and so the answer can be checked
+        // against the thread the ask named).
+        let archive_thread = base.strip_prefix("threads.archive:").map(str::to_string);
+        let unarchive_thread = base.strip_prefix("threads.unarchive:").map(str::to_string);
         let tag = if update_project.is_some() {
             "projects.update"
         } else if worktree_child.is_some() {
             "delegations.worktree_remove"
         } else if merge_number.is_some() {
             "github.pr.action"
+        } else if archive_thread.is_some() {
+            "threads.archive"
+        } else if unarchive_thread.is_some() {
+            "threads.unarchive"
         } else {
             base.as_str()
         };
@@ -211,8 +229,14 @@ impl Koko {
             "threads.archive" => {
                 // A padded id is the canonical thread, not
                 // a stranger the selection never matches.
+                // The answer must name the thread the ask
+                // named: another thread's summary would
+                // paint its archived bar over this one.
                 if let Ok(thread) = ThreadSummary::deserialize(result)
                     && let Some(thread) = crate::canonical_thread(thread)
+                    && archive_thread
+                        .as_deref()
+                        .is_none_or(|asked| crate::same_id(asked, &thread.id))
                     && self
                         .selected_id
                         .as_deref()
@@ -224,8 +248,27 @@ impl Koko {
             "threads.unarchive" => {
                 if let Ok(thread) = ThreadSummary::deserialize(result)
                     && let Some(id) = crate::canonical_id(&thread.id)
+                    && unarchive_thread
+                        .as_deref()
+                        .is_none_or(|asked| crate::same_id(asked, &id))
                 {
                     frames.extend(self.upsert_thread(thread, ThreadSource::Snapshot));
+                    // The bar/row clear only once the undo
+                    // landed: clearing them at ask time left
+                    // a failed undo with neither, though the
+                    // thread stayed archived on the daemon.
+                    if self
+                        .shell
+                        .archived_selected
+                        .as_ref()
+                        .is_some_and(|archived| crate::same_id(&archived.id, &id))
+                    {
+                        self.shell.archived_selected = None;
+                    }
+                    self.shell
+                        .archived
+                        .rows
+                        .retain(|row| !crate::same_id(&row.id, &id));
                     if self
                         .selected_id
                         .as_deref()
