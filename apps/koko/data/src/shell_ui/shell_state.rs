@@ -305,13 +305,14 @@ pub fn find_wrapped_lines(text: &str, chars_per_line: usize) -> usize {
 pub fn find_row_height(row: &koko_core::transcript::TranscriptRow) -> f64 {
     let lines = |text: &str, cpl: usize| find_wrapped_lines(text, cpl) as f64;
     match row.kind {
-        "spacer" => 196.0,
+        "spacer" => 188.0,
         "earlier" => 48.0,
         "date" => 49.0,
         "empty" => 60.0,
-        // Bubble wrap 2 + 17 around a 6 + 6 padded bubble; the
-        // hover footer overlays the gap, no height of its own.
-        "user" | "pendinguser" => 31.0 + lines(&row.text, 78) * 20.0,
+        // Bubble wrap 2 + 14 around a 6 + 6 padded bubble at
+        // 23px line-height; the hover footer overlays the gap,
+        // no height of its own.
+        "user" | "pendinguser" => 28.0 + lines(&row.text, 78) * 23.0,
         "userimage" => 74.0,
         "prompttoggle" => 24.0,
         "prose" => 4.0 + lines(&row.text, 92) * 23.0,
