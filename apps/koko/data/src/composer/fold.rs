@@ -256,6 +256,15 @@ impl Koko {
                 self.announce();
             }
             LinkEvent::AccountCatalog { provider, status } => {
+                // The ask settled either way: leaving the
+                // key requested over an answer naming no
+                // account suppressed every retry and the
+                // model chip never resolved this session.
+                if let Some(kind) = canonical_id(&provider.kind) {
+                    self.composer
+                        .catalog_requested
+                        .remove(&format!("{kind}/{}", provider.instance.trim()));
+                }
                 // A blank kind/instance names no account; keying
                 // it would shadow nothing and match no lookup.
                 if let (Some(kind), Some(instance)) = (

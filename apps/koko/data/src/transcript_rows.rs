@@ -97,13 +97,20 @@ impl Koko {
             return frames;
         };
         let thread_id = state.thread_id.clone();
+        // A blank turn id names no diff: the link drops
+        // that call, so marking it requested wedged the
+        // entry and spent one of the bounded slots a real
+        // turn needed. Padded/repeated spellings are the
+        // one turn the answer folds under.
+        let mut seen = std::collections::HashSet::new();
         let mut turns: Vec<String> = state
             .blocks
             .iter()
             .filter_map(|b| match b {
-                Block::TurnEnd { turn_id, .. } => Some(turn_id.clone()),
+                Block::TurnEnd { turn_id, .. } => crate::canonical_id(turn_id),
                 _ => None,
             })
+            .filter(|turn_id| seen.insert(turn_id.clone()))
             .collect();
         turns.reverse();
         let mut requested = 0;

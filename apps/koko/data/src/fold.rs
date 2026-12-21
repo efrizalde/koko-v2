@@ -733,32 +733,54 @@ impl Koko {
                             .as_deref()
                             .and_then(|base| base.strip_prefix("visual.frame:"))
                             .and_then(canonical_id);
-                        if let Some(visual_id) = visual_id
-                            && let Ok(frame) =
+                        if let Some(visual_id) = visual_id {
+                            let url =
                                 koko_protocol::surfaces::VisualFrameResult::deserialize(&result)
-                            && let Ok(endpoint) = self.endpoint()
-                        {
-                            let base = daemon_http_base(&endpoint.ws_url);
-                            let frame_url = frame.url.trim();
-                            let ticket = frame.ticket.trim();
-                            let url = if frame_url.starts_with("http://")
-                                || frame_url.starts_with("https://")
-                            {
-                                Some(frame_url.to_string())
-                            } else if frame_url.starts_with('/') {
-                                Some(format!("{base}{frame_url}"))
-                            } else if !frame_url.is_empty() {
-                                Some(format!("{base}/{frame_url}"))
-                            } else if !ticket.is_empty() {
-                                Some(format!(
-                                    "{base}/visual-frame/{}",
-                                    url_encode(ticket).replace('/', "%2F")
-                                ))
-                            } else {
-                                None
-                            };
-                            if let Some(url) = url {
-                                self.visual_urls.insert(visual_id, url);
+                                    .ok()
+                                    .and_then(|frame| {
+                                        let endpoint = self.endpoint().ok()?;
+                                        let base = daemon_http_base(&endpoint.ws_url);
+                                        let frame_url = frame.url.trim();
+                                        let ticket = frame.ticket.trim();
+                                        if frame_url.starts_with("http://")
+                                            || frame_url.starts_with("https://")
+                                        {
+                                            Some(frame_url.to_string())
+                                        } else if frame_url.starts_with('/') {
+                                            Some(format!("{base}{frame_url}"))
+                                        } else if !frame_url.is_empty() {
+                                            Some(format!("{base}/{frame_url}"))
+                                        } else if !ticket.is_empty() {
+                                            Some(format!(
+                                                "{base}/visual-frame/{}",
+                                                url_encode(ticket).replace('/', "%2F")
+                                            ))
+                                        } else {
+                                            None
+                                        }
+                                    });
+                            match url {
+                                Some(url) => {
+                                    self.visual_urls.insert(visual_id, url);
+                                }
+                                // An answer naming no frame (or
+                                // one this build cannot read)
+                                // folded nowhere: the press
+                                // looked ignored and the row
+                                // kept no way to say why. Settle
+                                // like the failure fold; a frame
+                                // already shown stays.
+                                None => {
+                                    self.shell_push_toast(
+                                        store,
+                                        shell_ui::ToastKind::Notice,
+                                        "Unable to load visual".to_string(),
+                                        "The daemon returned no visual frame.".to_string(),
+                                        self.selected_id.clone(),
+                                        shell_ui::ToastAction::None,
+                                        Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                                    );
+                                }
                             }
                         }
                         self.announce();
@@ -790,6 +812,32 @@ impl Koko {
                         // failure clears nothing: the retry it
                         // was superseded by is still in flight.
                         self.pr_requested.remove(&key);
+                    }
+                    if tag.starts_with("visual.frame:") {
+                        // No failure arm anywhere: a refused
+                        // frame press looked ignored. A stale
+                        // failure (superseded re-open) stays
+                        // silent, as its success would.
+                        let current = self
+                            .surface_tag_current(&tag)
+                            .as_deref()
+                            .and_then(|base| base.strip_prefix("visual.frame:"))
+                            .and_then(canonical_id);
+                        if current.is_some() {
+                            self.shell_push_toast(
+                                store,
+                                shell_ui::ToastKind::Notice,
+                                "Unable to load visual".to_string(),
+                                if message.trim().is_empty() {
+                                    "The visual could not be opened.".to_string()
+                                } else {
+                                    message.clone()
+                                },
+                                self.selected_id.clone(),
+                                shell_ui::ToastAction::None,
+                                Some(shell_ui::DEFAULT_TOAST_TTL_MS),
+                            );
+                        }
                     }
                     if tag.starts_with("secrets.")
                         || tag == crate::requests::LOGIN_HANDOFF_TAG
