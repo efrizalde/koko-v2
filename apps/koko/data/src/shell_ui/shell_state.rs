@@ -421,6 +421,15 @@ pub struct ShellUi {
     pub dock: DockUi,
     /// Dock terminals.
     pub terminals: Vec<TerminalUi>,
+    /// Terminal input lines in flight, by ask tag
+    /// (`terminals.input:<seq>` -> terminal id + line).
+    /// The line clears from the input box at send time,
+    /// so a refused send restores it from here instead
+    /// of losing the typed command silently. Each send
+    /// is its own ask: a later send supersedes nothing.
+    pub terminal_pending_inputs: HashMap<String, (String, String)>,
+    /// Next terminal-input ask sequence.
+    pub terminal_input_seq: u64,
     /// Dock tasks for `tasks_thread`.
     pub tasks: Vec<TaskSummary>,
     /// Thread the task list answers.
@@ -518,6 +527,8 @@ impl Default for ShellUi {
             dock: DockUi::default(),
             changes: DockChangesUi::default(),
             terminals: Vec::new(),
+            terminal_pending_inputs: HashMap::new(),
+            terminal_input_seq: 0,
             tasks: Vec::new(),
             tasks_thread: String::new(),
             tasks_loading: false,

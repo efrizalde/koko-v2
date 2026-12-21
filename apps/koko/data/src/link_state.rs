@@ -305,6 +305,12 @@ impl Koko {
         self.shell.changes.pr_busy = false;
         self.shell.agents_checking = false;
         self.shell.palette.searching = false;
+        // Terminal input in flight died with the socket:
+        // its outcome is unknown, not refused, so the
+        // stashed line is not restored (re-sending could
+        // run it twice); the connection failure itself
+        // is the surface.
+        self.shell.terminal_pending_inputs.clear();
         // A sessions fetch whose provider queries died
         // settles like every provider failing: partial rows
         // stay, the dialog stops loading. A resume in flight

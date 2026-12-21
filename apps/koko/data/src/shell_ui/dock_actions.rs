@@ -381,11 +381,22 @@ impl Koko {
         else {
             return Vec::new();
         };
-        let text = format!("{}\r", terminal.input);
-        terminal.input.clear();
+        let line = std::mem::take(&mut terminal.input);
+        let text = format!("{line}\r");
+        // Each send is its own ask, tagged by sequence
+        // (no generation slot: a later send supersedes
+        // nothing, so an earlier refusal still surfaces).
+        // The line is stashed until the answer folds: a
+        // failure restores it instead of losing the typed
+        // command with the cleared input box.
+        self.shell.terminal_input_seq = self.shell.terminal_input_seq.wrapping_add(1);
+        let tag = format!("terminals.input:{}", self.shell.terminal_input_seq);
+        self.shell
+            .terminal_pending_inputs
+            .insert(tag.clone(), (active.clone(), line));
         self.link
             .surface_call(
-                "terminals.input",
+                &tag,
                 methods::terminals::INPUT,
                 json!({ "terminal_id": active, "text": text }),
             )

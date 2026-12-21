@@ -305,7 +305,7 @@ fn stale_usage_limits_drop_behind_fetch_and_push() {
     let store = Store::default();
     koko.shell_usage_fetch();
     koko.shell_usage_fetch();
-    koko.shell_on_surface_failed("usage.limits#1", "boom");
+    koko.shell_on_surface_failed(&Store::default(), "usage.limits#1", "boom");
     assert!(koko.shell.usage.loading);
     assert!(koko.shell.usage.error.is_empty());
     koko.shell_on_surface(&store, "usage.limits#1", &json!({"providers": ["old"]}));
