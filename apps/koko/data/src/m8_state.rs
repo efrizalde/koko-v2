@@ -352,6 +352,7 @@ impl Koko {
     /// Issues one M8 request-builder call through the typed link.
     pub(crate) fn send_m8(&mut self, store: &mut Store, req: Option<projects::Request>) {
         if let Some(req) = req {
+            self.note_m8_detail_ask(req.method);
             let out = self.link.call_m8(req.method, req.params);
             self.send_frames(store, &out.send);
         }

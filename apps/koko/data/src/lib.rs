@@ -192,6 +192,8 @@ mod stale_fold_tests;
 #[cfg(test)]
 mod stale_login_tests;
 #[cfg(test)]
+mod stale_m8_tests;
+#[cfg(test)]
 mod stale_settings_tests;
 #[cfg(test)]
 mod stale_surface_tests;
@@ -315,6 +317,12 @@ pub struct Koko {
     m8_detail_project: String,
     /// Copy-large retry confirm is showing (members panel).
     m8_retry_confirm: bool,
+    /// Typed M8 detail reads in flight, by slot:
+    /// (issued, settled, invalidated-through). The answers
+    /// carry no tag (and mostly no identity), so asks are
+    /// counted: answers settle in issue order and only
+    /// the latest ask's answer folds.
+    m8_detail_asks: HashMap<&'static str, (u64, u64, u64)>,
     activity: HashMap<String, ThreadActivitySummary>,
     archived_counts: HashMap<String, u32>,
     omitted: HashMap<String, u32>,
@@ -478,6 +486,7 @@ impl Default for Koko {
             m8_detail_kind: String::new(),
             m8_detail_project: String::new(),
             m8_retry_confirm: false,
+            m8_detail_asks: HashMap::new(),
             activity: HashMap::new(),
             archived_counts: HashMap::new(),
             omitted: HashMap::new(),

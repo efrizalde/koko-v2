@@ -52,6 +52,7 @@ impl Koko {
                 if !id.is_empty() && !is_canonical_id(&id) {
                     return Some(Ok(Answer::Now(Reply { ok: true }.to_value())));
                 }
+                self.invalidate_m8_editor_asks();
                 self.m8_browse = None;
                 self.m8_scan = None;
                 self.m8_scan_selected.clear();
@@ -263,6 +264,7 @@ impl Koko {
             }
             "m8EditorClose" => {
                 self.m8_editor = M8Editor::default();
+                self.invalidate_m8_editor_asks();
                 self.m8_browse = None;
                 self.m8_scan = None;
                 self.m8_scan_selected.clear();
@@ -410,6 +412,7 @@ impl Koko {
                     self.m8_retry_confirm = false;
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
+                    self.invalidate_m8_detail(&["projects.members.status", "projects.map"]);
                 } else if is_canonical_id(&id) {
                     let req = self.begin_project_members(&id);
                     self.send_m8(store, req);
@@ -428,6 +431,7 @@ impl Koko {
                 if self.m8_detail_kind == "map" && self.m8_detail_project == id {
                     self.m8_detail_kind.clear();
                     self.m8_detail_project.clear();
+                    self.invalidate_m8_detail(&["projects.members.status", "projects.map"]);
                 } else {
                     self.m8_detail_kind = "map".to_string();
                     self.m8_detail_project = id.clone();
@@ -465,6 +469,7 @@ impl Koko {
                 self.m8_retry_confirm = false;
                 self.m8_detail_kind.clear();
                 self.m8_detail_project.clear();
+                self.invalidate_m8_detail(&["projects.members.status", "projects.map"]);
                 self.announce();
                 Ok(Answer::Now(Reply { ok: true }.to_value()))
             }

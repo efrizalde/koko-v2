@@ -312,6 +312,7 @@ impl Koko {
                 let id = arg_str(args, 0);
                 if self.m8_schedule_detail_id == id {
                     self.m8_schedule_detail_id.clear();
+                    self.invalidate_m8_detail(&["schedules.get"]);
                 } else if is_canonical_id(&id) {
                     self.m8_schedule_detail_id = id.clone();
                     // A reopened panel re-asks; rows gate on the

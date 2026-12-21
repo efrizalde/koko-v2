@@ -536,6 +536,7 @@ impl Koko {
             return;
         };
         let (title, revision) = (note.title.clone(), note.revision);
+        self.invalidate_m8_editor_asks();
         self.m8_browse = None;
         self.m8_scan = None;
         self.m8_scan_selected.clear();
