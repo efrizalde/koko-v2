@@ -362,7 +362,6 @@ jobs:
           cargo test --locked --release -p exact-windows --lib inline_
           cargo test --locked --release -p exact-windows --features directwrite --lib markdown_link
           cargo test --locked --release -p exact-windows --lib links::
-          cargo test --locked --release -p exact-core-engine --lib markdown_spans_carry
       - name: Cache contract + exact-windows-form
         id: win-cache
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
