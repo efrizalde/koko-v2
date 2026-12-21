@@ -288,14 +288,24 @@ pub(super) fn order_project_refs<'a>(
     sorted
 }
 
-/// Sidebar thread ordering: pinned first, then most recently updated
-/// (RFC 3339 UTC strings sort lexicographically), last-event seq as
-/// tiebreak, id last for stability. Matches the reference client's
-/// ordering against the daemon's thread list.
+/// Sidebar thread ordering: pinned first, then most recently
+/// updated, last-event seq as tiebreak, id last for stability.
+/// Matches the reference client's ordering against the daemon's
+/// thread list. Recency compares instants, not strings: a
+/// fractional second or a numeric offset makes lexical order
+/// lie (`...:00.500Z` sorts before `...:00Z`, and `+07:00`
+/// stamps sort by their local wall time). Unparseable stamps
+/// sort last within their pin group, then lexically, so the
+/// order stays deterministic.
 pub fn sort_threads(threads: &mut [&ThreadSummary]) {
     threads.sort_by(|a, b| {
         b.pinned
             .cmp(&a.pinned)
+            .then_with(|| {
+                parse_rfc3339_ms(&b.updated_at)
+                    .unwrap_or(i64::MIN)
+                    .cmp(&parse_rfc3339_ms(&a.updated_at).unwrap_or(i64::MIN))
+            })
             .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
             .then_with(|| b.last_seq.cmp(&a.last_seq))
             .then_with(|| a.id.trim().cmp(b.id.trim()))
@@ -734,6 +744,20 @@ mod tests {
         sort_threads(&mut threads);
         let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
         assert_eq!(ids, ["a", "b"]);
+        // Fractional seconds and numeric offsets sort by
+        // instant, not spelling: .500Z is newer than the
+        // plain second (lexically it reads older), and
+        // 15:00+07:00 is 08:00Z, older than both. An
+        // unparseable stamp sorts last in its pin group.
+        a.updated_at = "2026-12-09T09:00:00.500Z".to_string();
+        b.updated_at = "2026-12-09T09:00:00Z".to_string();
+        c.pinned = false;
+        c.updated_at = "2026-12-09T15:00:00+07:00".to_string();
+        d.updated_at = "not a stamp".to_string();
+        let mut threads = vec![&d, &c, &b, &a];
+        sort_threads(&mut threads);
+        let ids: Vec<&str> = threads.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
     }
 
     #[test]

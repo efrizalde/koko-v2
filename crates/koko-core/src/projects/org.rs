@@ -176,10 +176,14 @@ pub fn side_chats_of<'a, S: std::hash::BuildHasher>(
                 })
         })
         .collect();
+    // Oldest first by instant, not string (fractional
+    // seconds / numeric offsets sort lexically wrong);
+    // unparseable stamps sort last, then lexically.
     out.sort_by(|a, b| {
-        a.created_at
-            .trim()
-            .cmp(b.created_at.trim())
+        crate::sidebar::parse_rfc3339_ms(&a.created_at)
+            .unwrap_or(i64::MAX)
+            .cmp(&crate::sidebar::parse_rfc3339_ms(&b.created_at).unwrap_or(i64::MAX))
+            .then_with(|| a.created_at.trim().cmp(b.created_at.trim()))
             .then_with(|| a.id.trim().cmp(b.id.trim()))
     });
     out

@@ -639,6 +639,20 @@ fn pull_rows_sort_modes_and_readiness_order() {
     s.pull_sort = PullSort::Updated;
     let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
     assert_eq!(order, vec![2, 9, 1, 5]);
+    // Full stamps sort by instant: .500Z beats the plain
+    // second, and a +07:00 stamp reads seven hours earlier
+    // than its spelling.
+    let mut stamped = DockState {
+        pulls: vec![
+            pr(1, false, None, "2026-12-03T15:00:00+07:00"),
+            pr(2, false, None, "2026-12-03T09:00:00Z"),
+            pr(3, false, None, "2026-12-03T09:00:00.500Z"),
+        ],
+        ..DockState::default()
+    };
+    stamped.pull_sort = PullSort::Updated;
+    let order: Vec<u64> = stamped.pull_rows().iter().map(|p| p.number).collect();
+    assert_eq!(order, vec![3, 2, 1]);
     s.pull_sort = PullSort::Number;
     let order: Vec<u64> = s.pull_rows().iter().map(|p| p.number).collect();
     assert_eq!(order, vec![1, 2, 5, 9]);

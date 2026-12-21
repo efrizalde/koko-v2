@@ -253,11 +253,16 @@ pub(super) fn recents_rows(
             .contains(koko_protocol::model::FREE_CHAT_PROJECT_ID);
     rows.push(SidebarRow::Recents { open });
     if open {
+        // Recency by instant, not string (fractional
+        // seconds / numeric offsets sort lexically wrong);
+        // unparseable stamps last, then lexically.
         free.sort_by(|a, b| {
-            b.updated_at
-                .cmp(&a.updated_at)
+            parse_rfc3339_ms(&b.updated_at)
+                .unwrap_or(i64::MIN)
+                .cmp(&parse_rfc3339_ms(&a.updated_at).unwrap_or(i64::MIN))
+                .then_with(|| b.updated_at.trim().cmp(a.updated_at.trim()))
                 .then_with(|| b.last_seq.cmp(&a.last_seq))
-                .then_with(|| a.id.cmp(&b.id))
+                .then_with(|| a.id.trim().cmp(b.id.trim()))
         });
         for t in free.iter().take(MAX_PROJECT_THREADS) {
             rows.push(thread_row(t, input, None, RowNesting::TopLevel));

@@ -86,12 +86,37 @@ pub fn sort_schedules(schedules: &mut [&Schedule]) {
             ScheduleStatus::Retired => 5,
         }
     }
+    // Next run by instant, not string (fractional seconds /
+    // numeric offsets sort lexically wrong). No next run
+    // still sorts first in its rank (the established
+    // order); a dated but unparseable stamp sorts after
+    // dated ones instead of by its raw spelling.
+    let next_run = |s: &Schedule| match s
+        .next_run_at
+        .as_deref()
+        .and_then(crate::sidebar::parse_rfc3339_ms)
+    {
+        Some(ms) => (1, ms),
+        None if s.next_run_at.is_none() => (0, 0),
+        None => (2, 0),
+    };
     schedules.sort_by(|a, b| {
         rank(a)
             .cmp(&rank(b))
-            .then_with(|| a.next_run_at.cmp(&b.next_run_at))
-            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            .then_with(|| a.id.cmp(&b.id))
+            .then_with(|| next_run(a).cmp(&next_run(b)))
+            .then_with(|| {
+                a.next_run_at
+                    .as_deref()
+                    .map(str::trim)
+                    .cmp(&b.next_run_at.as_deref().map(str::trim))
+            })
+            .then_with(|| {
+                a.name
+                    .trim()
+                    .to_lowercase()
+                    .cmp(&b.name.trim().to_lowercase())
+            })
+            .then_with(|| a.id.trim().cmp(b.id.trim()))
     });
 }
 
