@@ -750,6 +750,41 @@ fn base64_decode_edges() {
 }
 
 #[test]
+fn oversized_frames_refuse_both_directions() {
+    // Inbound: a frame past the cap is refused whole, not
+    // parsed, and the link dies recoverably (the credential
+    // is not what failed); later frames are ignored.
+    let mut link = live_link();
+    let oversized = "x".repeat(koko_protocol::error::MAX_FRAME_BYTES + 1);
+    let out = link.on_frame(&oversized);
+    assert_eq!(out.send.len(), 0);
+    assert!(matches!(
+        out.events[..],
+        [LinkEvent::Failed { fatal: false, .. }]
+    ));
+    assert!(!link.is_live());
+    let out = link.on_frame(&info_frame(5));
+    assert_eq!(out.events.len(), 0);
+    assert_eq!(out.send.len(), 0);
+
+    // Outbound: an oversized call never reaches the socket
+    // (the daemon would drop it and every call in flight);
+    // the caller settles with its failure event and the
+    // link stays live for the next call.
+    let mut link = live_link();
+    let blob = "x".repeat(koko_protocol::error::MAX_FRAME_BYTES);
+    let out = link.surface_call("settings.get", "settings.get", json!({ "blob": blob }));
+    assert_eq!(out.send.len(), 0);
+    assert!(matches!(
+        out.events[..],
+        [LinkEvent::SurfaceFailed { ref tag, .. }] if tag == "settings.get"
+    ));
+    assert!(link.is_live());
+    let out = link.surface_call("settings.get", "settings.get", json!({}));
+    assert_eq!(out.send.len(), 1);
+}
+
+#[test]
 fn heartbeat_only_while_live_and_answer_is_swallowed() {
     let mut link = Link::new();
     assert_eq!(link.heartbeat().send.len(), 0);

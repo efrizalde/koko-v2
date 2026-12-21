@@ -12,6 +12,22 @@ impl Link {
         if self.stage == Stage::Dead {
             return out;
         }
+        // The frame cap binds this transport too: the host
+        // socket hands frames straight here, so without the
+        // check an oversized daemon frame is parsed whole
+        // instead of refused like the tokio transport
+        // refuses it. The link dies with it (a reconnect
+        // builds a fresh one); recoverable, since the
+        // credential is not what failed.
+        if koko_protocol::error::check_frame_size(text.as_bytes()).is_err() {
+            self.stage = Stage::Dead;
+            self.fail(
+                &mut out,
+                "The daemon sent an oversized reply.".to_string(),
+                FailureSeverity::Recoverable,
+            );
+            return out;
+        }
         let Ok(inbound) = serde_json::from_str::<Inbound>(text) else {
             return out; // Unparseable frame: ignore, never fatal.
         };
@@ -43,10 +59,30 @@ impl Link {
         // Wrap rather than overflow-panic (debug) after 2^63
         // calls; ids only need to differ from in-flight ones.
         self.next_id = self.next_id.wrapping_add(1);
-        self.pending.insert(id, kind);
         let req = Request::new(RequestId::Number(id), method, params);
-        if let Ok(frame) = serde_json::to_string(&req) {
-            out.send.push(frame);
+        // An oversized outbound frame would make the daemon
+        // drop the socket and fail every call in flight, so
+        // refuse it here like the tokio transport does; the
+        // caller gets its per-kind failure instead of a
+        // pending that can never answer. A frame that does
+        // not serialize settles the same way.
+        let frame = serde_json::to_string(&req)
+            .ok()
+            .filter(|frame| koko_protocol::error::check_frame_size(frame.as_bytes()).is_ok());
+        match frame {
+            Some(frame) => {
+                self.pending.insert(id, kind);
+                out.send.push(frame);
+            }
+            None => self.on_call_error(
+                kind,
+                koko_protocol::envelope::RpcError {
+                    code: -32603,
+                    message: "That request is too large to send.".to_string(),
+                    data: None,
+                },
+                out,
+            ),
         }
     }
 
