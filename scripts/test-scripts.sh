@@ -433,12 +433,26 @@ PYEOF
 # whole-font checksums correct), padded through the glyf
 # table to <bytes>. Four magic bytes over padding is the
 # garbage face the gates now refuse, so fixtures must not be
-# that.
+# that. The face also carries the identity its filename
+# claims (name-table PostScript name = stem, OS/2 weight by
+# the shipped Geist map): a nameless/weightless fixture
+# encoded the silent pass where Geist-Regular copied over
+# Geist-Bold verified as the shipped set.
 make_font() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
-import struct, sys
+import os, re, struct, sys
 path, size = sys.argv[1], int(sys.argv[2])
+stem = os.path.splitext(os.path.basename(path))[0]
+weights = {"Geist-Regular": 400, "Geist-Medium": 500,
+           "Geist-SemiBold": 600, "Geist-Bold": 700,
+           "GeistMono-Regular": 400}
+ps_name = re.sub(r"[^A-Za-z0-9-]", "-", stem) or "Fixture"
+ps_raw = ps_name.encode("utf-16-be")
+name_table = struct.pack(">HHH", 0, 1, 18) + struct.pack(
+    ">HHHHHH", 3, 1, 0x409, 6, len(ps_raw), 0) + ps_raw
+os2 = bytearray(96)
+struct.pack_into(">H", os2, 4, weights.get(stem, 400))
 
 def checksum(raw):
     raw += b"\0" * ((-len(raw)) % 4)
@@ -452,7 +466,7 @@ maxp = bytearray(32)
 struct.pack_into(">IH", maxp, 0, 0x00010000, 1)  # version, glyphs
 cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + b"\0" * 4
 tables = [
-    (b"OS/2", bytes(96)),
+    (b"OS/2", bytes(os2)),
     (b"cmap", cmap),
     (b"glyf", b""),  # padded below to reach the size floor
     (b"head", bytes(head)),
@@ -460,7 +474,7 @@ tables = [
     (b"hmtx", bytes(4)),
     (b"loca", bytes(8)),
     (b"maxp", bytes(maxp)),
-    (b"name", struct.pack(">HHH", 0, 0, 6)),
+    (b"name", name_table),
     (b"post", bytes(32)),
 ]
 num = len(tables)
@@ -1550,6 +1564,12 @@ for spec in specs:
     garbage_font = size.endswith(":garbagefont")
     if garbage_font:
         size = size[:-12]
+    # :wrongface is a structurally real face carrying
+    # Geist-Regular's identity under another required name
+    # (the staging copy-over the identity gate refuses).
+    wrong_face = size.endswith(":wrongface")
+    if wrong_face:
+        size = size[:-10]
     # :noexp is the old dll shape (PE structure, no export
     # directory); :missingexp drops one required name and
     # :fwdexp forwards one to another dll.
@@ -1635,18 +1655,35 @@ for spec in specs:
             # before the sfnt structure gate.
             data[0:4] = b"\x00\x01\x00\x00"
         else:
-            # Same structurally real sfnt make_font writes.
+            # Same structurally real sfnt make_font writes,
+            # identity included: PostScript name = entry stem
+            # and OS/2 weight by the shipped Geist map (or
+            # Geist-Regular's, for :wrongface).
             def checksum(raw):
                 raw += b"\0" * ((-len(raw)) % 4)
                 return sum(struct.unpack(
                     ">%dI" % (len(raw) // 4), raw)) & 0xFFFFFFFF
+            import os, re
+            stem = os.path.splitext(os.path.basename(name))[0]
+            weights = {"Geist-Regular": 400, "Geist-Medium": 500,
+                       "Geist-SemiBold": 600, "Geist-Bold": 700,
+                       "GeistMono-Regular": 400}
+            if wrong_face:
+                stem = "Geist-Regular"
+            ps_raw = (re.sub(r"[^A-Za-z0-9-]", "-", stem)
+                      or "Fixture").encode("utf-16-be")
+            name_table = struct.pack(">HHH", 0, 1, 18) + \
+                struct.pack(">HHHHHH", 3, 1, 0x409, 6,
+                            len(ps_raw), 0) + ps_raw
+            os2 = bytearray(96)
+            struct.pack_into(">H", os2, 4, weights.get(stem, 400))
             head = bytearray(54)
             struct.pack_into(">I", head, 12, 0x5F0F3CF5)
             struct.pack_into(">H", head, 18, 1000)
             maxp = bytearray(32)
             struct.pack_into(">IH", maxp, 0, 0x00010000, 1)
             tables = [
-                (b"OS/2", bytes(96)),
+                (b"OS/2", bytes(os2)),
                 (b"cmap", struct.pack(">HHHHI", 0, 1, 3, 1, 12)
                  + b"\0" * 4),
                 (b"glyf", b""),
@@ -1655,7 +1692,7 @@ for spec in specs:
                 (b"hmtx", bytes(4)),
                 (b"loca", bytes(8)),
                 (b"maxp", bytes(maxp)),
-                (b"name", struct.pack(">HHH", 0, 0, 6)),
+                (b"name", name_table),
                 (b"post", bytes(32)),
             ]
             num = len(tables)
@@ -6358,6 +6395,184 @@ make_zip "$d/build/assets/nested.apk" 200000 \
   "AndroidManifest.xml"
 q45_collect "$d"
 expect_status "collect real nested apk" 0
+
+echo "== font face identity gates =="
+# Structure is not identity: Geist-Regular copied over
+# Geist-Bold (or any family's face renamed) is a structurally
+# valid font under a required name, and bundled/verified/
+# dry-ran as the shipped set while that weight rendered as
+# another face. A required filename now proves its
+# name-table PostScript name and OS/2 weight class in the
+# bundler, the verifier (loose and bundled), and dry-run.
+cp -R "$bs/fonts" "$bs/wrongface-fonts"
+cp "$bs/fonts/Geist-Regular.ttf" "$bs/wrongface-fonts/Geist-Bold.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/wrongface-fonts" "$bs/out.exe"
+expect_status "bundle Regular-as-Bold rejected" 2
+expect_contains "Regular-as-Bold named" "not the shipped face"
+cp -R "$bs/fonts" "$bs/wrongmono-fonts"
+cp "$bs/fonts/GeistMono-Regular.ttf" \
+  "$bs/wrongmono-fonts/Geist-Regular.ttf"
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/wrongmono-fonts" "$bs/out.exe"
+expect_status "bundle Mono-as-Regular rejected" 2
+expect_contains "Mono-as-Regular named" "not the shipped face"
+# Weight-only lie: PostScript name stays Geist-Bold, OS/2
+# weight drops to 400, table/whole-font checksums repaired
+# so structure alone still passes.
+cp -R "$bs/fonts" "$bs/wrongweight-fonts"
+python3 - "$bs/wrongweight-fonts/Geist-Bold.ttf" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+num = struct.unpack_from(">H", data, 4)[0]
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    if tag == b"OS/2":
+        struct.pack_into(">H", data, off + 4, 400)
+        struct.pack_into(">I", data, 12 + 16 * i + 4,
+                         checksum(bytes(data[off:off + length])))
+    if tag == b"head":
+        head_off = off
+struct.pack_into(">I", data, head_off + 8, 0)
+struct.pack_into(">I", data, head_off + 8,
+                 (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF)
+open(path, "wb").write(bytes(data))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/wrongweight-fonts" "$bs/out.exe"
+expect_status "bundle weight-only lie rejected" 2
+expect_contains "weight lie named" "OS/2 weight 400, want 700"
+# Conflicting PostScript records: the correct Geist-Bold
+# record beside a Geist-Regular one is two identities; the
+# loader, not the gate, would pick. Rebuild the face with a
+# two-record name table (checksums repaired).
+cp -R "$bs/fonts" "$bs/conflict-fonts"
+python3 - "$bs/conflict-fonts/Geist-Bold.ttf" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = open(path, "rb").read()
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+num = struct.unpack_from(">H", data, 4)[0]
+tables = []
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    tables.append((tag, bytearray(data[off:off + length])))
+names = [b"Geist-Bold", b"Geist-Regular"]
+storage = b"".join(n.decode().encode("utf-16-be") for n in names)
+records = b""
+offset = 0
+for n in names:
+    raw = n.decode().encode("utf-16-be")
+    records += struct.pack(">HHHHHH", 3, 1, 0x409, 6,
+                           len(raw), offset)
+    offset += len(raw)
+name_table = struct.pack(">HHH", 0, len(names),
+                         6 + 12 * len(names)) + records + storage
+tables = [(tag, name_table if tag == b"name" else bytes(raw))
+          for tag, raw in tables]
+# head checkSumAdjustment is zeroed for its table checksum
+# and recomputed for the whole font below.
+tables = [(tag, raw[:8] + b"\0\0\0\0" + raw[12:]
+           if tag == b"head" else raw) for tag, raw in tables]
+dir_end = 12 + 16 * len(tables)
+out = bytearray(struct.pack(">IHHHH", 0x00010000, len(tables),
+                            128, 3, 16 * len(tables) - 128))
+pos = dir_end
+records = []
+for tag, raw in tables:
+    records.append((tag, pos, raw))
+    pos += (len(raw) + 3) & ~3
+for tag, off, raw in records:
+    out += struct.pack(">4sIII", tag, checksum(raw), off, len(raw))
+for tag, off, raw in records:
+    out += raw + b"\0" * ((-len(raw)) % 4)
+head_off = next(off for tag, off, _ in records if tag == b"head")
+struct.pack_into(">I", out, head_off + 8,
+                 (0xB1B0AFBA - checksum(bytes(out))) & 0xFFFFFFFF)
+open(path, "wb").write(bytes(out))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/conflict-fonts" "$bs/out.exe"
+expect_status "bundle conflicting PostScript records rejected" 2
+expect_contains "conflicting records named" "not the shipped face"
+# A TTC collection under a single-face name: which face the
+# loader picks from it is not the claimed one.
+cp -R "$bs/fonts" "$bs/ttc-fonts"
+python3 - "$bs/ttc-fonts/Geist-Bold.ttf" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+face = bytearray(open(path, "rb").read())
+# Table offsets are absolute from file start, so wrapping in
+# a TTC header shifts every table by the header size.
+num = struct.unpack_from(">H", face, 4)[0]
+for i in range(num):
+    off = struct.unpack_from(">I", face, 12 + 16 * i + 8)[0]
+    struct.pack_into(">I", face, 12 + 16 * i + 8, off + 16)
+header = struct.pack(">4sIII", b"ttcf", 0x00010000, 1, 16)
+open(path, "wb").write(header + bytes(face))
+PYEOF
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$bs/ttc-fonts" "$bs/out.exe"
+expect_status "bundle TTC as single face rejected" 2
+expect_contains "TTC face named" "TTC collection"
+# The real shipped faces carry the identity the gates claim:
+# bundling apps/koko/assets/fonts itself must pass.
+bundle "$bs/host.exe" "$bs/app.plan" "$bs/koko_logic.dll" \
+  "$ROOT/apps/koko/assets/fonts" "$bs/out.exe"
+expect_status "bundle real shipped faces" 0
+# Verifier, loose face: Regular over Bold beside a correct
+# bundle is not the shipped set.
+cp -R "$TMP/win-real" "$TMP/win-wrongface-loose"
+cp "$TMP/win-wrongface-loose/fonts/Geist-Regular.ttf" \
+  "$TMP/win-wrongface-loose/fonts/Geist-Bold.ttf"
+verify windows-exact "$TMP/win-wrongface-loose"
+expect_status "windows-exact loose Regular-as-Bold invalid" 1
+expect_contains "loose wrong face named" \
+  "bad-font-identity:fonts/Geist-Bold.ttf"
+# Verifier, bundled face: a forged bundle whose Geist-Bold
+# entry carries Geist-Regular's identity.
+cp -R "$TMP/win-real" "$TMP/win-wrongface-bundle"
+forge_bundle "$TMP/win-wrongface-bundle/koko.exe" \
+  "$TMP/win-wrongface-bundle/exact-windows.exe" \
+  app.plan=200000 koko_logic.dll=200000 \
+  fonts/Geist-Regular.ttf=130000 fonts/Geist-Medium.ttf=130000 \
+  fonts/Geist-SemiBold.ttf=130000 \
+  fonts/Geist-Bold.ttf=130000:wrongface \
+  fonts/GeistMono-Regular.ttf=130000 fonts/OFL.txt=100
+verify windows-exact "$TMP/win-wrongface-bundle"
+expect_status "windows-exact bundled Regular-as-Bold invalid" 1
+expect_contains "bundled wrong face named" "bad-font-identity"
+# Dry-run mirrors it: same loose copy-over, with SHA256SUMS
+# repaired so identity is the only thing wrong with the tree.
+cp -R "$TMP/win-real" "$TMP/win-wrongface-dry"
+cp "$TMP/win-wrongface-dry/fonts/Geist-Regular.ttf" \
+  "$TMP/win-wrongface-dry/fonts/Geist-Bold.ttf"
+python3 - "$TMP/win-wrongface-dry" <<'PYEOF'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sums = root / "SHA256SUMS.txt"
+lines = []
+for line in sums.read_text().splitlines():
+    digest, _, name = line.partition("  ")
+    if name.strip().lstrip("*") == "fonts/Geist-Bold.ttf":
+        digest = hashlib.sha256(
+            (root / "fonts/Geist-Bold.ttf").read_bytes()).hexdigest()
+        line = f"{digest}  {name}"
+    lines.append(line)
+sums.write_text("\n".join(lines) + "\n")
+PYEOF
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-wrongface-dry"
+expect_status "dry-run loose Regular-as-Bold not real" 1
 
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
