@@ -352,6 +352,22 @@ preview job), no artifact claimed from it; MVP run
 result claimed from it; fork pin unchanged at
 `a6be2ba2be`; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested, not
+release-ready; honest estimate ~89%, not 90%), and again at `cb0c385` (round
+77 merged — docs49 `6d203eb`, tests61,
+testscore51; last verified green CI run
+50698823372 10/10 on `68a1c0a`; CI run
+50702308715 failed the Rust job on `5192ab8`
+(blank-name stale machine dropped), fixed by
+`cb0c385`, new CI pending at this audit;
+seeded Geist numbers unchanged — sidebar 94.68% /
+94.61%, transcript 85.51% / 85.43%, composer draft
+93.47% / 93.60%, model-picker 90.45% / 91.36%
+light/dark, no parity claim; quality40 scripts slice
+still dirty/in flight; MVP run 50701718111 in
+progress on integration `68a1c0a`, no result
+claimed from it; fork pin unchanged at
+`a6be2ba2be`; device test still zero, single-file
+`koko.exe` and unsigned installer device-untested, not
 release-ready; honest estimate ~89%, not 90%)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

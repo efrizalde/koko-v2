@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `68a1c0a` (2026-12-21): M1–M4 done;
+Status at integration HEAD `cb0c385` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,7 +30,13 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (run
 50698823372 on HEAD `68a1c0a`, all 10 passing;
-round 76 merged — docs48 `46e93e0`, tests60 `d41008b`
+CI run 50702308715 failed the Rust job on
+`5192ab8` (blank-name stale machine dropped),
+fixed by `cb0c385`, new CI pending;
+round 77 merged — docs49
+`6d203eb`, tests61, testscore51, then
+`cb0c385` blank-name stale-machine fix;
+round 76 — docs48 `46e93e0`, tests60 `d41008b`
 failed fetches retry, image cache byte-capped,
 testscore50 `2ef337a` instant stamp sorts, search
 paging edges;
@@ -42,9 +48,9 @@ fonts `db770b5e98`, inline Svg bound paint
 fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
 fork-tests wired `5dfaffa`; MVP run 50692839168 on
 integration `3642192` settled failed (Windows Exact
-preview job), no artifact claimed from it; MVP run
-50696426391 in progress on integration `58a0d5e`, no
-result claimed from it in this audit);
+preview job), no artifact claimed from it; MVP run 50701718111 in progress on
+integration `68a1c0a`, no result claimed
+from it in this audit);
 quality40 scripts slice still dirty/in flight; honest
 estimate ~89%, not 90%, device test still zero,
 unsigned exe/installer). The Windows preview

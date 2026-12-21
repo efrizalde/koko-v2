@@ -280,14 +280,20 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `7e8893f2a3`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-49 audit at
-integration `68a1c0a` (round 76 merged — docs48
-`46e93e0`, tests60 `d41008b`, testscore50 `2ef337a`),
-CI run 50698823372 10/10;
+fork-tests wired `5dfaffa`; round-50 audit at
+integration `cb0c385` (round 77 merged — docs49
+`6d203eb`, tests61, testscore51, then
+`cb0c385` blank-name stale-machine fix;
+round 76 — docs48 `46e93e0`, tests60 `d41008b`,
+testscore50 `2ef337a`), last verified green
+CI run 50698823372 10/10 on `68a1c0a`; CI run
+50702308715 failed the Rust job on `5192ab8`
+(blank-name stale machine dropped), fixed by
+`cb0c385`, new CI pending at this audit;
 MVP run 50692839168 on integration `3642192`
 settled failed (Windows Exact preview job), no
-artifact claimed from it; MVP run 50696426391 in
-progress on integration `58a0d5e`, no result claimed
+artifact claimed from it; MVP run 50701718111 in progress on
+integration `68a1c0a`, no result claimed
 from it in this audit); the exe/installer remain
 unsigned and device-untested).
 Currently every artifact except
