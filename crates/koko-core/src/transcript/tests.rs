@@ -1673,6 +1673,32 @@ fn markdown_table_escaped_pipes_and_empty_cells() {
 }
 
 #[test]
+fn markdown_table_escaped_backslash_leaves_pipe_a_separator() {
+    // `\\|` is an escaped backslash followed by a cell
+    // boundary, not a literal pipe: the row keeps both
+    // cells, and a trailing `\\|` still ends with the
+    // outer pipe instead of minting an empty cell.
+    let mut rows = Vec::new();
+    markdown_rows(
+        "| Path | Note |\n| --- | --- |\n| C:\\\\ | drive |\n| a\\\\| b |",
+        "k",
+        &mut rows,
+    );
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["Path\tNote", "C:\\\tdrive", "a\\\tb"]);
+    // Three backslashes: a literal backslash plus a
+    // literal pipe inside one cell.
+    let mut rows = Vec::new();
+    markdown_rows(
+        "| A | B |\n| --- | --- |\n| x\\\\\\|y | z |",
+        "k",
+        &mut rows,
+    );
+    let texts: Vec<&str> = rows.iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(texts, ["A\tB", "x\\|y\tz"]);
+}
+
+#[test]
 fn pr_checks_skipped_runs_are_not_pending() {
     let label = |checks: Value| {
         pull_request_presentation(&pr_detail(json!({"state": "open", "checks": checks})))

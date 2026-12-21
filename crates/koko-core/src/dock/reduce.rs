@@ -358,15 +358,21 @@ pub fn reduce(state: &mut DockState, intent: DockIntent) -> Vec<DockEffect> {
                     .is_some_and(|id| id.trim() == note.terminal_id.trim());
             match badge {
                 Some(badge) if !focused => {
-                    if let Some(tab) = state
+                    // An unlisted terminal has no tab to badge
+                    // or open: notifying for it would toast
+                    // for a tab that cannot be reached. The
+                    // effect carries the canonical id, like
+                    // every other terminal lookup.
+                    let Some(tab) = state
                         .terminals
                         .iter_mut()
                         .find(|t| t.info.id.trim() == note.terminal_id.trim())
-                    {
-                        tab.badge = Some(badge);
-                    }
+                    else {
+                        return Vec::new();
+                    };
+                    tab.badge = Some(badge);
                     vec![DockEffect::NotifyTerminal {
-                        terminal_id: note.terminal_id,
+                        terminal_id: tab.info.id.trim().to_string(),
                         badge,
                     }]
                 }

@@ -185,16 +185,17 @@ fn is_table_start(lines: &[&str], i: usize) -> bool {
 fn table_cells(line: &str) -> Vec<String> {
     // Split on unescaped pipes only: `\|` is a literal pipe inside
     // a cell (union types in prose tables), and empty cells keep
-    // their place, including a trailing one.
+    // their place, including a trailing one. An escaped backslash
+    // (`\\|`) leaves the pipe a separator: the pair is one literal
+    // backslash, not an escape for what follows.
     let trimmed = line.trim();
     let mut cells: Vec<String> = Vec::new();
     let mut cell = String::new();
     let mut chars = trimmed.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
-            '\\' if chars.peek() == Some(&'|') => {
-                chars.next();
-                cell.push('|');
+            '\\' if matches!(chars.peek(), Some('|' | '\\')) => {
+                cell.push(chars.next().unwrap_or('\\'));
             }
             '|' => cells.push(std::mem::take(&mut cell)),
             _ => cell.push(c),
@@ -205,8 +206,14 @@ fn table_cells(line: &str) -> Vec<String> {
     if trimmed.starts_with('|') && cells.first().is_some_and(String::is_empty) {
         cells.remove(0);
     }
+    // The trailing pipe is an outer separator unless an odd
+    // run of backslashes escapes it (`\|` ends the last cell,
+    // `\\|` is a backslash cell plus the outer pipe).
+    let trailing_escapes = trimmed.strip_suffix('|').map_or(0, |head| {
+        head.chars().rev().take_while(|c| *c == '\\').count()
+    });
     if trimmed.ends_with('|')
-        && !trimmed.ends_with("\\|")
+        && trailing_escapes.is_multiple_of(2)
         && cells.last().is_some_and(String::is_empty)
     {
         cells.pop();

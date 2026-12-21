@@ -108,8 +108,10 @@ fn preview_line(text: &str) -> Option<String> {
     }
     let chars: Vec<char> = collapsed.chars().collect();
     if chars.len() > 80 {
+        // The cut can land just after a space; the ellipsis
+        // follows the last word, not a trailing blank.
         let head: String = chars[..79].iter().collect();
-        Some(format!("{head}\u{2026}"))
+        Some(format!("{}\u{2026}", head.trim_end()))
     } else {
         Some(collapsed)
     }
