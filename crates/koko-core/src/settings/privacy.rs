@@ -146,6 +146,24 @@ const KEY_PREFIXES: &[&str] = &[
     "amzn.mws.",
     "EAACEdEose0cBA",
     "sntrys_",
+    "xoxe-",
+];
+
+/// Prefixes that collide with ordinary identifiers at a
+/// short body (`hf_…`, `npm_…`): only a full-length body
+/// is the credential, so each carries its own floor.
+const KEY_PREFIXES_LONG: &[(&str, usize)] = &[
+    ("hf_", 30),
+    ("npm_", 30),
+    // HashiCorp Vault service/batch tokens, Databricks
+    // personal access tokens, Bitcoin extended private
+    // keys (`xpub…` is public and stays), Atlassian API
+    // tokens.
+    ("hvs.", 16),
+    ("hvb.", 16),
+    ("dapi", 32),
+    ("xprv", 40),
+    ("ATATT", 20),
 ];
 
 fn is_token_char(c: char) -> bool {
@@ -170,6 +188,8 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
     cookie_ranges(text, &mut ranges);
     url_userinfo_ranges(text, &mut ranges);
     cli_user_ranges(text, &mut ranges);
+    cli_secret_ranges(text, &mut ranges);
+    webhook_ranges(text, &mut ranges);
     jwt_ranges(text, &mut ranges);
     pem_ranges(text, &mut ranges);
     xml_ranges(text, &mut ranges);
@@ -186,7 +206,11 @@ pub fn sensitive_ranges(text: &str) -> Vec<SensitiveRange> {
 
 /// Known key prefixes with a plausible body.
 fn key_prefix_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
-    for prefix in KEY_PREFIXES {
+    for (prefix, min_body) in KEY_PREFIXES
+        .iter()
+        .map(|prefix| (*prefix, 8))
+        .chain(KEY_PREFIXES_LONG.iter().copied())
+    {
         let mut from = 0;
         while let Some(at) = text[from..].find(prefix) {
             let start = from + at;
@@ -199,7 +223,7 @@ fn key_prefix_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     break;
                 }
             }
-            if end - body_start >= 8 {
+            if end - body_start >= min_body {
                 ranges.push(SensitiveRange { start, end });
             }
             from = start + prefix.len();
@@ -293,6 +317,9 @@ fn assignment_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
         "OTP",
         "CSRF",
         "BEARER",
+        // A posted SAML assertion is a bearer credential
+        // under a name no shorter word claims.
+        "SAMLRESPONSE",
     ] {
         let upper = text.to_ascii_uppercase();
         let mut from = 0;
@@ -837,6 +864,63 @@ fn link_param_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             }
         }
     }
+    // Compound parameter names carry the credential in a
+    // component, not the whole name: presigned URLs sign
+    // with `X-Amz-Signature=` / `X-Goog-Credential=`, and
+    // `api-key=` / `access-token=` name theirs likewise.
+    // Components only, so `author=` / `country-code=`
+    // stay readable.
+    for (at, sep) in text.char_indices() {
+        if !matches!(sep, '?' | '&' | '#' | ';') {
+            continue;
+        }
+        let name_start = at + sep.len_utf8();
+        let name_len = text[name_start..]
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')))
+            .map_or(text.len() - name_start, |(i, _)| i);
+        let name = &lower[name_start..name_start + name_len];
+        let secret_name = matches!(name, "samlresponse" | "samlrequest")
+            || name.split(['-', '_', '.']).any(|part| {
+                matches!(
+                    part,
+                    "signature"
+                        | "credential"
+                        | "credentials"
+                        | "token"
+                        | "secret"
+                        | "password"
+                        | "passwd"
+                        | "auth"
+                        | "session"
+                        | "sig"
+                        | "key"
+                        | "otp"
+                        | "csrf"
+                        | "bearer"
+                )
+            });
+        if !secret_name || !text[name_start + name_len..].starts_with('=') {
+            continue;
+        }
+        let value_start = name_start + name_len + 1;
+        let mut end = value_start;
+        for (i, c) in text[value_start..].char_indices() {
+            if c.is_whitespace()
+                || matches!(c, '&' | '#' | '"' | '\'' | '<' | '>')
+                || (sep == ';' && c == '/')
+            {
+                break;
+            }
+            end = value_start + i + c.len_utf8();
+        }
+        if end > value_start {
+            ranges.push(SensitiveRange {
+                start: value_start,
+                end,
+            });
+        }
+    }
 }
 
 /// The token after an auth scheme or a bare `Authorization`
@@ -1140,7 +1224,7 @@ fn url_userinfo_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
 /// assignment name or scheme claims them. A bare username
 /// (curl prompts for the password) stays readable.
 fn cli_user_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
-    for flag in ["--user=", "--user", "-u"] {
+    for flag in ["--proxy-user=", "--proxy-user", "--user=", "--user", "-u"] {
         let mut from = 0;
         while let Some(at) = text[from..].find(flag) {
             let start = from + at;
@@ -1173,6 +1257,240 @@ fn cli_user_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                 }
             }
             from = after;
+        }
+    }
+}
+
+/// Mask one CLI value token at `at`: quoted masks inside
+/// the quotes, unquoted runs to a shell delimiter.
+/// Placeholders (`<password>`, `$TOKEN`, `***`) and a
+/// following flag are not values.
+fn cli_value_range(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let rest = &text[at..];
+    let rest = rest.trim_start_matches([' ', '\t']);
+    let at = text.len() - rest.len();
+    if rest.starts_with(['<', '[', '{', '$', '*']) {
+        return;
+    }
+    if let Some(q @ ('"' | '\'')) = rest.chars().next() {
+        let inner = &rest[q.len_utf8()..];
+        let inner = &inner[..inner.find(q).unwrap_or(inner.len())];
+        if inner.len() >= 4 {
+            ranges.push(SensitiveRange {
+                start: at + q.len_utf8(),
+                end: at + q.len_utf8() + inner.len(),
+            });
+        }
+        return;
+    }
+    // A following flag means this one took no value
+    // (`--token --verbose` in prose or a bare switch).
+    if rest.starts_with("--") {
+        return;
+    }
+    let len = rest
+        .char_indices()
+        .find(|(_, c)| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '<' | '>' | ')')
+        })
+        .map_or(rest.len(), |(i, _)| i);
+    if len >= 4 {
+        ranges.push(SensitiveRange {
+            start: at,
+            end: at + len,
+        });
+    }
+}
+
+/// Space-separated CLI credentials: `--password …`,
+/// `--api-key …`, `--access-token …`, the netrc
+/// `machine … login … password …` spelling, and the
+/// `-p` password flag of the tools that define it that
+/// way (sshpass, docker login, mysql's attached form).
+/// No `=`/`:` separator claims any of these, and a bare
+/// `TOKEN word` in prose stays readable: the flag, the
+/// netrc context, or the command is the shape.
+fn cli_secret_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    let lower = text.to_ascii_lowercase();
+    // Long flags whose name carries a secret component.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("--") {
+        let start = from + at;
+        let boundary = text[..start].chars().next_back().is_none_or(|c| {
+            c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&' | '(')
+        });
+        let name_start = start + 2;
+        let name_len = text[name_start..]
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '-'))
+            .map_or(text.len() - name_start, |(i, _)| i);
+        let name = &lower[name_start..name_start + name_len];
+        let parts: Vec<&str> = name.split('-').collect();
+        let secret_flag = parts.iter().any(|part| {
+            matches!(
+                *part,
+                "password"
+                    | "passwd"
+                    | "passphrase"
+                    | "passcode"
+                    | "token"
+                    | "secret"
+                    | "credential"
+                    | "credentials"
+                    | "otp"
+            )
+        }) || name == "apikey"
+            || (parts.contains(&"api") && parts.contains(&"key"));
+        // `--password-file <path>` / `--secret-name <name>`
+        // name where the secret lives, not the secret.
+        let secret_flag = secret_flag
+            && !matches!(
+                parts.last(),
+                Some(&"file" | &"path" | &"name" | &"id" | &"url" | &"env")
+            );
+        if boundary && secret_flag {
+            let after = name_start + name_len;
+            if text[after..].starts_with('=') {
+                cli_value_range(text, after + 1, ranges);
+            } else if text[after..].starts_with([' ', '\t']) {
+                cli_value_range(text, after, ranges);
+            }
+        }
+        from = name_start.max(start + 2);
+    }
+    // netrc: `password <value>` after a machine/login
+    // entry (entries may span lines).
+    for word in ["password", "passwd"] {
+        let mut from = 0;
+        while let Some(at) = lower[from..].find(word) {
+            let start = from + at;
+            let after = start + word.len();
+            let word_boundary = text[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !c.is_ascii_alphanumeric() && c != '_')
+                && text[after..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c == ' ' || c == '\t');
+            let window_start = start.saturating_sub(200);
+            let window = &lower[window_start..start];
+            let netrc = window.contains("machine ")
+                || window.contains("login ")
+                || window.contains("\nlogin\t")
+                || window.contains("default login");
+            if word_boundary && netrc {
+                cli_value_range(text, after, ranges);
+            }
+            from = after;
+        }
+    }
+    // `-p` where the command defines it as the password.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("-p") {
+        let start = from + at;
+        let boundary = text[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | ';' | '|' | '&'));
+        if boundary {
+            // The command segment: since the last shell
+            // separator or line start.
+            let seg_start = text[..start]
+                .rfind(['\n', ';', '|', '&'])
+                .map_or(0, |i| i + 1);
+            let segment = &lower[seg_start..start];
+            let spaced = segment.contains("sshpass")
+                || (segment.contains("docker") && segment.contains("login"));
+            let attached_only = segment.contains("mysql") || segment.contains("mariadb");
+            let after = start + 2;
+            let attached = text[after..]
+                .chars()
+                .next()
+                .is_some_and(|c| !c.is_whitespace());
+            if spaced || (attached_only && attached) {
+                cli_value_range(text, after, ranges);
+            }
+        }
+        from = start + 2;
+    }
+}
+
+/// Webhook and bot credentials carried in a URL path or
+/// a bare token: Discord/Slack webhook URLs (the last
+/// path segment is the credential; the ids stay) and
+/// Telegram bot tokens (`<digits>:AA…`).
+fn webhook_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
+    // Discord: `/webhooks/<id>/<token>` (also versioned).
+    let mut from = 0;
+    while let Some(at) = text[from..].find("/webhooks/") {
+        let id_start = from + at + "/webhooks/".len();
+        let rest = &text[id_start..];
+        if let Some(slash) = rest.find('/') {
+            let id = &rest[..slash];
+            let token = &rest[slash + 1..];
+            let token_len = token
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+                .map_or(token.len(), |(i, _)| i);
+            if id.len() >= 10 && id.bytes().all(|b| b.is_ascii_digit()) && token_len >= 20 {
+                ranges.push(SensitiveRange {
+                    start: id_start + slash + 1,
+                    end: id_start + slash + 1 + token_len,
+                });
+            }
+        }
+        from = id_start;
+    }
+    // Slack: `hooks.slack.com/services/T…/B…/<token>`.
+    let mut from = 0;
+    while let Some(at) = text[from..].find("hooks.slack.com/services/") {
+        let start = from + at + "hooks.slack.com/services/".len();
+        let segments: Vec<&str> = text[start..]
+            .split(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '<' | '>' | '?' | '#'))
+            .next()
+            .unwrap_or("")
+            .split('/')
+            .collect();
+        if segments.len() >= 3 {
+            let token = segments[2];
+            if token.len() >= 16
+                && token
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+            {
+                let token_at = start + segments[0].len() + 1 + segments[1].len() + 1;
+                ranges.push(SensitiveRange {
+                    start: token_at,
+                    end: token_at + token.len(),
+                });
+            }
+        }
+        from = start;
+    }
+    // Telegram bot token: 8-10 digits, `:AA`, then the
+    // rest of the 35-char body.
+    for (at, _) in text.match_indices(":AA") {
+        let digits_start = text[..at]
+            .char_indices()
+            .rev()
+            .find(|(_, c)| !c.is_ascii_digit())
+            .map_or(0, |(i, c)| i + c.len_utf8());
+        let digits = at - digits_start;
+        let boundary = digits_start == 0
+            || text[..digits_start].chars().next_back().is_some_and(|c| {
+                !c.is_ascii_alphanumeric() || text[..digits_start].ends_with("bot")
+            });
+        let body = &text[at + 1..];
+        let body_len = body
+            .char_indices()
+            .find(|(_, c)| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_')))
+            .map_or(body.len(), |(i, _)| i);
+        if (8..=10).contains(&digits) && boundary && body_len >= 33 {
+            ranges.push(SensitiveRange {
+                start: digits_start,
+                end: at + 1 + body_len,
+            });
         }
     }
 }
@@ -1249,34 +1567,36 @@ fn pem_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
     }
 }
 
+/// Whether an XML tag/attribute name names a secret.
+fn xml_secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    [
+        "PASSWORD",
+        "PASSWD",
+        "PASSPHRASE",
+        "PASSCODE",
+        "TOKEN",
+        "SECRET",
+        "CREDENTIAL",
+        "APIKEY",
+        "PRIVATEKEY",
+    ]
+    .iter()
+    .any(|part| upper.contains(part))
+        // `<apiKey>` / `<privateKey>` end in the name
+        // without a separator to split on; the capital
+        // keeps `<monkey>` an ordinary tag.
+        || name.ends_with("Key")
+        || upper
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| matches!(part, "KEY" | "AUTH" | "PASS" | "PWD" | "SESSION" | "OTP"))
+}
+
 /// XML values with a secret-y tag or key attribute:
 /// `<password>…</password>`, `<api_key>…</api_key>`,
 /// `<add key="apiKey" value="…"/>`. Config dumps name no
 /// assignment, so the tag is the only shape.
 fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
-    let secret_tag = |name: &str| {
-        let upper = name.to_ascii_uppercase();
-        [
-            "PASSWORD",
-            "PASSWD",
-            "PASSPHRASE",
-            "PASSCODE",
-            "TOKEN",
-            "SECRET",
-            "CREDENTIAL",
-            "APIKEY",
-            "PRIVATEKEY",
-        ]
-        .iter()
-        .any(|part| upper.contains(part))
-            // `<apiKey>` / `<privateKey>` end in the name
-            // without a separator to split on; the capital
-            // keeps `<monkey>` an ordinary tag.
-            || name.ends_with("Key")
-            || upper
-                .split(|c: char| !c.is_ascii_alphanumeric())
-                .any(|part| matches!(part, "KEY" | "AUTH" | "PASS" | "PWD" | "SESSION" | "OTP"))
-    };
     // Element text after a tag, CDATA unwrapped: config
     // dumps wrap secrets in `<![CDATA[…]]>` precisely so
     // they need no escaping, and the plain scan saw an
@@ -1331,17 +1651,39 @@ fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
             // `<add key="apiKey" value="…"/>` and
             // `<env name="TOKEN">…</env>` name the secret
             // in an attribute, not the tag.
+            // `<input type="password" value="…">` names the
+            // secret by its type, `<input id="password" …>`
+            // by its id: neither is the tag or a key/name.
             let named_secret = attrs.iter().any(|(attr, start, end)| {
-                matches!(attr.to_ascii_lowercase().as_str(), "key" | "name")
-                    && secret_tag(&text[*start..*end])
+                let attr = attr.to_ascii_lowercase();
+                (matches!(attr.as_str(), "key" | "name" | "id")
+                    && xml_secret_name(&text[*start..*end]))
+                    || (attr == "type" && text[*start..*end].eq_ignore_ascii_case("password"))
             });
-            if secret_tag(name) {
+            // A secret-named attribute carries its value on
+            // any tag (`<div data-token="…">`); label
+            // attributes (`name="password"`) are not values.
+            for (attr, start, end) in &attrs {
+                if xml_secret_name(attr)
+                    && !matches!(
+                        attr.to_ascii_lowercase().as_str(),
+                        "key" | "name" | "id" | "type" | "for" | "class"
+                    )
+                    && end - start >= 4
+                {
+                    ranges.push(SensitiveRange {
+                        start: *start,
+                        end: *end,
+                    });
+                }
+            }
+            if xml_secret_name(name) {
                 // Only value-bearing attributes mask:
                 // `type="text"` on a password tag is
                 // metadata, `<password value="…"/>` is not.
                 for (attr, start, end) in &attrs {
                     if (matches!(attr.to_ascii_lowercase().as_str(), "value" | "content")
-                        || secret_tag(attr))
+                        || xml_secret_name(attr))
                         && end - start >= 4
                     {
                         ranges.push(SensitiveRange {
@@ -1362,7 +1704,7 @@ fn xml_ranges(text: &str, ranges: &mut Vec<SensitiveRange>) {
                     }
                 }
             }
-            if (secret_tag(name) || named_secret) && !self_closing {
+            if (xml_secret_name(name) || named_secret) && !self_closing {
                 element_value(tag_end + 1, ranges);
             }
         }
@@ -2121,6 +2463,184 @@ mod tests {
         );
         let text = "curl -u admin https://x.test";
         assert_eq!(mask_sensitive_text(text), text);
+    }
+
+    #[test]
+    fn cli_flag_netrc_and_dash_p_credentials_mask() {
+        // Space-separated flag values: no separator for
+        // the assignment detector to claim.
+        for text in [
+            "curl --password hunter2secret https://x.test",
+            "tool --token abcdefgh12345678 run",
+            "tool --api-key abcdefgh12345678 run",
+            "tool --access-token abcdefgh12345678 run",
+            "wget --http-password hunter2secret https://x.test",
+        ] {
+            let masked = mask_sensitive_text(text);
+            assert!(!masked.contains("hunter2secret"), "{text} -> {masked}");
+            assert!(!masked.contains("abcdefgh12345678"), "{text} -> {masked}");
+            assert!(masked.contains(MASK), "{text} -> {masked}");
+        }
+        assert_eq!(
+            mask_sensitive_text("tool --token 'abcdefgh1234' run"),
+            format!("tool --token '{MASK}' run")
+        );
+        // A flag naming where the secret lives, a
+        // placeholder, and a valueless flag stay readable.
+        for text in [
+            "tool --password-file /etc/secret.txt run",
+            "tool --secret-name my-secret run",
+            "usage: tool --token <token> run",
+            "usage: tool --token $TOKEN run",
+            "tool --token --verbose run",
+            "the TOKEN abcdefgh here",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // netrc entries, one line or spanning lines.
+        assert_eq!(
+            mask_sensitive_text("machine api.example.com login alice password hunter2secret"),
+            format!("machine api.example.com login alice password {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("machine api.example.com\n login alice\n password hunter2secret"),
+            format!("machine api.example.com\n login alice\n password {MASK}")
+        );
+        // `-p` only where the command defines it as the
+        // password; mysql's spaced form prompts instead.
+        assert_eq!(
+            mask_sensitive_text("sshpass -p hunter2secret ssh host"),
+            format!("sshpass -p {MASK} ssh host")
+        );
+        assert_eq!(
+            mask_sensitive_text("docker login -u alice -p hunter2secret"),
+            format!("docker login -u alice -p {MASK}")
+        );
+        assert_eq!(
+            mask_sensitive_text("mysql -phunter2secret -u root"),
+            format!("mysql -p{MASK} -u root")
+        );
+        for text in [
+            "docker run -p 8080:80 image",
+            "mysql -p -u root mydb",
+            "grep -p pattern file",
+            "sshpass -f passfile ssh host",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Proxy basic-auth is the same credential.
+        assert_eq!(
+            mask_sensitive_text("curl --proxy-user admin:abcdefgh1234 https://x.test"),
+            format!("curl --proxy-user admin:{MASK} https://x.test")
+        );
+    }
+
+    #[test]
+    fn presigned_compound_params_and_saml_mask() {
+        assert_eq!(
+            mask_sensitive_text(
+                "https://bucket.s3.amazonaws.com/k?X-Amz-Signature=abcdef0123456789&X-Amz-Expires=60"
+            ),
+            format!("https://bucket.s3.amazonaws.com/k?X-Amz-Signature={MASK}&X-Amz-Expires=60")
+        );
+        assert_eq!(
+            mask_sensitive_text("https://x.test/cb?x-goog-credential=abcdefgh1234&y=1"),
+            format!("https://x.test/cb?x-goog-credential={MASK}&y=1")
+        );
+        // Component names only: ordinary words containing
+        // a secret word stay readable.
+        for text in [
+            "https://x.test/?author=alice1234&layout=us1234",
+            "https://x.test/?country-code=US&page=2",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        let assertion = "PHNhbWxwOlJlc3BvbnNlPg==";
+        assert_eq!(
+            mask_sensitive_text(&format!("SAMLResponse={assertion}&RelayState=/")),
+            format!("SAMLResponse={MASK}&RelayState=/")
+        );
+    }
+
+    #[test]
+    fn webhook_bot_and_long_prefix_credentials_mask() {
+        assert_eq!(
+            mask_sensitive_text(
+                "post https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJ now"
+            ),
+            format!("post https://discord.com/api/webhooks/123456789012345678/{MASK} now")
+        );
+        // Built in pieces so the fixture itself is not a
+        // push-protection secret in the source.
+        let slack = format!(
+            "post https://hooks.slack.com/services/T01234567/B01234567/{} now",
+            "abcdefghijklmnopqrstuvwx"
+        );
+        assert_eq!(
+            mask_sensitive_text(&slack),
+            format!("post https://hooks.slack.com/services/T01234567/B01234567/{MASK} now")
+        );
+        let bot = "123456789:AAEabcdefghijklmnopqrstuvwxyz01234";
+        assert_eq!(
+            mask_sensitive_text(&format!("bot {bot} end")),
+            format!("bot {MASK} end")
+        );
+        assert_eq!(
+            mask_sensitive_text(&format!("https://api.telegram.org/bot{bot}/getMe")),
+            format!("https://api.telegram.org/bot{MASK}/getMe")
+        );
+        // Full-length bodies only for colliding prefixes;
+        // short identifiers and public keys stay.
+        for key in [
+            "hf_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+            "npm_abcdefghijklmnopqrstuvwxyzABCDEFGHIJ",
+            "hvs.abcdefgh12345678",
+            "xprv9s21ZrQH143K3QTDL4LXw2FhH3M1234567890abcdefgh",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(&format!("use {key} now")),
+                format!("use {MASK} now"),
+                "{key}"
+            );
+        }
+        // Databricks token, in pieces for push protection.
+        let dapi = format!("dapi{}", "0123456789abcdef0123456789abcdef");
+        assert_eq!(
+            mask_sensitive_text(&format!("use {dapi} now")),
+            format!("use {MASK} now")
+        );
+        for text in [
+            "use hf_abcdefgh now",
+            "use npm_abcdefgh now",
+            "use xpub9s21ZrQH143K3QTDL4LXw2FhH3M1234567890abcdefgh now",
+            "time 12:AAEabcdefghijklmnopqrstuvwxyz01234 end",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn html_password_input_and_secret_attributes_mask() {
+        assert_eq!(
+            mask_sensitive_text("<input type=\"password\" value=\"hunter2secret\">"),
+            format!("<input type=\"password\" value=\"{MASK}\">")
+        );
+        assert_eq!(
+            mask_sensitive_text("<input id=\"password\" value=\"hunter2secret\">"),
+            format!("<input id=\"password\" value=\"{MASK}\">")
+        );
+        assert_eq!(
+            mask_sensitive_text("<div data-token=\"abcdefgh1234\">x</div>"),
+            format!("<div data-token=\"{MASK}\">x</div>")
+        );
+        // Label attributes and ordinary inputs stay.
+        for text in [
+            "<input type=\"text\" value=\"alice1234\">",
+            "<label for=\"password\">Password</label>",
+            "<div data-theme=\"darkmode\">x</div>",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
     }
 
     #[test]
