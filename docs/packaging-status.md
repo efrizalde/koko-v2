@@ -284,9 +284,35 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-65 audit at
-integration `d73ced7` (CI run 50757086124 success
-10/10; round 92 merged at `d73ced7` — docs64 `f433459`,
+fork-tests wired `5dfaffa`; round-66 audit at
+integration `22234bc` (CI run 50764847410 failed
+only the measure-idle D-state flake, fix pushed,
+re-verify pending;
+round 93 merged — docs65 `fd1e0d6`, tests77 `27ed320`
+(terminals subscribe-on-list landed: terminals found by
+`terminals.list` subscribe once, already-subscribed never
+re-asked, refused/disconnect/close clear + stale so the
+next list retries; stopped settles, exited never
+resurrected), testscore67 `0644ab2`
+(provider/payment/labelled-code privacy leaks);
+popover-host-placement `cc17b06` (`ebdf6fa`: model picker
+restored to 404px border-box, workspace-card
+`overflow="hidden"` dropped so picker/completion
+popovers paint unclipped over the title bar — the 322px
+cap and its y=331 reading superseded, clipping at the
+card top edge y=47 was the real divergence);
+idle-flake fix `22234bc` (retry idle sleeper sample on
+transient D state); CI run 50764847410 failed only the
+measure-idle D-state flake, fix pushed, re-verify
+pending (last green CI run 50757086124 success 10/10 at
+`d73ced7`); MVP run 50765089914 in progress at audit
+start, no result claimed;
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero);
+round 92 merged at `d73ced7` — docs64 `f433459`,
 tests76 `d46bd8e` (terminals failure surfacing landed:
 `terminals.create`/`input`/`subscribe` failures now
 toast, input line restored/named unsent, subscribe

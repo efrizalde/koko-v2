@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `d73ced7` (2026-12-21): M1–M4 done;
+Status at integration HEAD `22234bc` (2026-12-21): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,30 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50757086124 success, all 10 passing;
+round 93 merged — docs65 `fd1e0d6`, tests77 `27ed320`
+(terminals subscribe-on-list landed: terminals found by
+`terminals.list` subscribe once, already-subscribed never
+re-asked, refused/disconnect/close clear + stale so the
+next list retries; stopped settles, exited never
+resurrected), testscore67 `0644ab2`
+(provider/payment/labelled-code privacy leaks);
+popover-host-placement `cc17b06` (`ebdf6fa`: model picker
+restored to 404px border-box, workspace-card
+`overflow="hidden"` dropped so picker/completion
+popovers paint unclipped over the title bar — the 322px
+cap and its y=331 reading superseded, clipping at the
+card top edge y=47 was the real divergence);
+idle-flake fix `22234bc` (retry idle sleeper sample on
+transient D state); CI run 50764847410 failed only the
+measure-idle D-state flake, fix pushed, re-verify
+pending (last green CI run 50757086124 success 10/10 at
+`d73ced7`); MVP run 50765089914 in progress at audit
+start, no result claimed;
+transcript ~85.5% remains the largest parity gap;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test
+zero);
 round 92 merged at `d73ced7` — docs64 `f433459`,
 tests76 `d46bd8e` (terminals failure surfacing landed:
 `terminals.create`/`input`/`subscribe` failures now

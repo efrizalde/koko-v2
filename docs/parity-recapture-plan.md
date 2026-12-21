@@ -626,7 +626,30 @@ gap), composer 93.45% / 93.57%, model-picker
 re-captured; device test still zero, single-file
 `koko.exe` and unsigned installer device-untested,
 not release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at `22234bc` (round 93
+merged — docs65 `fd1e0d6`, tests77 `27ed320`
+terminals subscribe-on-list landed: terminals found
+by `terminals.list` subscribe once, already-subscribed
+never re-asked, refused/disconnect/close clear +
+stale so the next list retries, stopped settles,
+exited never resurrected; testscore67 `0644ab2`
+provider/payment/labelled-code privacy leaks;
+popover-host-placement `cc17b06`/`ebdf6fa` model
+picker restored to 404px border-box and workspace-
+card clip dropped so popovers paint unclipped, 322px
+cap superseded; idle-flake fix `22234bc`; CI run
+50764847410 failed only the measure-idle D-state
+flake, fix pushed, re-verify pending, last green CI
+run 50757086124 success 10/10 at `d73ced7`; MVP run
+50765089914 in progress at audit start, no result
+claimed; latest seeded Geist numbers unchanged —
+sidebar 94.65% / 94.58%, transcript 85.48% / 85.40%
+(~85.5%, largest parity gap), composer 93.45% /
+93.57%, model-picker 90.45% / 91.34% light/dark, no
+parity claim, nothing re-captured; device test still
+zero, single-file `koko.exe` and unsigned installer
+device-untested, not release-ready; honest estimate
+~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been
