@@ -239,6 +239,8 @@ test "the model and permission pickers open"
   clock +1500 real
   clock data
   expect tree has "model-search"
+  expect layout "model-picker" top >= 0
+  expect layout "model-picker" height <= 322
   tap "composer-approval"
   clock +800 real
   clock data
