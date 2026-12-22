@@ -24,7 +24,14 @@
 //! now holds its own guard on its own tag, settled
 //! by its answer, failure, or disconnect; a
 //! different row still goes through and its settle
-//! re-enables nothing of theirs.
+//! re-enables nothing of theirs. The host-reported
+//! rows (notification access, app update, terminal
+//! command) set a busy flag the host report clears,
+//! but their arms never checked it either, and the
+//! app-update row never disabled; a second dispatch
+//! re-fired the host action. The Mixed "use on all
+//! machines" pick likewise sent a twin share, and
+//! an offline pick wedged its waiting line.
 
 use super::*;
 use koko_core::settings_model::SettingsTab;
@@ -493,5 +500,139 @@ fn offline_unguarded_presses_hold_no_busy_guard() {
         &[Value::str("gh")],
     );
     assert!(koko.settings_page.integrations_login_busy.is_empty());
+    assert!(store.staged_sockets().is_empty());
+}
+
+#[test]
+fn host_reported_rows_hold_busy_until_the_host_reports() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    press(&mut koko, &mut store, "notificationAccess", &[]);
+    assert!(koko.settings_page.notification_busy);
+    assert_eq!(koko.settings_page.toasts.len(), 1);
+    // Dismissed mid-flight, a second dispatch must not
+    // re-fire the host action or resurrect the toast.
+    press(
+        &mut koko,
+        &mut store,
+        "settingsToastDismiss",
+        &[Value::str("notification-test")],
+    );
+    press(&mut koko, &mut store, "notificationAccess", &[]);
+    assert!(koko.settings_page.notification_busy);
+    assert!(koko.settings_page.toasts.is_empty());
+    // The host report settles the guard; a fresh press
+    // goes through again.
+    press(
+        &mut koko,
+        &mut store,
+        "settingsNotificationStatus",
+        &[Value::str("granted")],
+    );
+    assert!(!koko.settings_page.notification_busy);
+    press(&mut koko, &mut store, "notificationAccess", &[]);
+    assert!(koko.settings_page.notification_busy);
+    assert_eq!(koko.settings_page.toasts.len(), 1);
+    // Check and run share one busy slot: neither
+    // re-fires while the other is in flight.
+    press(&mut koko, &mut store, "appUpdateCheck", &[]);
+    press(&mut koko, &mut store, "appUpdateRun", &[]);
+    press(&mut koko, &mut store, "appUpdateCheck", &[]);
+    assert!(koko.settings_page.app_update_busy);
+    press(
+        &mut koko,
+        &mut store,
+        "settingsAppUpdate",
+        &[Value::str("up to date")],
+    );
+    assert!(!koko.settings_page.app_update_busy);
+    press(&mut koko, &mut store, "appUpdateRun", &[]);
+    assert!(koko.settings_page.app_update_busy);
+    // Install, uninstall, and remove-other likewise.
+    press(&mut koko, &mut store, "cliInstall", &[]);
+    press(&mut koko, &mut store, "cliUninstall", &[]);
+    press(&mut koko, &mut store, "cliRemoveOther", &[]);
+    assert!(koko.settings_page.cli_busy);
+    press(
+        &mut koko,
+        &mut store,
+        "settingsCli",
+        &[Value::str("installed")],
+    );
+    assert!(!koko.settings_page.cli_busy);
+    press(&mut koko, &mut store, "cliUninstall", &[]);
+    assert!(koko.settings_page.cli_busy);
+}
+
+fn mixed_field(path: &str) -> koko_core::settings_model::NetworkField {
+    koko_core::settings_model::NetworkField {
+        path: path.to_string(),
+        values: vec![koko_core::settings_model::NetworkFieldValue {
+            machine_id: "m1".to_string(),
+            machine_name: "Box".to_string(),
+            is_self: true,
+            value: Some(json!(30)),
+        }],
+        pending_machines: Vec::new(),
+    }
+}
+
+#[test]
+fn mixed_use_share_sends_once_until_it_settles() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.network_fields = vec![
+        mixed_field("background.session_idle_minutes"),
+        mixed_field("background.max_parallel"),
+    ];
+    let pick = |koko: &mut Koko, store: &mut Store, path: &str| {
+        press(
+            koko,
+            store,
+            "settingsMixedUse",
+            &[Value::str(path), Value::Number(0.0)],
+        );
+    };
+    pick(&mut koko, &mut store, "background.session_idle_minutes");
+    pick(&mut koko, &mut store, "background.session_idle_minutes");
+    assert_eq!(
+        staged_count(&store, "settings.share"),
+        1,
+        "second pick sends no twin share"
+    );
+    // A different field still goes through.
+    pick(&mut koko, &mut store, "background.max_parallel");
+    assert_eq!(staged_count(&store, "settings.share"), 2);
+    // The share answer settles the waiting lines; a
+    // fresh pick sends again.
+    koko.settings_surface_event(&mut store, "settings.share#2", &json!({}));
+    assert!(koko.settings_page.share_waiting.is_empty());
+    pick(&mut koko, &mut store, "background.session_idle_minutes");
+    assert_eq!(staged_count(&store, "settings.share"), 3);
+    // Its failure settles it too, with the toast.
+    koko.settings_surface_failed(&mut store, "settings.share#3", "boom");
+    assert!(koko.settings_page.share_waiting.is_empty());
+    pick(&mut koko, &mut store, "background.session_idle_minutes");
+    assert_eq!(staged_count(&store, "settings.share"), 4);
+}
+
+#[test]
+fn offline_mixed_use_holds_no_waiting_line() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.settings_page.network_fields = vec![mixed_field("background.session_idle_minutes")];
+    press(
+        &mut koko,
+        &mut store,
+        "settingsMixedUse",
+        &[
+            Value::str("background.session_idle_minutes"),
+            Value::Number(0.0),
+        ],
+    );
+    assert!(
+        koko.settings_page.share_waiting.is_empty(),
+        "a dropped share must not wedge its waiting line"
+    );
     assert!(store.staged_sockets().is_empty());
 }

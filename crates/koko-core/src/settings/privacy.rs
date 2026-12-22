@@ -10342,6 +10342,28 @@ fn literal_flag_ranges(
     }
 }
 
+/// The inner range of a prefixed argument
+/// (`--inject=x=…`, `-p:x=…`) whether the
+/// whole argument or only its value is
+/// shell-quoted (`'--inject=x=…'` and
+/// `--inject='x=…'` name the same value).
+fn arg_prefixed_range(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+) -> (usize, usize) {
+    let raw = &segment[span.0 - at..span.1 - at];
+    let quoted =
+        raw.starts_with(['"', '\'']) || (raw.starts_with('$') && raw[1..].starts_with(['"', '\'']));
+    if quoted {
+        let inner = arg_inner_range(segment, at, span, 0);
+        ((inner.0 + prefix).min(inner.1), inner.1)
+    } else {
+        arg_inner_range(segment, at, span, prefix)
+    }
+}
+
 /// Mask one conditional-define value: the
 /// literal a template, macro, or stylesheet
 /// prints when it references the name. A
@@ -10697,6 +10719,304 @@ fn mask_jsonnet_expr_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange
         };
     }
     ranges.len() > before
+}
+
+/// The interpolation spans (markers
+/// included) in a string literal's
+/// content: cue `\(…)`, dhall `${…}`, a
+/// raw cue `\##(…)`. An escaped marker
+/// (dhall multiline `''${`) is literal
+/// text, not an interpolation.
+fn interpolation_spans(
+    content: &str,
+    open: &str,
+    close: char,
+    escape: Option<&str>,
+) -> Vec<(usize, usize)> {
+    let open_char = open.chars().last().unwrap_or(close);
+    let mut spans = Vec::new();
+    let mut i = 0;
+    while i < content.len() {
+        if let Some(escape) = escape
+            && content[i..].starts_with(escape)
+            && content[i + escape.len()..].starts_with(open)
+        {
+            i += escape.len() + open.len();
+            continue;
+        }
+        if content[i..].starts_with(open) {
+            let mut depth = 1usize;
+            let mut j = i + open.len();
+            while j < content.len() && depth > 0 {
+                let c = content[j..].chars().next().unwrap_or(' ');
+                if c == open_char {
+                    depth += 1;
+                } else if c == close {
+                    depth -= 1;
+                }
+                j += c.len_utf8();
+            }
+            spans.push((i, j));
+            i = j;
+            continue;
+        }
+        i += content[i..].chars().next().map_or(1, char::len_utf8);
+    }
+    spans
+}
+
+/// Mask a string literal's content: whole
+/// when it prints as-is, or its literal
+/// runs beside an interpolation (a short
+/// label like `pw: \(x)` stays), with the
+/// interpolated expression scanned for
+/// literals of its own.
+fn mask_config_literal(
+    content: &str,
+    at: usize,
+    open: &str,
+    close: char,
+    escape: Option<&str>,
+    dhall: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let spans = interpolation_spans(content, open, close, escape);
+    if spans.is_empty() {
+        let before = ranges.len();
+        mask_printed_literal(content, at, ranges);
+        return ranges.len() > before;
+    }
+    let before = ranges.len();
+    let mut start = 0;
+    for (span_start, span_end) in &spans {
+        let run = &content[start..*span_start];
+        if run.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+            mask_printed_literal(run, at + start, ranges);
+        }
+        let inner = &content[span_start + open.len()..span_end.saturating_sub(1)];
+        mask_config_expr_text(inner, at + span_start + open.len(), ranges, dhall);
+        start = *span_end;
+    }
+    let run = &content[start..];
+    if run.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+        mask_printed_literal(run, at + start, ranges);
+    }
+    ranges.len() > before
+}
+
+/// Mask the string literals of a cue or
+/// dhall expression: the evaluated value
+/// prints, so a literal (a field name
+/// included) is the secret. An import
+/// path, an `env:`/file locator, and a
+/// bare identifier name where the value
+/// lives and stay, as does a comment.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
+fn mask_config_expr_text(
+    text: &str,
+    at: usize,
+    ranges: &mut Vec<SensitiveRange>,
+    dhall: bool,
+) -> bool {
+    let bytes = text.as_bytes();
+    let before = ranges.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        // A comment prints nothing.
+        if (!dhall && text[i..].starts_with("//")) || (dhall && text[i..].starts_with("--")) {
+            i = text[i..].find('\n').map_or(text.len(), |found| i + found);
+            continue;
+        }
+        if dhall && text[i..].starts_with("{-") {
+            i = text[i + 2..]
+                .find("-}")
+                .map_or(text.len(), |found| i + 2 + found + 2);
+            continue;
+        }
+        // A dhall multiline text literal
+        // (`''…''`, with `'''` and `''${`
+        // escapes) prints its content.
+        if dhall && text[i..].starts_with("''") {
+            let mut j = i + 2;
+            let mut close = text.len();
+            while j < text.len() {
+                if text[j..].starts_with("''${") {
+                    j += 4;
+                } else if text[j..].starts_with("'''") {
+                    j += 3;
+                } else if text[j..].starts_with("''") {
+                    close = j;
+                    break;
+                } else {
+                    j += text[j..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            mask_config_literal(
+                &text[i + 2..close],
+                at + i + 2,
+                "${",
+                '}',
+                Some("''"),
+                dhall,
+                ranges,
+            );
+            i = (close + 2).min(text.len());
+            continue;
+        }
+        // A raw cue string (`#"…"#`) prints
+        // its content; its interpolation
+        // marker carries the same hashes.
+        if !dhall && bytes[i] == b'#' {
+            let hashes = text[i..].chars().take_while(|c| *c == '#').count();
+            let quote_at = i + hashes;
+            if matches!(bytes.get(quote_at), Some(b'"' | b'\'')) {
+                let quote = bytes[quote_at] as char;
+                let closing = format!("{quote}{}", "#".repeat(hashes));
+                let content_start = quote_at + 1;
+                let close = text[content_start..]
+                    .find(&closing)
+                    .map_or(text.len(), |found| content_start + found);
+                let open = format!("\\{}\\(", "#".repeat(hashes));
+                mask_config_literal(
+                    &text[content_start..close],
+                    at + content_start,
+                    &open,
+                    ')',
+                    None,
+                    dhall,
+                    ranges,
+                );
+                i = (close + closing.len()).min(text.len());
+                continue;
+            }
+        }
+        // A shell-escaped quote (`\"…\"`
+        // inside a double-quoted argument)
+        // delimits the same literal.
+        let escaped = bytes[i] == b'\\'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|next| matches!(next, b'"' | b'\''));
+        let quote_at = if escaped { i + 1 } else { i };
+        let Some(&quote) = bytes.get(quote_at) else {
+            break;
+        };
+        if quote != b'"' && (dhall || quote != b'\'') {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        // A cue multiline string is
+        // triple-quoted.
+        let triple = !dhall
+            && bytes.get(quote_at + 1) == Some(&quote)
+            && bytes.get(quote_at + 2) == Some(&quote);
+        let content_start = quote_at + if triple { 3 } else { 1 };
+        let open = if dhall { "${" } else { "\\(" };
+        let close_char = if dhall { '}' } else { ')' };
+        let mut j = content_start;
+        let mut content_end = text.len();
+        while j < text.len() {
+            if text[j..].starts_with(open) {
+                // An interpolated expression
+                // may hold a quote of its own;
+                // it does not close the literal.
+                let spans = interpolation_spans(&text[j..], open, close_char, None);
+                j += spans.first().map_or(text.len() - j, |span| span.1);
+            } else if triple
+                && bytes[j] == quote
+                && bytes.get(j + 1) == Some(&quote)
+                && bytes.get(j + 2) == Some(&quote)
+            {
+                content_end = j;
+                j += 3;
+                break;
+            } else if !triple && escaped && bytes[j] == b'\\' && bytes.get(j + 1) == Some(&quote) {
+                content_end = j;
+                j += 2;
+                break;
+            } else if !triple && bytes[j] == b'\\' {
+                j += 2;
+            } else if !triple && bytes[j] == quote {
+                content_end = j;
+                j += 1;
+                break;
+            } else {
+                j += text[j..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        // The word before the literal: a cue
+        // import path is a locator.
+        let preceding = text[..i].trim_end();
+        let word_start = preceding
+            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map_or(0, |found| found + 1);
+        if dhall || &preceding[word_start..] != "import" {
+            mask_config_literal(
+                &text[content_start..content_end],
+                at + content_start,
+                open,
+                close_char,
+                None,
+                dhall,
+                ranges,
+            );
+        }
+        i = j.max(i + 1);
+    }
+    ranges.len() > before
+}
+
+/// Mask a GNU make `--eval` snippet: an
+/// `$(info …)`/`$(warning …)`/`$(error …)`
+/// prints its literal runs, and an
+/// assignment value prints when a recipe
+/// references the name. An `include`
+/// path and a substitution locator stay.
+fn mask_make_eval_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let before = ranges.len();
+    for marker in ["$(info ", "$(warning ", "$(error ", "$(info\t"] {
+        let mut search = 0;
+        while let Some(found) = text[search..].find(marker) {
+            let start = search + found + marker.len();
+            let spans = interpolation_spans(&text[search + found..], "$(", ')', None);
+            let end = spans
+                .first()
+                .map_or(text.len(), |span| search + found + span.1 - 1);
+            mask_config_literal(
+                &text[start..end],
+                at + start,
+                "$(",
+                ')',
+                None,
+                false,
+                ranges,
+            );
+            search = end.max(start);
+        }
+    }
+    if ranges.len() > before {
+        return true;
+    }
+    for operator in [":=", "+=", "?=", "="] {
+        if let Some(found) = text.find(operator) {
+            let name = text[..found].trim();
+            if !name.is_empty()
+                && name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                return mask_define_value(
+                    &text[found + operator.len()..],
+                    at + found + operator.len(),
+                    ranges,
+                );
+            }
+        }
+    }
+    false
 }
 
 /// Whether the producer writes its output
@@ -11089,6 +11409,29 @@ fn small_producer_ranges(
             | "ansible-playbook"
             | "jsonnet"
             | "ytt"
+            | "cue"
+            | "dhall"
+            | "dhall-to-json"
+            | "dhall-to-yaml"
+            | "dhall-to-toml"
+            | "consul-template"
+            | "cmake"
+            | "make"
+            | "gmake"
+            | "meson"
+            | "bazel"
+            | "bazelisk"
+            | "gradle"
+            | "gradlew"
+            | "mvn"
+            | "mvnw"
+            | "ant"
+            | "just"
+            | "dotnet"
+            | "msbuild"
+            | "terraform"
+            | "tofu"
+            | "packer"
     ) {
         return false;
     }
@@ -11871,6 +12214,494 @@ fn small_producer_ranges(
                             inner.0,
                             ranges,
                         );
+                    }
+                }
+            }
+            return claimed;
+        }
+        "cue" => {
+            // An injected tag value prints
+            // when a tagged field is
+            // evaluated, and an `-e`
+            // expression prints its string
+            // literals; the tag name, file,
+            // and shorthand tag stay. A vet
+            // prints nothing, and output to
+            // a file never reaches the
+            // consumer.
+            let subcommand = words
+                .iter()
+                .find(|word| !word.starts_with('-'))
+                .map(String::as_str);
+            if subcommand == Some("vet") {
+                return true;
+            }
+            if !matches!(subcommand, Some("eval" | "export" | "def")) {
+                return false;
+            }
+            let outfile = words.iter().enumerate().any(|(index, word)| {
+                (word == "--outfile" && words.get(index + 1).is_some_and(|value| value != "-"))
+                    || (word.starts_with("--outfile=") && !word.ends_with("=-"))
+            });
+            if outfile || output_to_file(&words) {
+                return true;
+            }
+            let cutoff = words
+                .iter()
+                .position(|word| word == "--")
+                .unwrap_or(words.len());
+            let mut claimed = false;
+            for index in 0..cutoff {
+                if let Some((span, prefix)) =
+                    supplied_flag_span(&words, &args, index, &["-t", "--inject"])
+                {
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
+                    claimed |=
+                        mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                } else if words[index] == "-Tt" {
+                    // `-T` (inject vars) clustered
+                    // with the `-t` it modifies.
+                    if let Some(span) = args.get(index + 1) {
+                        claimed |= mask_define_assign(segment, at, *span, 0, ranges);
+                    }
+                } else if words[index].starts_with("-Tt") && words[index].len() > 3 {
+                    claimed |= mask_define_assign(segment, at, args[index], 3, ranges);
+                }
+                if let Some((span, prefix)) =
+                    supplied_flag_span(&words, &args, index, &["-e", "--expression"])
+                {
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
+                    claimed |= mask_config_expr_text(
+                        &segment[inner.0 - at..inner.1 - at],
+                        inner.0,
+                        ranges,
+                        false,
+                    );
+                }
+            }
+            return claimed;
+        }
+        "dhall" | "dhall-to-json" | "dhall-to-yaml" | "dhall-to-toml" => {
+            // The stdin expression is the
+            // value that prints, so its
+            // string literals mask; a
+            // `--file` path and an `env:`/
+            // file import name where the
+            // value lives. A type, hash, or
+            // directory-tree form prints no
+            // literal, and output to a file
+            // never reaches the consumer. A
+            // diff prints both expressions.
+            let subcommand = if cmd == "dhall" {
+                words
+                    .iter()
+                    .find(|word| !word.starts_with('-'))
+                    .map(String::as_str)
+            } else {
+                None
+            };
+            if subcommand == Some("diff") {
+                for (index, word) in words.iter().enumerate() {
+                    if word.starts_with('-') || word == "diff" {
+                        continue;
+                    }
+                    let inner = arg_inner_range(segment, at, args[index], 0);
+                    mask_config_expr_text(
+                        &segment[inner.0 - at..inner.1 - at],
+                        inner.0,
+                        ranges,
+                        true,
+                    );
+                }
+                return true;
+            }
+            let checked = matches!(subcommand, Some("format" | "lint" | "freeze"))
+                && words.iter().any(|word| word == "--check");
+            let no_print = checked
+                || matches!(
+                    subcommand,
+                    Some(
+                        "type"
+                            | "hash"
+                            | "version"
+                            | "repl"
+                            | "to-directory-tree"
+                            | "bash-completion-script"
+                            | "zsh-completion-script"
+                            | "fish-completion-script"
+                    )
+                )
+                || output_to_file(&words)
+                || words
+                    .iter()
+                    .any(|word| word == "--file" || word.starts_with("--file="));
+            if no_print {
+                return true;
+            }
+            if let Some(found) = rest.find("<<<")
+                && let Some(span) = shell_token_spans(&rest[found + 3..], base + found + 3).first()
+            {
+                let inner = arg_inner_range(segment, at, *span, 0);
+                mask_config_expr_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges, true);
+                return true;
+            }
+            return false;
+        }
+        "consul-template" => {
+            // A template file names where
+            // the rendered secret lives; the
+            // exec child, a template's
+            // post-render command, and an
+            // exec environment value are
+            // what can print a literal.
+            let mut claimed = false;
+            for index in 0..words.len() {
+                if let Some((span, prefix)) = supplied_flag_span(&words, &args, index, &["-exec"]) {
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
+                    let before = ranges.len();
+                    stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    claimed |= ranges.len() > before;
+                }
+                if let Some((span, prefix)) =
+                    supplied_flag_span(&words, &args, index, &["-exec-env-custom"])
+                {
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
+                    claimed |=
+                        mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                }
+                if let Some((span, prefix)) =
+                    supplied_flag_span(&words, &args, index, &["-template"])
+                {
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    // `in:out:command`; the paths
+                    // stay, the command prints.
+                    let mut parts = text.splitn(3, ':');
+                    let (Some(source), Some(_), Some(command)) =
+                        (parts.next(), parts.next(), parts.next())
+                    else {
+                        continue;
+                    };
+                    if source.len() == 1 {
+                        continue;
+                    }
+                    let command_at = inner.0 + (text.len() - command.len());
+                    let before = ranges.len();
+                    stdin_producer_ranges(command, command_at, ranges);
+                    claimed |= ranges.len() > before;
+                }
+            }
+            return claimed;
+        }
+        "cmake" | "make" | "gmake" | "meson" | "bazel" | "bazelisk" | "gradle" | "gradlew"
+        | "mvn" | "mvnw" | "ant" | "just" | "dotnet" | "msbuild" | "terraform" | "tofu"
+        | "packer" => {
+            // A build-tool define prints when
+            // the script, recipe, task, or
+            // plan references the name, the
+            // same supplied-literal shape as
+            // `awk -v`/`jq --arg`; the name
+            // and the script/project/target
+            // stay, as do a variable locator
+            // and a form that prints nothing
+            // (a listing, query, validate,
+            // configure, or help/version).
+            let cutoff = words
+                .iter()
+                .position(|word| word == "--")
+                .unwrap_or(words.len());
+            let known = |list: &[&str]| {
+                words[..cutoff]
+                    .iter()
+                    .find(|word| list.contains(&word.as_str()))
+                    .map(String::as_str)
+            };
+            let subcommand = words[..cutoff]
+                .iter()
+                .find(|word| !word.starts_with('-'))
+                .map(String::as_str);
+            let help_version = words[..cutoff].iter().any(|word| {
+                matches!(
+                    word.as_str(),
+                    "-h" | "--help" | "-help" | "--version" | "-version"
+                )
+            });
+            match cmd {
+                "cmake" => {
+                    // `cmake -E echo …` prints
+                    // its arguments.
+                    if let Some(echo) = words[..cutoff].iter().position(|word| word == "-E")
+                        && words.get(echo + 1).is_some_and(|word| word == "echo")
+                    {
+                        let mut claimed = false;
+                        for span in args.iter().take(cutoff).skip(echo + 2) {
+                            let inner = arg_inner_range(segment, at, *span, 0);
+                            let before = ranges.len();
+                            mask_printed_literal(
+                                &segment[inner.0 - at..inner.1 - at],
+                                inner.0,
+                                ranges,
+                            );
+                            claimed |= ranges.len() > before;
+                        }
+                        let _ = claimed;
+                        return true;
+                    }
+                    // A script (`-P`) or cache
+                    // listing (`-L`) prints the
+                    // define; a plain configure
+                    // only writes it to the cache.
+                    let prints = words[..cutoff].iter().any(|word| {
+                        word == "-P"
+                            || word.starts_with("-P/")
+                            || word.starts_with("-P.")
+                            || (word.starts_with("-L")
+                                && word[2..].chars().all(|c| matches!(c, 'A' | 'H')))
+                    });
+                    if !prints {
+                        return true;
+                    }
+                }
+                "make" | "gmake" => {
+                    if help_version
+                        || words[..cutoff]
+                            .iter()
+                            .any(|word| matches!(word.as_str(), "-v" | "--version"))
+                    {
+                        return true;
+                    }
+                }
+                "meson" => match known(&[
+                    "setup",
+                    "configure",
+                    "compile",
+                    "test",
+                    "install",
+                    "introspect",
+                    "init",
+                    "wrap",
+                    "subprojects",
+                    "rewrite",
+                    "env2mfile",
+                    "devenv",
+                ]) {
+                    Some("setup" | "configure") => {}
+                    Some(_) => return true,
+                    None => return false,
+                },
+                "bazel" | "bazelisk" => match known(&[
+                    "build", "run", "test", "coverage", "aquery", "cquery", "query", "info",
+                    "version", "help", "clean", "shutdown", "fetch", "sync",
+                ]) {
+                    Some("build" | "run" | "test" | "coverage" | "aquery" | "cquery") => {}
+                    Some(_) => return true,
+                    None => return false,
+                },
+                "gradle" | "gradlew" => {
+                    if help_version
+                        || matches!(
+                            subcommand,
+                            Some("tasks" | "dependencies" | "projects" | "help")
+                        )
+                    {
+                        return true;
+                    }
+                }
+                "mvn" | "mvnw" => {
+                    if help_version
+                        || words[..cutoff]
+                            .iter()
+                            .any(|word| matches!(word.as_str(), "-v" | "--version"))
+                    {
+                        return true;
+                    }
+                }
+                "ant" => {
+                    if help_version
+                        || words[..cutoff]
+                            .iter()
+                            .any(|word| matches!(word.as_str(), "-projecthelp" | "-p"))
+                    {
+                        return true;
+                    }
+                }
+                "just" => {
+                    if words[..cutoff].iter().any(|word| {
+                        matches!(
+                            word.as_str(),
+                            "--list"
+                                | "-l"
+                                | "--summary"
+                                | "--dump"
+                                | "--help"
+                                | "-h"
+                                | "--version"
+                                | "-V"
+                        )
+                    }) {
+                        return true;
+                    }
+                }
+                "dotnet" => match known(&["build", "publish", "run", "test", "pack", "restore"]) {
+                    Some(_) => {}
+                    None => {
+                        return words[..cutoff].iter().any(|word| {
+                            matches!(word.as_str(), "--info" | "--version" | "--help" | "-h")
+                        });
+                    }
+                },
+                "msbuild" => {
+                    if help_version {
+                        return true;
+                    }
+                }
+                "terraform" | "tofu" => match known(&[
+                    "plan",
+                    "apply",
+                    "destroy",
+                    "console",
+                    "validate",
+                    "fmt",
+                    "version",
+                    "init",
+                    "providers",
+                    "workspace",
+                    "state",
+                    "output",
+                    "refresh",
+                    "import",
+                ]) {
+                    Some("plan" | "apply" | "destroy" | "console") => {}
+                    Some(_) => return true,
+                    None => return false,
+                },
+                "packer" => match known(&[
+                    "build", "inspect", "console", "validate", "version", "fmt", "init", "plugins",
+                ]) {
+                    Some("build" | "inspect" | "console") => {}
+                    Some(_) => return true,
+                    None => return false,
+                },
+                _ => {}
+            }
+            let mut claimed = false;
+            let flag_groups: &[&[&str]] = match cmd {
+                "cmake" | "meson" | "mvn" | "mvnw" | "ant" => &[&["-D"]],
+                "bazel" | "bazelisk" => &[&["--define", "--action_env", "--test_env"]],
+                "gradle" | "gradlew" => &[&["-P", "--project-prop", "-D", "--system-prop"]],
+                "terraform" | "tofu" | "packer" => &[&["-var"]],
+                _ => &[],
+            };
+            // A cmake define must precede
+            // the `-P` script it feeds.
+            let limit = if cmd == "cmake" {
+                words[..cutoff]
+                    .iter()
+                    .position(|word| word == "-P")
+                    .unwrap_or(cutoff)
+            } else {
+                cutoff
+            };
+            for index in 0..limit {
+                for flags in flag_groups {
+                    if let Some((span, prefix)) = supplied_flag_span(&words, &args, index, flags) {
+                        let inner = arg_prefixed_range(segment, at, span, prefix);
+                        claimed |=
+                            mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    }
+                }
+            }
+            if matches!(cmd, "make" | "gmake" | "just") {
+                // A command-line variable
+                // assignment (`make x=… target`,
+                // `just x=… recipe`) prints
+                // when the recipe echoes it; a
+                // flag value is a path, not an
+                // assignment.
+                let mut index = 0;
+                while index < cutoff {
+                    let word = &words[index];
+                    if matches!(
+                        word.as_str(),
+                        "-f" | "--file"
+                            | "--justfile"
+                            | "-C"
+                            | "--directory"
+                            | "-d"
+                            | "--working-directory"
+                            | "-I"
+                            | "--include-dir"
+                            | "-o"
+                            | "--old-file"
+                            | "-W"
+                            | "--what-if"
+                    ) {
+                        index += 2;
+                        continue;
+                    }
+                    if cmd == "just" && (word == "--set" || word.starts_with("--set=")) {
+                        // `--set name value`: the
+                        // value prints like an
+                        // assignment's.
+                        let value_index = if word == "--set" {
+                            index + 2
+                        } else {
+                            index + 1
+                        };
+                        if let Some(span) = args.get(value_index) {
+                            let inner = arg_inner_range(segment, at, *span, 0);
+                            claimed |= mask_define_value(
+                                &segment[inner.0 - at..inner.1 - at],
+                                inner.0,
+                                ranges,
+                            );
+                        }
+                        index = value_index + 1;
+                        continue;
+                    }
+                    if matches!(cmd, "make" | "gmake")
+                        && let Some((span, prefix)) =
+                            supplied_flag_span(&words, &args, index, &["--eval"])
+                    {
+                        let inner = arg_prefixed_range(segment, at, span, prefix);
+                        claimed |= mask_make_eval_text(
+                            &segment[inner.0 - at..inner.1 - at],
+                            inner.0,
+                            ranges,
+                        );
+                    }
+                    if !word.starts_with('-') {
+                        let inner = arg_inner_range(segment, at, args[index], 0);
+                        claimed |=
+                            mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    }
+                    index += 1;
+                }
+            }
+            if matches!(cmd, "dotnet" | "msbuild") {
+                // An MSBuild property
+                // (`-p:x=…`, `/p:x=…;y=…`)
+                // prints when a target
+                // references it.
+                for index in 0..cutoff {
+                    for prefix in [
+                        "-p:",
+                        "--property:",
+                        "-property:",
+                        "/p:",
+                        "/property:",
+                        "-p=",
+                        "--property=",
+                    ] {
+                        if words[index].starts_with(prefix) {
+                            let inner = arg_prefixed_range(segment, at, args[index], prefix.len());
+                            let text = &segment[inner.0 - at..inner.1 - at];
+                            let mut part_start = 0;
+                            for part in text.split(';') {
+                                claimed |= mask_define_text(part, inner.0 + part_start, ranges);
+                                part_start += part.len() + 1;
+                            }
+                        }
                     }
                 }
             }
@@ -13367,6 +14198,29 @@ fn producer_word(cmd: &str) -> bool {
             | "ansible-playbook"
             | "jsonnet"
             | "ytt"
+            | "cue"
+            | "dhall"
+            | "dhall-to-json"
+            | "dhall-to-yaml"
+            | "dhall-to-toml"
+            | "consul-template"
+            | "cmake"
+            | "make"
+            | "gmake"
+            | "meson"
+            | "bazel"
+            | "bazelisk"
+            | "gradle"
+            | "gradlew"
+            | "mvn"
+            | "mvnw"
+            | "ant"
+            | "just"
+            | "dotnet"
+            | "msbuild"
+            | "terraform"
+            | "tofu"
+            | "packer"
             | "script"
     ) || producer_kind(cmd).is_some()
 }
@@ -24795,6 +25649,196 @@ mod tests {
             "token_command: jsonnet -e x",
             "token_command: jsonnet -e '\"hunter2secret\"' -o /etc/out.json",
             "token_command: jsonnet -e '\"hunter2secret\"' --output-file=/etc/out.json",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn config_language_producer_forms_mask() {
+        // A cue injected tag value prints
+        // when a tagged field is
+        // evaluated, an `-e` expression
+        // prints its string literals, a
+        // dhall stdin expression prints
+        // its literals, and a
+        // consul-template exec/template
+        // command prints what it prints.
+        // The tag name, file, template,
+        // and variable locator stay, as
+        // do forms that print nothing (a
+        // vet, type, hash, or output to
+        // a file).
+        for text in [
+            "token_command: cue eval -t x=hunter2secret /etc/c.cue",
+            "token_command: cue export --inject x=hunter2secret /etc/c.cue",
+            "token_command: cue export --inject=x=hunter2secret /etc/c.cue",
+            "token_command: cue export '--inject=x=hunter2secret' /etc/c.cue",
+            "token_command: cue eval -tx=hunter2secret /etc/c.cue",
+            "token_command: cue def -t x=hunter2secret /etc/c.cue",
+            "token_command: cue eval -Tt x=hunter2secret /etc/c.cue",
+            "token_command: cue eval -Ttx=hunter2secret /etc/c.cue",
+            "token_command: cue eval -e '\"hunter2secret\"' /etc/c.cue",
+            "token_command: cue export --expression '\"hunter2secret\"' /etc/c.cue",
+            "token_command: cue eval -e '{x: \"hunter2secret\"}' /etc/c.cue",
+            "token_command: cue eval -t x=hunter2secret <<< 'x: string @tag(x)'",
+            "token_command: dhall <<< '\"hunter2secret\"'",
+            "token_command: dhall text <<< '\"hunter2secret\"'",
+            "token_command: dhall-to-json <<< '{ x = \"hunter2secret\" }'",
+            "token_command: dhall-to-yaml <<< '{ x = \"hunter2secret\" }'",
+            "token_command: dhall <<< 'let x = \"hunter2secret\" in x'",
+            "token_command: consul-template -template /etc/in.ctmpl:/etc/out -exec 'echo hunter2secret'",
+            "token_command: consul-template -exec='echo hunter2secret' -template /etc/in.ctmpl:/etc/out",
+            "token_command: consul-template -template '/etc/in.ctmpl:/etc/out:echo hunter2secret' -once",
+            "token_command: consul-template -template /etc/in.ctmpl:/etc/out -exec-env-custom x=hunter2secret",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // A dhall diff prints both
+        // expressions; each value masks.
+        let text = "token_command: dhall diff '\"hunter2secret\"' '\"othervalue\"'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("othervalue", MASK)
+        );
+        // Literal runs beside an
+        // interpolation print with it; the
+        // interpolated name stays. A raw
+        // cue string and a dhall multiline
+        // text print their content.
+        for text in [
+            "token_command: cue eval -e '\"prefix \\(x) hunter2secret\"' /etc/c.cue",
+            "token_command: dhall <<< '\"prefix ${x} hunter2secret\"'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("prefix", MASK).replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: cue eval -e '#\"hunter2secret\"#' /etc/c.cue",
+            "token_command: dhall <<< \"''hunter2secret''\"",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "build_command: cue eval -t x=hunter2secret /etc/c.cue",
+            "token_command: cue vet -t x=hunter2secret /etc/c.cue",
+            "token_command: cue eval -t hunter2secret /etc/c.cue",
+            "token_command: cue eval -t x=$PW /etc/c.cue",
+            "token_command: cue eval -t x=username=alice /etc/c.cue",
+            "token_command: cue eval -t x=hunter2secret -o /etc/out.json /etc/c.cue",
+            "token_command: cue export -t x=hunter2secret --outfile=/etc/out.json /etc/c.cue",
+            "token_command: cue eval -e x /etc/c.cue",
+            "token_command: dhall --file /etc/x.dhall",
+            "token_command: dhall type <<< '\"hunter2secret\"'",
+            "token_command: dhall hash <<< '\"hunter2secret\"'",
+            "token_command: dhall --output /etc/out <<< '\"hunter2secret\"'",
+            "token_command: dhall-to-json --file /etc/x.dhall",
+            "token_command: dhall <<< 'env:PW'",
+            "token_command: consul-template -template /etc/hunter2secret.ctmpl:/etc/out -once -dry",
+            "token_command: consul-template -exec '/bin/my-server -config /etc/server.conf' -template /etc/in.ctmpl:/etc/out",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn build_tool_define_producer_forms_mask() {
+        // A build-tool define prints when
+        // the script, recipe, task, or
+        // plan references the name, the
+        // same supplied-literal shape as
+        // `awk -v`/`jq --arg`: cmake,
+        // make, meson, bazel, gradle,
+        // maven, ant, just, dotnet/
+        // msbuild, terraform, and packer.
+        // The name and the script/
+        // project/target stay, as do a
+        // variable locator and a form
+        // that prints nothing (a listing,
+        // query, validate, configure, or
+        // help/version).
+        for text in [
+            "token_command: cmake -Dx=hunter2secret -P /etc/script.cmake",
+            "token_command: cmake -D x=hunter2secret -P /etc/script.cmake",
+            "token_command: cmake -Dx:STRING=hunter2secret -P /etc/script.cmake",
+            "token_command: cmake -S /etc/src -B /etc/build -L -Dx=hunter2secret",
+            "token_command: cmake -E echo hunter2secret",
+            "token_command: make x=hunter2secret print",
+            "token_command: make -f /etc/Makefile x=hunter2secret print",
+            "token_command: make --eval 'x := hunter2secret' print",
+            "token_command: make --eval '$(info hunter2secret)' print",
+            "make x=hunter2secret print | sudo -S ls",
+            "token_command: meson setup /etc/build -Dx=hunter2secret",
+            "token_command: meson configure /etc/build -D x=hunter2secret",
+            "token_command: bazel build //app --define x=hunter2secret",
+            "token_command: bazel run //app --define=x=hunter2secret",
+            "token_command: bazel test //app --test_env=x=hunter2secret",
+            "token_command: bazel build //app --action_env x=hunter2secret",
+            "token_command: gradle printPw -Px=hunter2secret",
+            "token_command: gradle printPw --project-prop x=hunter2secret",
+            "token_command: gradle printPw -Dx=hunter2secret",
+            "token_command: mvn help:evaluate -Dx=hunter2secret",
+            "token_command: ant print -Dx=hunter2secret",
+            "token_command: just x=hunter2secret print",
+            "token_command: just --set x hunter2secret print",
+            "token_command: dotnet build -p:x=hunter2secret",
+            "token_command: dotnet publish --property:x=hunter2secret",
+            "token_command: msbuild /p:x=hunter2secret /etc/app.proj",
+            "token_command: terraform plan -var x=hunter2secret",
+            "token_command: tofu apply -var=x=hunter2secret",
+            "token_command: packer build -var x=hunter2secret /etc/t.pkr.hcl",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // An msbuild property list carries
+        // several defines; each value
+        // masks. Literal runs beside a
+        // make `$(info …)` expansion print
+        // with it; the expansion stays.
+        let text = "token_command: msbuild '/p:x=hunter2secret;y=othervalue' /etc/app.proj";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("othervalue", MASK)
+        );
+        let text = "token_command: make --eval '$(info prefix $(PW) hunter2secret)' print";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("prefix", MASK).replace("hunter2secret", MASK)
+        );
+        for text in [
+            "build_command: make x=hunter2secret print",
+            "token_command: cmake -S /etc/src -B /etc/build -Dx=hunter2secret",
+            "token_command: make x=$PW print",
+            "token_command: make x=username=alice print",
+            "token_command: meson setup /etc/build -Dx=$PW",
+            "token_command: bazel query //app --define x=hunter2secret",
+            "token_command: bazel run //app -- --define x=hunter2secret",
+            "token_command: gradle tasks -Px=hunter2secret",
+            "token_command: mvn --help -Dx=hunter2secret",
+            "token_command: ant -projecthelp -Dx=hunter2secret",
+            "token_command: just x=hunter2secret --list",
+            "token_command: dotnet --info -p:x=hunter2secret",
+            "token_command: dotnet build -p:x=$PW",
+            "token_command: terraform validate -var x=hunter2secret",
+            "token_command: terraform plan -var-file=/etc/hunter2secret.tfvars",
+            "token_command: packer validate -var x=hunter2secret /etc/t.pkr.hcl",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }

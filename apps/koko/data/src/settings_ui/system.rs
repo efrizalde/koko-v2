@@ -209,6 +209,7 @@ impl SettingsUi {
         } else {
             self.app_update_status.clone()
         };
+        app.disabled = self.app_update_busy;
         app.test_id = "about-update".to_string();
         let mut track = SettingsRow::new("about-update-track", "about-update-track", "Update track", "segmented")
             .desc("Dev gets new features first and may have rough edges. Stable gets them once they have settled.")
