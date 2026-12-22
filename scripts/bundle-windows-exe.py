@@ -232,20 +232,40 @@ def check_pe(data: bytes, label: str, path: Path,
         fail("section table outside file")
     have_raw = False
     entry_ok = want_dll and entry_rva == 0
+    raw_ranges: list[tuple[int, int]] = []
+    va_ranges: list[tuple[int, int]] = []
     for i in range(sections):
         vsize, va, raw_size, raw_ptr = struct.unpack_from(
             "<IIII", data, table + i * 40 + 8)
         (sec_chars,) = struct.unpack_from(
             "<I", data, table + i * 40 + 36)
-        if raw_size and table + sections * 40 <= raw_ptr \
-                and raw_ptr + raw_size <= len(data):
+        # Every section is mapped, not just the entry one:
+        # a sibling section past EOF, raw/virtual ranges
+        # overlapping, or a section over the header page
+        # bundled beside one good .text (see the verifier).
+        span = max(vsize, raw_size)
+        if raw_size:
+            if raw_ptr < table + sections * 40 \
+                    or raw_ptr + raw_size > len(data):
+                fail("section data outside file")
             have_raw = True
-            # Entry point in raw bytes of an executable
-            # section (a dll may have entry 0; a host may not).
-            if va <= entry_rva < va + max(vsize, raw_size) \
-                    and entry_rva - va < raw_size \
-                    and sec_chars & 0x20000000:
-                entry_ok = True
+            if any(raw_ptr < end and start < raw_ptr + raw_size
+                   for start, end in raw_ranges):
+                fail("overlapping section data")
+            raw_ranges.append((raw_ptr, raw_ptr + raw_size))
+        if span:
+            if va == 0 or va + span > 0x100000000:
+                fail("bad section virtual range")
+            if any(va < end and start < va + span
+                   for start, end in va_ranges):
+                fail("overlapping section virtual range")
+            va_ranges.append((va, va + span))
+        # Entry point in raw bytes of an executable
+        # section (a dll may have entry 0; a host may not).
+        if raw_size and va <= entry_rva < va + span \
+                and entry_rva - va < raw_size \
+                and sec_chars & 0x20000000:
+            entry_ok = True
     if not have_raw:
         fail("no section data in file")
     if not entry_ok:

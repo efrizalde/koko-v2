@@ -436,33 +436,64 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   if [ "$table_end" -gt "$size" ]; then
     return 1
   fi
+  # Every section is mapped, not just the one carrying the
+  # entry point: a sibling section whose raw data lies past
+  # EOF (or over the headers), raw ranges claiming the same
+  # file bytes twice, or virtual ranges overlapping each
+  # other (or the header page at RVA 0) passed beside one
+  # good .text while the loader refuses the image.
+  local raw_ranges="" va_ranges="" range
   i=0
   while [ "$i" -lt "$sections" ]; do
     sec=$(dd if="$1" bs=1 skip=$((base + table_start + i * 40)) \
       count=40 2>/dev/null | od -An -tx1 | tr -d ' \n')
-    if [ "${#sec}" -eq 80 ]; then
-      vsize=$(hex_u32le "$sec" 8)
-      va=$(hex_u32le "$sec" 12)
-      raw_size=$(hex_u32le "$sec" 16)
-      raw_ptr=$(hex_u32le "$sec" 20)
-      sec_chars=$(hex_u32le "$sec" 36)
-      if [ "$raw_size" -gt 0 ] && [ "$raw_ptr" -ge "$table_end" ] &&
-         [ $((raw_ptr + raw_size)) -le "$size" ]; then
-        have_raw=1
-        # The entry point must land in raw bytes of a section
-        # marked executable: entry RVA 0, or one pointing at
-        # headers/data/a non-executable section, starts
-        # nowhere the loader can run. A dll may have no
-        # DllMain (entry 0); an exe may not.
-        span=$vsize
-        [ "$raw_size" -gt "$span" ] && span=$raw_size
-        if [ "$entry_rva" -ge "$va" ] &&
-           [ "$entry_rva" -lt $((va + span)) ] &&
-           [ $((entry_rva - va)) -lt "$raw_size" ] &&
-           [ $((sec_chars & 536870912)) -ne 0 ]; then
-          entry_ok=1
-        fi
+    if [ "${#sec}" -ne 80 ]; then
+      return 1
+    fi
+    vsize=$(hex_u32le "$sec" 8)
+    va=$(hex_u32le "$sec" 12)
+    raw_size=$(hex_u32le "$sec" 16)
+    raw_ptr=$(hex_u32le "$sec" 20)
+    sec_chars=$(hex_u32le "$sec" 36)
+    span=$vsize
+    [ "$raw_size" -gt "$span" ] && span=$raw_size
+    if [ "$raw_size" -gt 0 ]; then
+      if [ "$raw_ptr" -lt "$table_end" ] ||
+         [ $((raw_ptr + raw_size)) -gt "$size" ]; then
+        return 1
       fi
+      have_raw=1
+      for range in $raw_ranges; do
+        if [ "$raw_ptr" -lt "${range##*:}" ] &&
+           [ "${range%%:*}" -lt $((raw_ptr + raw_size)) ]; then
+          return 1
+        fi
+      done
+      raw_ranges="$raw_ranges $raw_ptr:$((raw_ptr + raw_size))"
+    fi
+    if [ "$span" -gt 0 ]; then
+      if [ "$va" -eq 0 ] || [ $((va + span)) -gt 4294967296 ]; then
+        return 1
+      fi
+      for range in $va_ranges; do
+        if [ "$va" -lt "${range##*:}" ] &&
+           [ "${range%%:*}" -lt $((va + span)) ]; then
+          return 1
+        fi
+      done
+      va_ranges="$va_ranges $va:$((va + span))"
+    fi
+    # The entry point must land in raw bytes of a section
+    # marked executable: entry RVA 0, or one pointing at
+    # headers/data/a non-executable section, starts
+    # nowhere the loader can run. A dll may have no
+    # DllMain (entry 0); an exe may not.
+    if [ "$raw_size" -gt 0 ] &&
+       [ "$entry_rva" -ge "$va" ] &&
+       [ "$entry_rva" -lt $((va + span)) ] &&
+       [ $((entry_rva - va)) -lt "$raw_size" ] &&
+       [ $((sec_chars & 536870912)) -ne 0 ]; then
+      entry_ok=1
     fi
     i=$((i + 1))
   done
@@ -2966,16 +2997,36 @@ if not 1 <= sections <= 96 or table + sections * 40 > len(data):
     sys.exit(1)
 overlay_at = 0
 rsrc = b""
+raw_ranges = []
+va_ranges = []
 for i in range(sections):
     at = table + i * 40
     name = data[at:at + 8].split(b"\0")[0]
-    raw_size, raw_ptr = struct.unpack_from("<II", data, at + 16)
+    vsize, va, raw_size, raw_ptr = struct.unpack_from(
+        "<IIII", data, at + 8)
+    # Every section is mapped (see the verifier's PE gate):
+    # a sibling section over the headers, or raw/virtual
+    # ranges overlapping, is not the installer Inno wrote
+    # however real the SetupID overlay behind it looks.
+    span = max(vsize, raw_size)
     if raw_size:
-        if raw_ptr + raw_size > len(data):
+        if raw_ptr < table + sections * 40 \
+                or raw_ptr + raw_size > len(data):
             sys.exit(1)
+        if any(raw_ptr < end and start < raw_ptr + raw_size
+               for start, end in raw_ranges):
+            sys.exit(1)
+        raw_ranges.append((raw_ptr, raw_ptr + raw_size))
         overlay_at = max(overlay_at, raw_ptr + raw_size)
         if name == b".rsrc":
             rsrc = data[raw_ptr:raw_ptr + raw_size]
+    if span:
+        if va == 0 or va + span > 0x100000000:
+            sys.exit(1)
+        if any(va < end and start < va + span
+               for start, end in va_ranges):
+            sys.exit(1)
+        va_ranges.append((va, va + span))
 # The installer wraps the whole single-file koko.exe
 # (lzma2/ultra64 solid, packaging/windows/koko.iss); the
 # appended setup data is megabytes, not a marker in the
