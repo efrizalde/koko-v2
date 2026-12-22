@@ -208,6 +208,8 @@ mod save_retry_tests;
 #[cfg(test)]
 mod settings_bogus_tests;
 #[cfg(test)]
+mod settings_busy_tests;
+#[cfg(test)]
 mod shell_bogus_tests;
 #[cfg(test)]
 mod shell_dock_tests;

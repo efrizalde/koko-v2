@@ -253,12 +253,18 @@ impl Koko {
                 // result type); the raw payload used to be
                 // stuffed into a row_status slot no row
                 // path ever matched.
-                self.surface_call_tagged(
-                    store,
-                    "settings.daemon_update.status",
-                    methods::daemon_update::STATUS,
-                    json!({}),
-                );
+                // A status ask while a check/run is in
+                // flight would supersede its answer and
+                // clear the busy slot under it,
+                // re-enabling the row mid-update.
+                if !self.settings_page.daemon_update_busy {
+                    self.surface_call_tagged(
+                        store,
+                        "settings.daemon_update.status",
+                        methods::daemon_update::STATUS,
+                        json!({}),
+                    );
+                }
             }
             SettingsTab::Integrations => {
                 let project = self.settings_integrations_project();
@@ -329,13 +335,22 @@ impl Koko {
                 self.surface_call_tagged(store, "settings.activity", "daemon.activity", json!({}));
             }
             SettingsTab::Storage => {
-                self.settings_page.storage_phase = StoragePhase::Loading;
-                self.surface_call_tagged(
-                    store,
-                    "settings.storage.stats",
-                    methods::storage::STATS,
-                    json!({}),
-                );
+                // Reopening the tab while a reclaim runs
+                // must not repaint the phase Loading or
+                // supersede the reclaim's answer: the
+                // stats answer would settle Ready
+                // mid-compaction and re-enable the
+                // reclaim row. The reclaim's own answer
+                // re-asks the sizes.
+                if self.settings_page.storage_phase != StoragePhase::Reclaiming {
+                    self.settings_page.storage_phase = StoragePhase::Loading;
+                    self.surface_call_tagged(
+                        store,
+                        "settings.storage.stats",
+                        methods::storage::STATS,
+                        json!({}),
+                    );
+                }
             }
             SettingsTab::About => {
                 self.surface_call_tagged(
@@ -344,12 +359,18 @@ impl Koko {
                     methods::daemon::INFO,
                     json!({}),
                 );
-                self.surface_call_tagged(
-                    store,
-                    "settings.daemon_update.status",
-                    methods::daemon_update::STATUS,
-                    json!({}),
-                );
+                // A status ask while a check/run is in
+                // flight would supersede its answer and
+                // clear the busy slot under it,
+                // re-enabling the row mid-update.
+                if !self.settings_page.daemon_update_busy {
+                    self.surface_call_tagged(
+                        store,
+                        "settings.daemon_update.status",
+                        methods::daemon_update::STATUS,
+                        json!({}),
+                    );
+                }
             }
             SettingsTab::Appearance | SettingsTab::Notifications => {}
         }

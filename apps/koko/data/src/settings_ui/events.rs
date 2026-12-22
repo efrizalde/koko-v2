@@ -604,6 +604,7 @@ impl Koko {
             }
             "settings.daemon_update.run" => {
                 self.settings_page.daemon_update_busy = false;
+                self.settings_page.daemon_update_running = false;
                 self.surface_call_tagged(
                     store,
                     "settings.daemon_update.status",
@@ -998,6 +999,7 @@ impl Koko {
             | "settings.daemon_update.check"
             | "settings.daemon_update.run" => {
                 self.settings_page.daemon_update_busy = false;
+                self.settings_page.daemon_update_running = false;
                 self.settings_page.daemon_update_problem = message.to_string();
             }
             "settings.network.status" | "settings.network.changed" => {

@@ -177,11 +177,22 @@ fn stale_codes_doctor_and_harness_answers_drop() {
     );
     assert_eq!(koko.settings_page.machine_code, "NEW");
 
+    // A second doctor press while busy sends no twin
+    // check; after its failure settles, a re-run drops
+    // the first run's late answer.
     settings(&mut koko, &mut store, "machineDoctor", &[]);
     settings(&mut koko, &mut store, "machineDoctor", &[]);
     koko.settings_surface_failed(&mut store, "settings.network.doctor#1", "boom");
+    assert!(!koko.settings_page.doctor_busy);
+    settings(&mut koko, &mut store, "machineDoctor", &[]);
     assert!(koko.settings_page.doctor_busy);
-    assert!(koko.settings_page.doctor_problem.is_empty());
+    koko.settings_surface_event(
+        &mut store,
+        "settings.network.doctor#1",
+        &json!({"checks": [{"id": "old"}]}),
+    );
+    assert!(koko.settings_page.doctor_busy);
+    assert!(koko.settings_page.doctor_results.is_empty());
     koko.settings_surface_event(
         &mut store,
         "settings.network.doctor#2",
@@ -190,9 +201,11 @@ fn stale_codes_doctor_and_harness_answers_drop() {
     assert!(!koko.settings_page.doctor_busy);
     assert_eq!(koko.settings_page.doctor_results.len(), 1);
 
-    // Harness runs supersede per agent: one agent's
-    // failure settles only its own busy row, and a re-run
-    // drops the first run's answer.
+    // Harness runs are per agent: one agent's failure
+    // settles only its own busy row. A second press for
+    // a busy agent sends no twin run (the row disables
+    // while busy); after its failure settles, a re-run
+    // drops the first run's late answer.
     settings(
         &mut koko,
         &mut store,
@@ -211,13 +224,28 @@ fn stale_codes_doctor_and_harness_answers_drop() {
         "harnessUpdate",
         &[Value::str("codex")],
     );
+    assert_eq!(koko.settings_page.harness_busy, ["codex", "claude-code"]);
     koko.settings_surface_failed(&mut store, "settings.harness_run:codex#1", "boom");
+    assert_eq!(koko.settings_page.harness_busy, ["claude-code"]);
+    settings(
+        &mut koko,
+        &mut store,
+        "harnessUpdate",
+        &[Value::str("codex")],
+    );
+    assert_eq!(koko.settings_page.harness_busy, ["claude-code", "codex"]);
+    koko.settings_surface_failed(&mut store, "settings.harness_run:claude-code#1", "boom");
+    assert_eq!(koko.settings_page.harness_busy, ["codex"]);
+    koko.settings_surface_event(
+        &mut store,
+        "settings.harness_run:codex#1",
+        &json!({"kind": "codex"}),
+    );
     assert_eq!(
         koko.settings_page.harness_busy,
-        ["codex", "claude-code", "codex"]
+        ["codex"],
+        "the first run's late answer settles nothing"
     );
-    koko.settings_surface_failed(&mut store, "settings.harness_run:claude-code#1", "boom");
-    assert_eq!(koko.settings_page.harness_busy, ["codex", "codex"]);
     koko.settings_surface_event(
         &mut store,
         "settings.harness_run:codex#2",
