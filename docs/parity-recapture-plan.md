@@ -1163,6 +1163,25 @@ in MVP 50914784907), composer ~93.5, model picker
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
 estimate ~89-91%, not verified 90++), and again at
+`d68312f` (round 122 merged at HEAD `d68312f` —
+docs94 `d6ede77`; tests106 `311bfaf` hold share
+base and one-shots over offline drops, data
+1022->1026; testscore96 `f9be82a` mask nested,
+env-split, literal-flag producers, core
+702->703; seeded transcript recapture still
+owed after `241620e`, picker recapture still owed
+after picker-parity `d56d58e`; CI on `d68312f`
+not claimed at audit time; prior
+CI run 50997111208 at `fb12c94` 9/10 success,
+macos cancelled (runner capacity), superseding its
+pending note; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++), and again at
 `fb12c94` (round 121 merged at HEAD `fb12c94` —
 docs93 `f0ea992`; tests105 `8da876c` settle
 concurrent shares per call, offline retry, data

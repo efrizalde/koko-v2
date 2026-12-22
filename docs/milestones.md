@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `fb12c94` (2026-12-22): M1–M4 done;
+Status at integration HEAD `d68312f` (2026-12-22): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,22 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50772530653 success, all 10 passing;
+round 122 merged at HEAD `d68312f` — docs94 `d6ede77`,
+tests106 `311bfaf` (hold share base and one-shots
+over offline drops; data 1022->1026 tests),
+testscore96 `f9be82a` (mask nested, env-split,
+literal-flag producers; core 702->703 tests);
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `d68312f` not claimed at
+audit time; prior CI run 50997111208
+at `fb12c94` 9/10 success, macos cancelled
+(runner capacity), superseding its pending note;
+honest estimate ~89-91%, not verified 90++,
+not release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 121 merged at HEAD `fb12c94` — docs93 `f0ea992`,
 tests105 `8da876c` (settle concurrent shares per
 call, offline retry; data 1019->1022 tests),
