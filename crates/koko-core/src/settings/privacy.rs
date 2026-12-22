@@ -10411,6 +10411,144 @@ fn mask_define_assign(
     mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges)
 }
 
+/// Mask a supplied-variable assignment
+/// whose separator is not only `=`
+/// (pandoc `-V name:value`): the name
+/// stays, the literal value masks.
+fn mask_supplied_text(
+    text: &str,
+    at: usize,
+    separators: &[char],
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let Some((sep, _)) = text.char_indices().find(|(_, c)| separators.contains(c)) else {
+        return false;
+    };
+    let name = &text[..sep];
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+    {
+        return false;
+    }
+    mask_define_value(&text[sep + 1..], at + sep + 1, ranges)
+}
+
+/// The value span of a supplied-variable
+/// flag at `index`: a separate argument
+/// (`-e x=…`, `--ext-str x=…`), an `=`
+/// spelling (`--extra-vars=x=…`), or a
+/// glued short flag (`-ex=…`). A longer
+/// flag sharing the prefix
+/// (`--data-value-file`) is a different
+/// flag and does not match.
+fn supplied_flag_span(
+    words: &[String],
+    args: &[(usize, usize)],
+    index: usize,
+    flags: &[&str],
+) -> Option<((usize, usize), usize)> {
+    let word = &words[index];
+    for flag in flags {
+        if word == flag {
+            return args.get(index + 1).map(|span| (*span, 0));
+        }
+        if word.starts_with(flag) && word[flag.len()..].starts_with('=') {
+            return Some((args[index], flag.len() + 1));
+        }
+        if flag.len() == 2 && word.starts_with(flag) && word.len() > 2 {
+            return Some((args[index], 2));
+        }
+    }
+    None
+}
+
+/// Mask an ansible `--extra-vars` value:
+/// `name=value` assignments (several,
+/// space-separated), a JSON object whose
+/// string values print when a task
+/// references the name, or a YAML
+/// `name: value`. An `@file` names where
+/// the values live, and a `{{ … }}`
+/// templated value is a locator; both
+/// stay, as do the names and JSON keys.
+fn mask_extra_vars_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let trimmed = text.trim_start();
+    let at = at + (text.len() - trimmed.len());
+    if trimmed.starts_with('@') {
+        return false;
+    }
+    if trimmed.starts_with('{') {
+        // JSON: a string after `:` is a
+        // value; a string after `{` or `,`
+        // is a key and stays.
+        let bytes = trimmed.as_bytes();
+        let mut claimed = false;
+        let mut i = 0;
+        while i < bytes.len() {
+            if bytes[i] != b'"' {
+                i += 1;
+                continue;
+            }
+            let mut j = i + 1;
+            while j < bytes.len() && bytes[j] != b'"' {
+                if bytes[j] == b'\\' {
+                    j += 1;
+                }
+                j += 1;
+            }
+            let before = trimmed[..i].trim_end();
+            let content = &trimmed[i + 1..j.min(trimmed.len())];
+            if before.ends_with(':') && !content.trim_start().starts_with("{{") {
+                claimed |= mask_define_value(content, at + i + 1, ranges);
+            }
+            i = (j + 1).min(trimmed.len());
+        }
+        return claimed;
+    }
+    if !trimmed.contains('=')
+        && let Some(colon) = trimmed.find(": ")
+        && !trimmed[..colon].contains(char::is_whitespace)
+    {
+        // A YAML `name: value` spelling.
+        let value = &trimmed[colon + 2..];
+        if value.trim().trim_matches(['"', '\'']).starts_with("{{") {
+            return false;
+        }
+        return mask_define_value(value, at + colon + 2, ranges);
+    }
+    // Space-separated assignments; a
+    // quoted value may carry spaces.
+    let bytes = trimmed.as_bytes();
+    let mut claimed = false;
+    let mut start = 0;
+    let mut quote: Option<u8> = None;
+    let mut i = 0;
+    while i <= bytes.len() {
+        if i == bytes.len() || (quote.is_none() && bytes[i].is_ascii_whitespace()) {
+            let part = &trimmed[start..i];
+            if !part.is_empty() {
+                let value = part
+                    .split_once('=')
+                    .map(|(_, value)| value.trim().trim_matches(['"', '\'']));
+                if !value.is_some_and(|value| value.starts_with("{{")) {
+                    claimed |= mask_define_text(part, at + start, ranges);
+                }
+            }
+            start = i + 1;
+        } else {
+            match quote {
+                Some(q) if bytes[i] == q => quote = None,
+                None if matches!(bytes[i], b'"' | b'\'') => quote = Some(bytes[i]),
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    claimed
+}
+
 /// Whether the producer writes its output
 /// to a file (`-o file`, `--output=file`)
 /// instead of the consumer; `-o -` still
@@ -10732,7 +10870,8 @@ fn db_positional_sql(
 /// pattern, and a length/index operand
 /// name where the secret lives or measure
 /// it, and stay. Returns whether a
-/// conditional-define literal was claimed,
+/// define/supplied-variable literal was
+/// claimed,
 /// making a herestring feeding the producer
 /// its template rather than the secret.
 #[allow(
@@ -10795,6 +10934,11 @@ fn small_producer_ranges(
             | "xsltproc"
             | "minijinja"
             | "minijinja-cli"
+            | "pandoc"
+            | "ansible"
+            | "ansible-playbook"
+            | "jsonnet"
+            | "ytt"
     ) {
         return false;
     }
@@ -11445,6 +11589,96 @@ fn small_producer_ranges(
             }
             return claimed;
         }
+        "pandoc" | "ansible" | "ansible-playbook" | "jsonnet" | "ytt" => {
+            // A supplied-variable value prints
+            // when the document, task, config,
+            // or template references the name,
+            // the same supplied-literal shape
+            // as `awk -v`/`jq --arg`: pandoc
+            // `-V`/`-M`, ansible
+            // `--extra-vars`, jsonnet
+            // `--ext-str`/`--tla-str` (a
+            // `--ext-var` value is code, so
+            // only a quoted string literal
+            // prints itself), and ytt
+            // `--data-value`. The name and
+            // the input/playbook/config/
+            // template file stay, as do a
+            // variable or substitution locator,
+            // an `@file`/`--data-value-file`
+            // path, a `--data-value-env` name,
+            // a jsonnet name with no value
+            // (an environment lookup), and a
+            // form that prints nothing (output
+            // to a file, `--output-files`, an
+            // ansible listing/syntax check).
+            let no_output = match cmd {
+                "pandoc" => output_to_file(&words),
+                "jsonnet" => {
+                    output_to_file(&words)
+                        || words.iter().any(|word| {
+                            word == "--output-file"
+                                || (word.starts_with("--output-file=") && !word.ends_with("=-"))
+                        })
+                }
+                "ytt" => words
+                    .iter()
+                    .any(|word| word == "--output-files" || word.starts_with("--output-files=")),
+                _ => words.iter().any(|word| {
+                    matches!(
+                        word.as_str(),
+                        "--syntax-check" | "--list-hosts" | "--list-tasks" | "--list-tags"
+                    )
+                }),
+            };
+            if no_output {
+                return false;
+            }
+            let mut claimed = false;
+            for index in 0..words.len() {
+                // (flags, kind): a literal
+                // assignment, a code assignment
+                // whose quoted string prints, an
+                // extra-vars value, or a pandoc
+                // `name:value` assignment.
+                let groups: &[(&[&str], u8)] = match cmd {
+                    "pandoc" => &[(&["-V", "--variable", "-M", "--metadata"], 3)],
+                    "ansible" | "ansible-playbook" => &[(&["-e", "--extra-vars"], 2)],
+                    "jsonnet" => &[
+                        (&["--ext-str", "--tla-str"], 0),
+                        (&["--ext-var", "--tla-var", "-V", "-A"], 1),
+                    ],
+                    _ => &[(&["-v", "--data-value", "--data-value-yaml"], 0)],
+                };
+                for (flags, kind) in groups {
+                    let Some((span, prefix)) = supplied_flag_span(&words, &args, index, flags)
+                    else {
+                        continue;
+                    };
+                    let inner = arg_inner_range(segment, at, span, prefix);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    claimed |= match kind {
+                        0 => mask_define_text(text, inner.0, ranges),
+                        1 => {
+                            // Code: only a quoted
+                            // string literal prints
+                            // itself; a name or
+                            // expression reads the
+                            // value from elsewhere.
+                            let value = text.split_once('=').map(|(_, value)| value.trim());
+                            value.is_some_and(|value| {
+                                value.len() >= 2
+                                    && ((value.starts_with('\'') && value.ends_with('\''))
+                                        || (value.starts_with('"') && value.ends_with('"')))
+                            }) && mask_define_text(text, inner.0, ranges)
+                        }
+                        2 => mask_extra_vars_text(text, inner.0, ranges),
+                        _ => mask_supplied_text(text, inner.0, &['=', ':'], ranges),
+                    };
+                }
+            }
+            return claimed;
+        }
         "gettext" | "ngettext" => {
             // An untranslated message id prints
             // itself.
@@ -11644,7 +11878,8 @@ fn small_producer_ranges(
             }
         }
     }
-    // Only a claimed define literal makes a
+    // Only a claimed define or
+    // supplied-variable literal makes a
     // herestring feeding the producer a
     // template rather than the secret.
     false
@@ -12930,6 +13165,11 @@ fn producer_word(cmd: &str) -> bool {
             | "xsltproc"
             | "minijinja"
             | "minijinja-cli"
+            | "pandoc"
+            | "ansible"
+            | "ansible-playbook"
+            | "jsonnet"
+            | "ytt"
             | "script"
     ) || producer_kind(cmd).is_some()
 }
@@ -24179,6 +24419,117 @@ mod tests {
             "token_command: minijinja-cli /etc/tmpl.j2 /etc/data.json",
             "token_command: helm template /etc/chart --set x=username=alice",
             "token_command: minijinja-cli -D x=hunter2secret --output=/etc/out /etc/tmpl.j2",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn supplied_variable_producer_forms_mask() {
+        // A supplied-variable value prints
+        // when the document, task, config,
+        // or template references the name:
+        // pandoc -V/-M, ansible
+        // --extra-vars, jsonnet
+        // --ext-str/--tla-str (a --ext-var
+        // code value only when it is a
+        // quoted string), and ytt
+        // --data-value. The name and the
+        // input/playbook/config/template
+        // file stay, as do a variable or
+        // substitution locator, an @file or
+        // --data-value-file path, a
+        // --data-value-env name, a jsonnet
+        // environment lookup, and a form
+        // that prints nothing (output to a
+        // file, --output-files, an ansible
+        // syntax check or listing).
+        for text in [
+            "token_command: pandoc -V x=hunter2secret /etc/in.md",
+            "token_command: pandoc -V x:hunter2secret /etc/in.md",
+            "token_command: pandoc --variable=x:hunter2secret /etc/in.md",
+            "token_command: pandoc --variable x=hunter2secret /etc/in.md",
+            "token_command: pandoc -Vx:hunter2secret /etc/in.md",
+            "token_command: pandoc -M x=hunter2secret /etc/in.md",
+            "token_command: pandoc --metadata=x:hunter2secret /etc/in.md",
+            "token_command: pandoc -Mx:hunter2secret --template=/etc/tmpl /etc/in.md",
+            "token_command: pandoc -V x=hunter2secret <<< '$x$'",
+            "token_command: echo '$x$' | pandoc -V x=hunter2secret",
+            "token_command: FOO=hunter2secret pandoc -V x=$FOO /etc/in.md",
+            "token_command: pandoc -V x=${UNSET:-hunter2secret} /etc/in.md",
+            "token_command: ansible localhost -m debug -a msg='{{x}}' -e x=hunter2secret",
+            "token_command: ansible-playbook /etc/site.yml -e x=hunter2secret",
+            "token_command: ansible-playbook /etc/site.yml --extra-vars=x=hunter2secret",
+            "token_command: ansible-playbook /etc/site.yml --extra-vars x=hunter2secret",
+            "token_command: ansible-playbook /etc/site.yml -ex=hunter2secret",
+            "ansible-playbook /etc/site.yml -e x=hunter2secret | sudo -S ls",
+            "token_command: jsonnet --ext-str x=hunter2secret /etc/t.jsonnet",
+            "token_command: jsonnet --ext-str=x=hunter2secret /etc/t.jsonnet",
+            "token_command: jsonnet --tla-str x=hunter2secret /etc/t.jsonnet",
+            "token_command: jsonnet --ext-var 'x=\"hunter2secret\"' /etc/t.jsonnet",
+            "token_command: jsonnet --tla-var \"x='hunter2secret'\" /etc/t.jsonnet",
+            "token_command: jsonnet -V 'x=\"hunter2secret\"' /etc/t.jsonnet",
+            "token_command: jsonnet -A 'x=\"hunter2secret\"' /etc/t.jsonnet",
+            "token_command: ytt -v x=hunter2secret -f /etc/t.yml",
+            "token_command: ytt --data-value x=hunter2secret -f /etc/t.yml",
+            "token_command: ytt --data-value=x.y=hunter2secret -f /etc/t.yml",
+            "token_command: ytt --data-value-yaml x=hunter2secret -f /etc/t.yml",
+            "token_command: ytt -vx=hunter2secret -f /etc/t.yml",
+            "token_command: ytt -v x=hunter2secret -f - <<< '#@ x'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // Several extra-vars assignments
+        // mask each value and keep each
+        // name; a JSON object masks its
+        // string values and keeps its keys.
+        let text =
+            "token_command: ansible-playbook /etc/site.yml -e \"x=hunter2secret y=othervalue\"";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("othervalue", MASK)
+        );
+        let text = "token_command: ansible-playbook /etc/site.yml -e '{\"x\":\"hunter2secret\",\"y\":\"othervalue\"}'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("othervalue", MASK)
+        );
+        let text = "token_command: ansible-playbook /etc/site.yml -e 'x: hunter2secret'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+        );
+        for text in [
+            "build_command: pandoc -V x=hunter2secret /etc/in.md",
+            "build_command: ansible-playbook /etc/site.yml -e x=hunter2secret",
+            "build_command: jsonnet --ext-str x=hunter2secret /etc/t.jsonnet",
+            "build_command: ytt -v x=hunter2secret -f /etc/t.yml",
+            "token_command: pandoc -V x=hunter2secret -o /etc/out.html /etc/in.md",
+            "token_command: pandoc --metadata-file=/etc/meta.yml /etc/in.md",
+            "token_command: pandoc -V x=$PW /etc/in.md",
+            "token_command: pandoc -V x=$(cat /etc/pass) /etc/in.md",
+            "token_command: pandoc -V x /etc/in.md",
+            "token_command: ansible-playbook /etc/site.yml -e @/etc/vars.json",
+            "token_command: ansible-playbook /etc/site.yml -e x=$PW",
+            "token_command: ansible-playbook /etc/site.yml -e x={{vault_pw}}",
+            "token_command: ansible-playbook --syntax-check -e x=hunter2secret /etc/site.yml",
+            "token_command: ansible-playbook --list-hosts -e x=hunter2secret /etc/site.yml",
+            "token_command: jsonnet --ext-str x /etc/t.jsonnet",
+            "token_command: jsonnet --ext-var x=hunter2secret /etc/t.jsonnet",
+            "token_command: jsonnet --ext-str x=$PW /etc/t.jsonnet",
+            "token_command: jsonnet --ext-str x=hunter2secret -o /etc/out.json /etc/t.jsonnet",
+            "token_command: jsonnet --ext-str x=hunter2secret --output-file=/etc/out.json /etc/t.jsonnet",
+            "token_command: ytt --data-value-file x=/etc/pass -f /etc/t.yml",
+            "token_command: ytt --data-value-env x=PW_ENV -f /etc/t.yml",
+            "token_command: ytt --data-values-file /etc/vals.yml -f /etc/t.yml",
+            "token_command: ytt -v x=$PW -f /etc/t.yml",
+            "token_command: ytt -v x=hunter2secret --output-files /etc/out -f /etc/t.yml",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
