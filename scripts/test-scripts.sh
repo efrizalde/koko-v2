@@ -437,7 +437,12 @@ PYEOF
 # claims (name-table PostScript name = stem, OS/2 weight by
 # the shipped Geist map): a nameless/weightless fixture
 # encoded the silent pass where Geist-Regular copied over
-# Geist-Bold verified as the shipped set.
+# Geist-Bold verified as the shipped set. The face is also
+# renderable, not just checksummed: a Unicode cmap mapping
+# U+0020..U+007F to glyphs, one outlined glyph, and metrics
+# that agree across head/hhea/maxp/OS/2/post -- the
+# one-empty-glyph, zero-metrics shape verified as Geist
+# while DirectWrite fell back for all text.
 make_font() {
   mkdir -p "$(dirname "$1")"
   python3 - "$1" "$2" <<'PYEOF'
@@ -451,8 +456,15 @@ ps_name = re.sub(r"[^A-Za-z0-9-]", "-", stem) or "Fixture"
 ps_raw = ps_name.encode("utf-16-be")
 name_table = struct.pack(">HHH", 0, 1, 18) + struct.pack(
     ">HHHHHH", 3, 1, 0x409, 6, len(ps_raw), 0) + ps_raw
+weight = weights.get(stem, 400)
+bold = weight >= 700
 os2 = bytearray(96)
-struct.pack_into(">H", os2, 4, weights.get(stem, 400))
+struct.pack_into(">H", os2, 0, 4)            # OS/2 version
+struct.pack_into(">H", os2, 4, weight)
+struct.pack_into(">H", os2, 62, 0xA0 if bold else 0xC0)
+struct.pack_into(">HH", os2, 64, 32, 127)    # first/last char
+struct.pack_into(">hhh", os2, 68, 800, -200, 0)
+struct.pack_into(">HH", os2, 74, 800, 200)   # win ascent/descent
 
 def checksum(raw):
     raw += b"\0" * ((-len(raw)) % 4)
@@ -462,26 +474,48 @@ def checksum(raw):
 head = bytearray(54)
 struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
 struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
+struct.pack_into(">hhhh", head, 36, 0, -200, 600, 800)
+struct.pack_into(">H", head, 44, 1 if bold else 0)  # macStyle
 maxp = bytearray(32)
-struct.pack_into(">IH", maxp, 0, 0x00010000, 1)  # version, glyphs
-cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + b"\0" * 4
+# version, glyphs: .notdef + U+0020..U+007F
+struct.pack_into(">IH", maxp, 0, 0x00010000, 97)
+# cmap format 4: 0x20..0x7F -> glyphs 1..96, plus the
+# mandatory 0xFFFF sentinel segment.
+cmap_sub = struct.pack(
+    ">HHHHHHH", 4, 32, 0, 4, 4, 1, 0) + struct.pack(
+    ">HHH", 0x7F, 0xFFFF, 0) + struct.pack(
+    ">HH", 0x20, 0xFFFF) + struct.pack(
+    ">hh", -31, 1) + struct.pack(">HH", 0, 0)
+cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
+hhea = bytearray(36)
+struct.pack_into(">IhhhH", hhea, 0, 0x00010000, 800, -200, 0, 600)
+struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
+hmtx = struct.pack(">HH", 600, 0) * 97
+# loca (short): .notdef empty, glyph 1 outlined, rest empty.
+loca = struct.pack(">98H", 0, 0, *([8] * 96))
+post = bytearray(32)
+struct.pack_into(">I", post, 0, 0x00030000)  # no glyph names
+# One simple glyph outline header; glyf is padded below.
+glyph = struct.pack(">hhhhhH", 1, 0, 0, 500, 700, 3) \
+    + struct.pack(">H", 0)
 tables = [
     (b"OS/2", bytes(os2)),
     (b"cmap", cmap),
     (b"glyf", b""),  # padded below to reach the size floor
     (b"head", bytes(head)),
-    (b"hhea", bytes(36)),
-    (b"hmtx", bytes(4)),
-    (b"loca", bytes(8)),
+    (b"hhea", bytes(hhea)),
+    (b"hmtx", hmtx),
+    (b"loca", loca),
     (b"maxp", bytes(maxp)),
     (b"name", name_table),
-    (b"post", bytes(32)),
+    (b"post", bytes(post)),
 ]
 num = len(tables)
 dir_end = 12 + 16 * num
 fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
 glyf_len = max(4, size - dir_end - fixed)
-tables = [(tag, bytes(glyf_len) if tag == b"glyf" else raw)
+tables = [(tag, glyph + bytes(glyf_len - len(glyph))
+           if tag == b"glyf" else raw)
           for tag, raw in tables]
 data = bytearray()
 entry_selector = num.bit_length() - 1
@@ -1675,32 +1709,61 @@ for spec in specs:
             name_table = struct.pack(">HHH", 0, 1, 18) + \
                 struct.pack(">HHHHHH", 3, 1, 0x409, 6,
                             len(ps_raw), 0) + ps_raw
+            weight = weights.get(stem, 400)
+            bold = weight >= 700
             os2 = bytearray(96)
-            struct.pack_into(">H", os2, 4, weights.get(stem, 400))
+            struct.pack_into(">H", os2, 0, 4)            # OS/2 version
+            struct.pack_into(">H", os2, 4, weight)
+            struct.pack_into(">H", os2, 62, 0xA0 if bold else 0xC0)
+            struct.pack_into(">HH", os2, 64, 32, 127)    # first/last char
+            struct.pack_into(">hhh", os2, 68, 800, -200, 0)
+            struct.pack_into(">HH", os2, 74, 800, 200)   # win ascent/descent
             head = bytearray(54)
-            struct.pack_into(">I", head, 12, 0x5F0F3CF5)
-            struct.pack_into(">H", head, 18, 1000)
+            struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
+            struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
+            struct.pack_into(">hhhh", head, 36, 0, -200, 600, 800)
+            struct.pack_into(">H", head, 44, 1 if bold else 0)  # macStyle
             maxp = bytearray(32)
-            struct.pack_into(">IH", maxp, 0, 0x00010000, 1)
+            # version, glyphs: .notdef + U+0020..U+007F
+            struct.pack_into(">IH", maxp, 0, 0x00010000, 97)
+            # cmap format 4: 0x20..0x7F -> glyphs 1..96, plus the
+            # mandatory 0xFFFF sentinel segment.
+            cmap_sub = struct.pack(
+                ">HHHHHHH", 4, 32, 0, 4, 4, 1, 0) + struct.pack(
+                ">HHH", 0x7F, 0xFFFF, 0) + struct.pack(
+                ">HH", 0x20, 0xFFFF) + struct.pack(
+                ">hh", -31, 1) + struct.pack(">HH", 0, 0)
+            cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
+            hhea = bytearray(36)
+            struct.pack_into(">IhhhH", hhea, 0, 0x00010000, 800, -200, 0, 600)
+            struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
+            hmtx = struct.pack(">HH", 600, 0) * 97
+            # loca (short): .notdef empty, glyph 1 outlined, rest empty.
+            loca = struct.pack(">98H", 0, 0, *([8] * 96))
+            post = bytearray(32)
+            struct.pack_into(">I", post, 0, 0x00030000)  # no glyph names
+            # One simple glyph outline header; glyf is padded below.
+            glyph = struct.pack(">hhhhhH", 1, 0, 0, 500, 700, 3) \
+                + struct.pack(">H", 0)
             tables = [
                 (b"OS/2", bytes(os2)),
-                (b"cmap", struct.pack(">HHHHI", 0, 1, 3, 1, 12)
-                 + b"\0" * 4),
-                (b"glyf", b""),
+                (b"cmap", cmap),
+                (b"glyf", b""),  # padded below to reach the size floor
                 (b"head", bytes(head)),
-                (b"hhea", bytes(36)),
-                (b"hmtx", bytes(4)),
-                (b"loca", bytes(8)),
+                (b"hhea", bytes(hhea)),
+                (b"hmtx", hmtx),
+                (b"loca", loca),
                 (b"maxp", bytes(maxp)),
                 (b"name", name_table),
-                (b"post", bytes(32)),
+                (b"post", bytes(post)),
             ]
             num = len(tables)
             dir_end = 12 + 16 * num
             fixed = sum((len(raw) + 3) & ~3 for _, raw in tables)
             glyf_len = max(4, len(data) - dir_end - fixed)
-            tables = [(tag, bytes(glyf_len) if tag == b"glyf"
-                       else raw) for tag, raw in tables]
+            tables = [(tag, glyph + bytes(glyf_len - len(glyph))
+                       if tag == b"glyf" else raw)
+                      for tag, raw in tables]
             font = bytearray()
             entry_selector = num.bit_length() - 1
             search_range = 16 * (1 << entry_selector)
@@ -7355,6 +7418,200 @@ done
 for name in bkgd-valid pcal-valid; do
   run python3 "$ROOT/scripts/parity/compare.py" pair \
     "$TMP/q55-$name-a.png" "$TMP/q55-$name-b.png"
+  expect_status "parity valid $name passes" 0
+done
+
+echo "== q56 silent-pass gates =="
+# A face with right name/weight and matching checksums but
+# one empty glyph, a cmap mapping nothing, zeroed metrics or
+# tables disagreeing on the glyph count verified/bundled as
+# the shipped Geist while DirectWrite fell back for all text.
+# Mutations below repair every checksum, so only the
+# renderability gate can refuse them.
+mkdir -p "$TMP/q56-bundle"
+make_file "$TMP/q56-bundle/host.exe" 1100000 MZ
+make_file "$TMP/q56-bundle/app.plan" 200000
+make_file "$TMP/q56-bundle/koko_logic.dll" 200000 MZ
+make_win_fonts "$TMP/q56-bundle"
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+  "$TMP/q56-bundle/koko_logic.dll" "$TMP/q56-bundle/fonts" \
+  "$TMP/q56-bundle/koko.exe"
+expect_status "bundle renderable fixture faces passes" 0
+cat > "$TMP/q56_mutate_font.py" <<'PYEOF56'
+import struct, sys
+src, dst, mutation = sys.argv[1], sys.argv[2], sys.argv[3]
+data = bytearray(open(src, "rb").read())
+num = struct.unpack_from(">H", data, 4)[0]
+tables = {}
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    tables[tag] = (12 + 16 * i, off, length)
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+def poke(tag, at, fmt, *values):
+    struct.pack_into(fmt, data, tables[tag][1] + at, *values)
+if mutation == "cmap-nomap":
+    poke(b"cmap", 26, ">H", 0x20)   # endCode[0] = startCode[0]
+    poke(b"cmap", 36, ">h", -32)    # ... mapping to glyph 0
+elif mutation == "cmap-past-glyphs":
+    poke(b"cmap", 36, ">h", 1000)
+elif mutation == "glyphs-one":
+    poke(b"maxp", 4, ">H", 1)
+elif mutation == "loca-empty":
+    # Every glyph past .notdef empty (zeroing one loca entry
+    # only hands the outline to the next glyph).
+    poke(b"loca", 4, ">96H", *([0] * 96))
+elif mutation == "hhea-flat":
+    poke(b"hhea", 4, ">h", -200)    # ascender == descender
+elif mutation == "os2-version":
+    poke(b"OS/2", 0, ">H", 0)       # v0 header, v4 length
+elif mutation == "bold-bits-off":
+    poke(b"OS/2", 62, ">H", 0xC0)   # regular bits, Bold name
+    poke(b"head", 44, ">H", 0)
+elif mutation == "post-count":
+    poke(b"post", 0, ">I", 0x00020000)
+elif mutation == "head-upem":
+    poke(b"head", 18, ">H", 0)
+elif mutation == "name-outside":
+    poke(b"name", 14, ">H", 60000)  # PS string length
+elif mutation == "overlap":
+    name_rec, name_off, _ = tables[b"name"]
+    post_rec, _off, _len = tables[b"post"]
+    struct.pack_into(">I", data, post_rec + 8, name_off)
+    struct.pack_into(">I", data, post_rec + 4,
+                     struct.unpack_from(">I", data,
+                                        name_rec + 4)[0])
+elif mutation == "search-fields":
+    struct.pack_into(">H", data, 6, 16)
+else:
+    raise SystemExit("unknown mutation " + mutation)
+# Repair table checksums, then the whole-font adjustment.
+for tag, (rec, off, length) in tables.items():
+    raw = bytes(data[off:off + length])
+    if tag == b"head":
+        raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+    struct.pack_into(">I", data, rec + 4, checksum(raw))
+head_off = tables[b"head"][1]
+struct.pack_into(">I", data, head_off + 8, 0)
+struct.pack_into(
+    ">I", data, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF)
+open(dst, "wb").write(bytes(data))
+PYEOF56
+for mutation in cmap-nomap cmap-past-glyphs glyphs-one \
+                loca-empty hhea-flat os2-version \
+                bold-bits-off post-count head-upem \
+                name-outside overlap search-fields; do
+  rm -rf "$TMP/q56-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q56-fonts"
+  run python3 "$TMP/q56_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q56-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q56 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q56-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle unrenderable face $mutation rejected" 2
+done
+# Colour metadata values, not just lengths: reserved cICP
+# code points, two colour descriptions in one file, sRGB
+# beside non-sRGB gAMA/cHRM, impossible mDCv/cLLi volumes
+# and eXIf entries pointing nowhere compared as clean
+# rendering metadata in identical copies.
+cat > "$TMP/q56_png.py" <<'PYEOF56'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw = b"\x00\x80\x80\x80"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+prof = bytearray(128)
+prof[36:40] = b"acsp"
+prof[:4] = struct.pack(">I", 128)
+iccp = chunk(b"iCCP", b"name\x00\x00" + zlib.compress(bytes(prof)))
+srgb = chunk(b"sRGB", b"\x00")
+cicp = chunk(b"cICP", bytes([9, 13, 0, 1]))
+srgb_chrm = struct.pack(">8I", 31270, 32900, 64000, 33000,
+                        30000, 60000, 15000, 6000)
+def exif(entries, next_ifd=0):
+    body = b"MM\x00*\x00\x00\x00\x08" + struct.pack(
+        ">H", len(entries))
+    for tag, typ, count, value in entries:
+        body += struct.pack(">HHI", tag, typ, count) + value
+    return chunk(b"eXIf", body + struct.pack(">I", next_ifd))
+cases = {
+    "cicp-primaries": png(chunk(b"cICP", bytes([255, 13, 0, 1]))),
+    "cicp-transfer": png(chunk(b"cICP", bytes([9, 255, 0, 1]))),
+    "cicp-reserved": png(chunk(b"cICP", bytes([3, 3, 0, 0]))),
+    "cicp-iccp": png(cicp + iccp),
+    "cicp-srgb": png(cicp + srgb),
+    "cicp-gamma": png(cicp + chunk(
+        b"gAMA", struct.pack(">I", 45455))),
+    "iccp-srgb": png(srgb + iccp),
+    "srgb-gamma": png(chunk(
+        b"gAMA", struct.pack(">I", 100000)) + srgb),
+    "srgb-chrm": png(chunk(b"cHRM", struct.pack(
+        ">8I", *([10000] * 8))) + srgb),
+    "mdcv-zero": png(chunk(b"mDCv", bytes(24))),
+    "mdcv-coord": png(chunk(b"mDCv", struct.pack(
+        ">8HII", 40000, 20000, 15000, 30000, 7500, 3000,
+        15635, 16450, 10000000, 500))),
+    "mdcv-lum": png(chunk(b"mDCv", struct.pack(
+        ">8HII", 34000, 16000, 13250, 34500, 7500, 3000,
+        15635, 16450, 500, 10000000))),
+    "clli-fall": png(chunk(b"cLLi", struct.pack(">II", 100, 200))),
+    "exif-entry": png(exif([(0x0112, 99, 1, b"\x00\x01\x00\x00")])),
+    "exif-value-out": png(exif(
+        [(0x010F, 2, 100, struct.pack(">I", 500))])),
+    "exif-orientation": png(exif(
+        [(0x0112, 3, 1, b"\x00\x09\x00\x00")])),
+    "exif-unsorted": png(exif([
+        (0x0112, 3, 1, b"\x00\x01\x00\x00"),
+        (0x010F, 2, 2, b"ab\x00\x00")])),
+    "exif-next": png(exif([], next_ifd=500)),
+    "exif-subifd": png(exif(
+        [(0x8769, 4, 1, struct.pack(">I", 500))])),
+    "cicp-valid": png(cicp),
+    "srgb-gamma-valid": png(chunk(
+        b"gAMA", struct.pack(">I", 45455)) + srgb),
+    "srgb-chrm-valid": png(chunk(b"cHRM", srgb_chrm) + srgb),
+    "mdcv-valid": png(chunk(b"mDCv", struct.pack(
+        ">8HII", 34000, 16000, 13250, 34500, 7500, 3000,
+        15635, 16450, 10000000, 500))),
+    "clli-valid": png(chunk(
+        b"cLLi", struct.pack(">II", 1000, 400))),
+    "exif-valid": png(exif(
+        [(0x0112, 3, 1, b"\x00\x01\x00\x00")])),
+}
+for name, data in cases.items():
+    open(root + "/q56-" + name + "-a.png", "wb").write(data)
+    open(root + "/q56-" + name + "-b.png", "wb").write(data)
+PYEOF56
+run python3 "$TMP/q56_png.py" "$TMP"
+expect_status "q56 png fixtures written" 0
+for name in cicp-primaries cicp-transfer cicp-reserved \
+            cicp-iccp cicp-srgb cicp-gamma iccp-srgb \
+            srgb-gamma srgb-chrm mdcv-zero mdcv-coord \
+            mdcv-lum clli-fall exif-entry exif-value-out \
+            exif-orientation exif-unsorted exif-next \
+            exif-subifd; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q56-$name-a.png" "$TMP/q56-$name-b.png"
+  expect_status "parity malformed $name rejected" 2
+done
+for name in cicp-valid srgb-gamma-valid srgb-chrm-valid \
+            mdcv-valid clli-valid exif-valid; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q56-$name-a.png" "$TMP/q56-$name-b.png"
   expect_status "parity valid $name passes" 0
 done
 

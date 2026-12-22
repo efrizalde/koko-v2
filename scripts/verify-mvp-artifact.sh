@@ -233,7 +233,12 @@ require_magic_hex() {
 # verified real and DirectWrite silently fell back to Segoe
 # UI. Table directory bounds, required tables, and every table
 # checksum (plus the whole-font checksum) are the evidence a
-# truncation or bit flip destroys. python3 stdlib only, like
+# truncation or bit flip destroys; the tables must also agree
+# (glyph count vs loca/hmtx/post, a Unicode cmap mapping to
+# outlined glyphs, usable metrics), or a one-empty-glyph face
+# with right name/weight and matching checksums verified as
+# the shipped Geist while DirectWrite fell back for all text.
+# python3 stdlib only, like
 # the zip integrity check; a missing python3 fails closed.
 # With a required face name, exit 3 (not 1) when the face is
 # structurally a font but not the shipped face that name
@@ -264,10 +269,16 @@ def checksum(raw):
 def check_sfnt(base):
     if len(data) < base + 12:
         return False
-    sfnt, num_tables = struct.unpack_from(">IH", data, base)
+    sfnt, num_tables, search_range, entry_selector, \
+        range_shift = struct.unpack_from(">IHHHH", data, base)
     if sfnt not in (0x00010000, 0x74727565, 0x4F54544F):
         return False
     if not 1 <= num_tables <= 256:
+        return False
+    want_selector = num_tables.bit_length() - 1
+    if entry_selector != want_selector \
+            or search_range != 16 * (1 << want_selector) \
+            or range_shift != 16 * num_tables - search_range:
         return False
     dir_end = base + 12 + 16 * num_tables
     if dir_end > len(data):
@@ -301,13 +312,249 @@ def check_sfnt(base):
             raw = raw[:8] + b"\0\0\0\0" + raw[12:]
         if checksum(raw) != table_sum:
             return False
-    _, maxp_off, maxp_len = tables[b"maxp"]
-    if maxp_len < 6 or struct.unpack_from(
-            ">H", data, maxp_off + 4)[0] == 0:
+    # One table's bytes are not another's: overlapping ranges
+    # make two tags claim the same evidence.
+    spans = sorted((offset, offset + length)
+                   for _sum, offset, length in tables.values()
+                   if length)
+    if any(spans[i][1] > spans[i + 1][0]
+           for i in range(len(spans) - 1)):
         return False
-    _, cmap_off, cmap_len = tables[b"cmap"]
-    if cmap_len < 4 or struct.unpack_from(
-            ">H", data, cmap_off + 2)[0] == 0:
+
+    def table(tag):
+        _sum, offset, length = tables[tag]
+        return data[offset:offset + length]
+
+    def u16(raw, at):
+        return struct.unpack_from(">H", raw, at)[0]
+
+    def i16(raw, at):
+        return struct.unpack_from(">h", raw, at)[0]
+
+    def u32(raw, at):
+        return struct.unpack_from(">I", raw, at)[0]
+
+    head = table(b"head")
+    if not 16 <= u16(head, 18) <= 16384:
+        return False
+    if i16(head, 36) > i16(head, 40) \
+            or i16(head, 38) > i16(head, 42):
+        return False
+    if u16(head, 44) & ~0x7F:
+        return False
+    loc_format = i16(head, 50)
+    if loc_format not in (0, 1) or i16(head, 52) != 0:
+        return False
+    maxp = table(b"maxp")
+    if len(maxp) < 6:
+        return False
+    num_glyphs = u16(maxp, 4)
+    if b"glyf" in tables:
+        if u32(maxp, 0) != 0x00010000 or len(maxp) < 32:
+            return False
+    elif u32(maxp, 0) != 0x00005000:
+        return False
+    if num_glyphs < 2:
+        return False
+    hhea = table(b"hhea")
+    if len(hhea) < 36 or u32(hhea, 0) != 0x00010000:
+        return False
+    if i16(hhea, 4) <= i16(hhea, 6) or u16(hhea, 10) == 0 \
+            or i16(hhea, 32) != 0:
+        return False
+    num_hmetrics = u16(hhea, 34)
+    if not 1 <= num_hmetrics <= num_glyphs:
+        return False
+    if len(table(b"hmtx")) < 4 * num_hmetrics \
+            + 2 * (num_glyphs - num_hmetrics):
+        return False
+    os2 = table(b"OS/2")
+    os2_version = u16(os2, 0) if len(os2) >= 2 else 99
+    os2_len = {0: 68, 1: 78, 2: 96, 3: 96, 4: 96, 5: 100}
+    if os2_version not in os2_len \
+            or len(os2) != os2_len[os2_version]:
+        return False
+    fs_selection = u16(os2, 62)
+    if fs_selection & ~0x3FF \
+            or fs_selection & 0x20 and fs_selection & 0x40:
+        return False
+    if os2_version >= 1 and (i16(os2, 68) <= i16(os2, 70)
+                             or u16(os2, 74) + u16(os2, 76) == 0):
+        return False
+    post = table(b"post")
+    if len(post) < 32 or u32(post, 0) not in (
+            0x00010000, 0x00020000, 0x00025000, 0x00030000,
+            0x00040000):
+        return False
+    if u32(post, 0) == 0x00020000 and (
+            len(post) < 34 + 2 * num_glyphs
+            or u16(post, 32) != num_glyphs):
+        return False
+    name = table(b"name")
+    if len(name) < 6 or u16(name, 0) not in (0, 1):
+        return False
+    name_count, name_storage = u16(name, 2), u16(name, 4)
+    records_end = 6 + 12 * name_count
+    if u16(name, 0) == 1:
+        if records_end + 2 > len(name):
+            return False
+        records_end += 2 + 4 * u16(name, records_end)
+    if records_end > len(name) \
+            or not records_end <= name_storage <= len(name):
+        return False
+    for i in range(name_count):
+        str_len = u16(name, 6 + 12 * i + 8)
+        str_off = u16(name, 6 + 12 * i + 10)
+        if name_storage + str_off + str_len > len(name):
+            return False
+    if b"glyf" in tables:
+        glyf = table(b"glyf")
+        loca = table(b"loca")
+        entry = 2 if loc_format == 0 else 4
+        if len(loca) != entry * (num_glyphs + 1):
+            return False
+        if loc_format == 0:
+            offsets = [2 * v for v in struct.unpack(
+                ">%dH" % (num_glyphs + 1), loca)]
+        else:
+            offsets = list(struct.unpack(
+                ">%dI" % (num_glyphs + 1), loca))
+        if any(a > b for a, b in zip(offsets, offsets[1:])) \
+                or offsets[-1] > len(glyf):
+            return False
+        nonempty = 0
+        for i in range(num_glyphs):
+            start, end = offsets[i], offsets[i + 1]
+            if start == end:
+                continue
+            if end - start < 10:
+                return False
+            contours = i16(glyf, start)
+            if contours == 0 \
+                    or i16(glyf, start + 2) > i16(glyf, start + 6) \
+                    or i16(glyf, start + 4) > i16(glyf, start + 8):
+                return False
+            if i >= 1:
+                nonempty += 1
+        if not nonempty:
+            return False
+    elif len(table(b"CFF " if b"CFF " in tables else b"CFF2")) < 4:
+        return False
+    cmap = table(b"cmap")
+    if len(cmap) < 4 or u16(cmap, 0) != 0:
+        return False
+    num_subtables = u16(cmap, 2)
+    if num_subtables == 0 or 4 + 8 * num_subtables > len(cmap):
+        return False
+    mapped = False
+    for i in range(num_subtables):
+        platform, encoding, sub_off = struct.unpack_from(
+            ">HHI", cmap, 4 + 8 * i)
+        if sub_off + 2 > len(cmap):
+            return False
+        fmt = u16(cmap, sub_off)
+        if fmt not in (0, 2, 4, 6, 8, 10, 12, 13, 14):
+            return False
+        if fmt in (8, 10, 12, 13, 14):
+            if sub_off + 8 > len(cmap):
+                return False
+            sub_len = u32(cmap, sub_off + 4)
+        else:
+            if sub_off + 4 > len(cmap):
+                return False
+            sub_len = u16(cmap, sub_off + 2)
+        if sub_len < 4 or sub_off + sub_len > len(cmap):
+            return False
+        unicode_sub = platform == 0 or (
+            platform == 3 and encoding in (1, 10))
+        if not unicode_sub:
+            continue
+        sub = cmap[sub_off:sub_off + sub_len]
+        glyphs = []
+        if fmt == 4:
+            if sub_len < 16 or u16(sub, 6) % 2:
+                return False
+            seg_count = u16(sub, 6) // 2
+            if seg_count == 0 or seg_count > 4096 \
+                    or sub_len < 16 + 8 * seg_count:
+                return False
+            ends = struct.unpack_from(
+                ">%dH" % seg_count, sub, 14)
+            starts = struct.unpack_from(
+                ">%dH" % seg_count, sub, 16 + 2 * seg_count)
+            deltas = struct.unpack_from(
+                ">%dh" % seg_count, sub, 16 + 4 * seg_count)
+            range_off_at = 16 + 6 * seg_count
+            range_offs = struct.unpack_from(
+                ">%dH" % seg_count, sub, range_off_at)
+            if ends[-1] != 0xFFFF or any(
+                    s > e for s, e in zip(starts, ends)):
+                return False
+            total_codes = 0
+            for seg in range(seg_count - 1):
+                total_codes += ends[seg] - starts[seg] + 1
+                if total_codes > 1048576:
+                    return False
+                if range_offs[seg]:
+                    for code in range(starts[seg],
+                                      ends[seg] + 1):
+                        at = range_off_at + 2 * seg \
+                            + range_offs[seg] \
+                            + 2 * (code - starts[seg])
+                        if at + 2 > sub_len:
+                            return False
+                        glyph = u16(sub, at)
+                        if glyph:
+                            glyphs.append(
+                                (glyph + deltas[seg]) % 65536)
+                else:
+                    # The segment maps an interval of glyph
+                    # ids (wrapping at 65536): glyph 0 alone
+                    # is .notdef, not a mapping, and any id
+                    # past the glyph count is out of range.
+                    lo = (starts[seg] + deltas[seg]) % 65536
+                    span = ends[seg] - starts[seg]
+                    if lo + span >= 65536:
+                        intervals = [(lo, 65535),
+                                     (0, lo + span - 65536)]
+                    else:
+                        intervals = [(lo, lo + span)]
+                    for a, b in intervals:
+                        if b >= num_glyphs:
+                            glyphs.append(b)
+                        elif b >= 1:
+                            glyphs.append(max(a, 1))
+        elif fmt == 6:
+            if sub_len < 10:
+                return False
+            count = u16(sub, 8)
+            if sub_len < 10 + 2 * count:
+                return False
+            glyphs = [g for g in struct.unpack_from(
+                ">%dH" % count, sub, 10) if g]
+        elif fmt in (12, 13):
+            if sub_len < 16:
+                return False
+            groups = u32(sub, 12)
+            if sub_len < 16 + 12 * groups:
+                return False
+            prev_end = -1
+            for g in range(groups):
+                first, last, glyph = struct.unpack_from(
+                    ">III", sub, 16 + 12 * g)
+                if first > last or last > 0x10FFFF \
+                        or first <= prev_end:
+                    return False
+                prev_end = last
+                if glyph:
+                    glyphs.append(glyph)
+                    if fmt == 12:
+                        glyphs.append(glyph + last - first)
+        if any(g >= num_glyphs for g in glyphs):
+            return False
+        if glyphs:
+            mapped = True
+    if not mapped:
         return False
     return base != 0 or checksum(data) == 0xB1B0AFBA
 
@@ -365,6 +612,24 @@ if face:
     if os2_len < 6 or os2_off + os2_len > len(data) \
             or struct.unpack_from(">H", data, os2_off + 4)[0] \
             != want_weight:
+        sys.exit(3)
+    # Style bits are the other identity DirectWrite
+    # selects by: name/weight edited to Bold on a regular
+    # face still carries regular fsSelection/macStyle.
+    if os2_len < 64 or b"head" not in tables:
+        sys.exit(3)
+    fs_selection = struct.unpack_from(
+        ">H", data, os2_off + 62)[0]
+    head_off, head_len = tables[b"head"]
+    if head_len < 46 or head_off + head_len > len(data):
+        sys.exit(3)
+    mac_style = struct.unpack_from(
+        ">H", data, head_off + 44)[0]
+    if want_weight >= 700:
+        if not fs_selection & 0x20 or fs_selection & 0x40 \
+                or not mac_style & 1:
+            sys.exit(3)
+    elif fs_selection & 0x20 or mac_style & 1:
         sys.exit(3)
     name_off, name_len = tables[b"name"]
     if name_len < 6 or name_off + name_len > len(data):
