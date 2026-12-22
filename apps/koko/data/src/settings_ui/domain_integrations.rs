@@ -289,7 +289,11 @@ impl Koko {
                     "computer.notes.set",
                     json!({ "id": id, "app": app, "text": self.settings_page.note_text }),
                 );
-                self.settings_page.note_edit.clear();
+                // An offline save drops unsent: closing
+                // the editor over it lost the draft.
+                if self.link.is_live() {
+                    self.settings_page.note_edit.clear();
+                }
                 self.announce();
             }
             "computerNoteDelete" => {
@@ -307,22 +311,31 @@ impl Koko {
                 };
                 let id = json_str(&note, "id");
                 let app = json_str(&note, "app");
-                self.settings_page.deleted_note = Some(note);
-                self.settings_page.toast(
-                    "computer-note-delete",
-                    &format!("Deleted the notes on {app}"),
-                    "Undo",
-                );
-                self.surface_call_tagged(
-                    store,
-                    "settings.computer.changed",
-                    "computer.notes.set",
-                    json!({ "id": id, "delete": true }),
-                );
+                // An offline delete drops unsent: the
+                // toast claimed a deletion that never
+                // happened and armed an undo for it.
+                if self.link.is_live() {
+                    self.settings_page.deleted_note = Some(note);
+                    self.settings_page.toast(
+                        "computer-note-delete",
+                        &format!("Deleted the notes on {app}"),
+                        "Undo",
+                    );
+                    self.surface_call_tagged(
+                        store,
+                        "settings.computer.changed",
+                        "computer.notes.set",
+                        json!({ "id": id, "delete": true }),
+                    );
+                }
                 self.announce();
             }
             "computerNoteUndo" => {
-                if let Some(note) = self.settings_page.deleted_note.take() {
+                // An offline undo drops unsent: taking
+                // the note spent the one undo on it.
+                if self.link.is_live()
+                    && let Some(note) = self.settings_page.deleted_note.take()
+                {
                     self.surface_call_tagged(
                         store,
                         "settings.computer.changed",

@@ -176,18 +176,45 @@ impl Koko {
     }
 
     /// Fans changed shared fields out after a landed write.
-    pub(super) fn share_changed_fields(&mut self, store: &mut Store) {
+    /// The base is consumed only once the fan-out is
+    /// decided: an offline fold, a network view that has
+    /// not landed yet (the machine list is still unknown,
+    /// not single), or a newer write still in flight (its
+    /// fields are not in the confirmed document yet, and
+    /// consuming the base here would strand them) all
+    /// keep it, and the reconnect / network-view folds
+    /// retry. Only a loaded single-machine view, an
+    /// empty diff, or a sent share settles it.
+    pub(crate) fn share_changed_fields(&mut self, store: &mut Store) {
+        if self.settings_page.share_base.is_none() || !self.link.is_live() {
+            return;
+        }
+        if !self.settings_page.network_loaded {
+            return;
+        }
+        if self
+            .settings_page
+            .store
+            .as_ref()
+            .is_some_and(|settings| settings.write_in_flight())
+        {
+            return;
+        }
+        if self.settings_page.network_machines.len() <= 1 {
+            self.settings_page.share_base = None;
+            return;
+        }
         let Some(base) = self.settings_page.share_base.take() else {
             return;
         };
-        if self.settings_page.network_machines.len() <= 1 {
-            return;
-        }
         // Borrow the confirmed settings while diffing; only the
         // changed-fields map outlives the borrow, so no whole-Settings
         // clone is needed before mutating `self` below.
         let fields = {
             let Some(current) = self.settings_page.store.as_ref().map(|s| s.confirmed()) else {
+                // No confirmed document to diff yet: keep
+                // the base for the retry that has one.
+                self.settings_page.share_base = Some(base);
                 return;
             };
             let mut fields = serde_json::Map::new();
@@ -217,11 +244,6 @@ impl Koko {
             fields
         };
         if fields.is_empty() {
-            return;
-        }
-        // An offline fan-out wedges its waiting lines
-        // over a dropped send, like an offline pick.
-        if !self.link.is_live() {
             return;
         }
         for path in fields.keys() {

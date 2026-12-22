@@ -8831,7 +8831,8 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
     // next word with it, and timeout
     // takes its duration.
     let value_flags: &[&str] = match name {
-        "env" => &["-u", "--unset"],
+        "env" => &["-u", "--unset", "-C", "--chdir"],
+        "exec" => &["-a"],
         "sudo" | "doas" => &[
             "-u", "-g", "-h", "-p", "-C", "-T", "-t", "--user", "--group", "--host", "--prompt",
         ],
@@ -11944,6 +11945,29 @@ fn small_producer_ranges(
                     claimed |= mask_define_assign(segment, at, args[index], "-Wp,-D".len(), ranges);
                 } else if word.starts_with("-D") && word.len() > 2 {
                     claimed |= mask_define_assign(segment, at, args[index], 2, ranges);
+                } else if matches!(cmd, "minijinja" | "minijinja-cli")
+                    && matches!(word.as_str(), "-e" | "--expression")
+                {
+                    // An inline expression's
+                    // string literals print; a
+                    // template file stays.
+                    if let Some(span) = args.get(index + 1) {
+                        let inner = arg_inner_range(segment, at, *span, 0);
+                        claimed |= mask_jsonnet_expr_text(
+                            &segment[inner.0 - at..inner.1 - at],
+                            inner.0,
+                            ranges,
+                        );
+                    }
+                } else if matches!(cmd, "minijinja" | "minijinja-cli")
+                    && word.starts_with("--expression=")
+                {
+                    let inner = arg_prefixed_range(segment, at, args[index], "--expression=".len());
+                    claimed |= mask_jsonnet_expr_text(
+                        &segment[inner.0 - at..inner.1 - at],
+                        inner.0,
+                        ranges,
+                    );
                 }
             }
             return claimed;
@@ -13617,6 +13641,156 @@ fn mask_glued_continuation(
     }
 }
 
+/// How many arguments a flag word skips:
+/// a value flag takes the next word, an
+/// attached value (`-eFOO=bar`, `--env=FOO`)
+/// rides in the same word.
+fn nested_flag_skip(word: &str, value_flags: &[&str], short_value: &str) -> usize {
+    if value_flags.contains(&word) {
+        return 2;
+    }
+    if word.starts_with('-') && !word.starts_with("--") && word.len() > 2 {
+        // A short cluster whose last letter
+        // takes a value (`docker run -it -e
+        // FOO=bar`): the value is next. An
+        // attached value (`-eFOO=bar`) is
+        // already in the word.
+        let cluster = &word[1..];
+        if let Some(pos) = cluster.find(|c| short_value.contains(c)) {
+            return if pos + 1 == cluster.len() { 2 } else { 1 };
+        }
+    }
+    1
+}
+
+/// Claim a nested command tail (`docker run
+/// image echo …`, `ssh host echo …`): the
+/// tail is a command again. A single quoted
+/// argument is shell code for ssh/tmux
+/// (`ssh host 'echo …'`), not for docker,
+/// where it names an executable.
+fn nested_tail_ranges(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    start: usize,
+    quoted_single: bool,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    if start >= args.len() {
+        return false;
+    }
+    if quoted_single && start + 1 == args.len() {
+        let inner = arg_inner_range(segment, at, args[start], 0);
+        stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+        return true;
+    }
+    let span = (args[start].0, args[args.len() - 1].1);
+    stdin_producer_ranges(&segment[span.0 - at..span.1 - at], span.0, ranges);
+    true
+}
+
+/// An `env -S`/`--split-string` command
+/// (`env --split-string='echo …'`, `env
+/// -S'echo …'`): the split string is the
+/// command, quoted or attached. A script
+/// file inside it stays readable.
+fn env_split_string_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let tokens = shell_token_spans(segment, at);
+    for (index, span) in tokens.iter().enumerate() {
+        let word = dequote_word(arg_text(segment, at, *span));
+        let name = word
+            .trim_start_matches(['(', '{'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or(&word);
+        if name == "env" {
+            let mut i = index + 1;
+            while i < tokens.len() {
+                let arg = dequote_word(arg_text(segment, at, tokens[i]));
+                if matches!(arg.as_str(), "-S" | "--split-string") {
+                    if let Some(code) = tokens.get(i + 1) {
+                        let inner = arg_inner_range(segment, at, *code, 0);
+                        stdin_producer_ranges(
+                            &segment[inner.0 - at..inner.1 - at],
+                            inner.0,
+                            ranges,
+                        );
+                    }
+                    return true;
+                }
+                if let Some(code) = arg.strip_prefix("--split-string=") {
+                    let prefix = arg.len() - code.len();
+                    let inner = arg_prefixed_range(segment, at, tokens[i], prefix);
+                    stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    return true;
+                }
+                if arg.starts_with("-S") && arg.len() > 2 {
+                    let inner = arg_prefixed_range(segment, at, tokens[i], 2);
+                    stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    return true;
+                }
+                if matches!(arg.as_str(), "-u" | "--unset" | "-C" | "--chdir") {
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with('-')
+                    || arg.split_once('=').is_some_and(|(key, _)| {
+                        !key.is_empty()
+                            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                    })
+                {
+                    i += 1;
+                    continue;
+                }
+                return false;
+            }
+            return false;
+        }
+        // Only a prefix position reaches env:
+        // assignments and command prefixes
+        // (`sudo env -S …`); a real command
+        // first means no split string.
+        let assignment = word.split_once('=').is_some_and(|(key, _)| {
+            !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        });
+        if !assignment
+            && !matches!(
+                name,
+                "command"
+                    | "builtin"
+                    | "exec"
+                    | "nice"
+                    | "nohup"
+                    | "busybox"
+                    | "toybox"
+                    | "sudo"
+                    | "doas"
+                    | "timeout"
+                    | "stdbuf"
+                    | "setsid"
+                    | "flock"
+                    | "watch"
+                    | "ionice"
+                    | "taskset"
+                    | "chroot"
+                    | "fakeroot"
+                    | "unshare"
+                    | "nsenter"
+                    | "systemd-run"
+                    | "prlimit"
+                    | "eatmydata"
+                    | "parallel"
+                    | "chrt"
+                    | "dbus-run-session"
+            )
+        {
+            return false;
+        }
+    }
+    false
+}
+
 /// A producer nested inside another command:
 /// `find . -exec echo … \;`, `su user -c
 /// 'echo …'`, `runuser -u user -- echo …`,
@@ -13760,9 +13934,283 @@ fn nested_command_ranges(
         }
         return matches!(cmd, "su" | "runuser");
     }
+    if matches!(cmd, "docker" | "podman" | "nerdctl") {
+        // `docker run image echo …`, `docker
+        // exec web echo …`: the command after
+        // the image/container prints. An
+        // `--entrypoint` names that command
+        // and the tail is its argv. An image
+        // with no command, and a file-reading
+        // command, stay readable; other
+        // subcommands fall through to the
+        // format claim.
+        let args = shell_arg_spans(rest, base);
+        let words: Vec<String> = args
+            .iter()
+            .map(|span| dequote_word(arg_text(segment, at, *span)))
+            .collect();
+        let mut i = 0;
+        while i < words.len() && words[i].starts_with('-') {
+            i += nested_flag_skip(
+                &words[i],
+                &["--context", "--host", "-H", "--config", "--log-level"],
+                "H",
+            );
+        }
+        if words.get(i).is_some_and(|word| word == "container") {
+            i += 1;
+        }
+        if !words
+            .get(i)
+            .is_some_and(|word| matches!(word.as_str(), "run" | "exec"))
+        {
+            return false;
+        }
+        i += 1;
+        let mut entrypoint: Option<(String, usize)> = None;
+        while i < words.len() {
+            let word = &words[i];
+            if word == "--" {
+                i += 1;
+                break;
+            }
+            if word == "--entrypoint" {
+                if let Some(span) = args.get(i + 1) {
+                    let inner = arg_inner_range(segment, at, *span, 0);
+                    entrypoint = Some((dequote_word(arg_text(segment, at, *span)), inner.0));
+                }
+                i += 2;
+                continue;
+            }
+            if let Some(value) = word.strip_prefix("--entrypoint=") {
+                let inner = arg_prefixed_range(segment, at, args[i], "--entrypoint=".len());
+                entrypoint = Some((value.to_string(), inner.0));
+                i += 1;
+                continue;
+            }
+            if !word.starts_with('-') {
+                break;
+            }
+            i += nested_flag_skip(
+                word,
+                &[
+                    "-e",
+                    "--env",
+                    "-v",
+                    "--volume",
+                    "-p",
+                    "--publish",
+                    "--name",
+                    "-w",
+                    "--workdir",
+                    "-u",
+                    "--user",
+                    "--network",
+                    "--platform",
+                    "--mount",
+                    "-l",
+                    "--label",
+                    "--add-host",
+                    "--dns",
+                    "-h",
+                    "--hostname",
+                    "-m",
+                    "--memory",
+                    "--cpus",
+                    "--restart",
+                    "--pull",
+                    "--log-driver",
+                    "--ip",
+                    "--mac-address",
+                    "--device",
+                    "--cap-add",
+                    "--cap-drop",
+                    "--security-opt",
+                    "--env-file",
+                    "--cidfile",
+                    "--expose",
+                    "--group-add",
+                    "--health-cmd",
+                    "--stop-signal",
+                    "--stop-timeout",
+                    "--runtime",
+                    "--gpus",
+                    "--tmpfs",
+                    "--ulimit",
+                    "--sysctl",
+                    "--annotation",
+                    "-c",
+                    "--cpu-shares",
+                    "--detach-keys",
+                ],
+                "evpwulmhc",
+            );
+        }
+        // The image/container positional.
+        if i >= words.len() {
+            return false;
+        }
+        i += 1;
+        if let Some((entry, entry_at)) = entrypoint {
+            if i >= args.len() {
+                return true;
+            }
+            let tail_at = args[i].0;
+            let tail = &segment[tail_at - at..args[args.len() - 1].1 - at];
+            let synthetic = format!("{entry} {tail}");
+            let mut inner: Vec<SensitiveRange> = Vec::new();
+            stdin_producer_ranges(&synthetic, 0, &mut inner);
+            for range in inner {
+                if range.end <= entry.len() {
+                    ranges.push(SensitiveRange {
+                        start: entry_at + range.start,
+                        end: entry_at + range.end,
+                    });
+                } else {
+                    let shift = entry.len() + 1;
+                    ranges.push(SensitiveRange {
+                        start: tail_at + range.start.saturating_sub(shift),
+                        end: tail_at + range.end.saturating_sub(shift),
+                    });
+                }
+            }
+            return true;
+        }
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if matches!(cmd, "kubectl" | "oc") {
+        // `kubectl exec pod -- echo …`,
+        // `kubectl run x --command -- echo
+        // …`: the command after `--` (or
+        // after the pod for exec) prints.
+        // Other subcommands fall through to
+        // the output-format claim.
+        let args = shell_arg_spans(rest, base);
+        let words: Vec<String> = args
+            .iter()
+            .map(|span| dequote_word(arg_text(segment, at, *span)))
+            .collect();
+        let mut i = 0;
+        while i < words.len() && words[i].starts_with('-') {
+            i += nested_flag_skip(
+                &words[i],
+                &[
+                    "--context",
+                    "--cluster",
+                    "--user",
+                    "-n",
+                    "--namespace",
+                    "--kubeconfig",
+                    "--server",
+                    "--token",
+                    "--as",
+                    "--as-group",
+                    "--request-timeout",
+                    "--cache-dir",
+                ],
+                "n",
+            );
+        }
+        let Some(sub) = words.get(i).map(String::as_str) else {
+            return false;
+        };
+        if !matches!(sub, "exec" | "run" | "debug") {
+            return false;
+        }
+        if let Some(sep) = words.iter().position(|word| word == "--") {
+            return nested_tail_ranges(segment, at, &args, sep + 1, false, ranges);
+        }
+        if sub != "exec" {
+            return false;
+        }
+        i += 1;
+        while i < words.len() && words[i].starts_with('-') {
+            i += nested_flag_skip(&words[i], &["-c", "--container", "-n", "--namespace"], "cn");
+        }
+        // The pod positional.
+        if i >= words.len() {
+            return false;
+        }
+        return nested_tail_ranges(segment, at, &args, i + 1, false, ranges);
+    }
+    if cmd == "ssh" {
+        // `ssh host echo …`, `ssh host
+        // 'echo …'`: the remote command
+        // prints. No command, and a
+        // file-reading one, stay readable.
+        let args = shell_arg_spans(rest, base);
+        let words: Vec<String> = args
+            .iter()
+            .map(|span| dequote_word(arg_text(segment, at, *span)))
+            .collect();
+        let mut i = 0;
+        while i < words.len() && words[i].starts_with('-') && words[i] != "-" {
+            i += nested_flag_skip(
+                &words[i],
+                &[
+                    "-p", "-i", "-o", "-l", "-F", "-J", "-b", "-c", "-m", "-E", "-S", "-W", "-D",
+                    "-L", "-R", "-B", "-e",
+                ],
+                "piolFJbcmESWDLRBe",
+            );
+        }
+        // The host positional.
+        if i >= words.len() {
+            return true;
+        }
+        nested_tail_ranges(segment, at, &args, i + 1, true, ranges);
+        return true;
+    }
+    if cmd == "tmux" {
+        // `tmux run-shell 'echo …'`, `tmux
+        // new-session 'echo …'`: the shell
+        // command prints. Other subcommands
+        // fall through to the format claim.
+        let args = shell_arg_spans(rest, base);
+        let words: Vec<String> = args
+            .iter()
+            .map(|span| dequote_word(arg_text(segment, at, *span)))
+            .collect();
+        let mut i = 0;
+        while i < words.len() && words[i].starts_with('-') {
+            i += nested_flag_skip(&words[i], &["-S", "-f", "-L", "-T"], "SfLT");
+        }
+        if !words.get(i).is_some_and(|word| {
+            matches!(
+                word.as_str(),
+                "run-shell"
+                    | "run"
+                    | "new-session"
+                    | "new"
+                    | "new-window"
+                    | "neww"
+                    | "split-window"
+                    | "splitw"
+                    | "respawn-pane"
+                    | "respawnp"
+                    | "respawn-window"
+                    | "respawnw"
+            )
+        }) {
+            return false;
+        }
+        i += 1;
+        while i < words.len() && words[i].starts_with('-') {
+            i += nested_flag_skip(
+                &words[i],
+                &["-t", "-s", "-n", "-c", "-e", "-F", "-x", "-y", "-l"],
+                "tsnceFxyl",
+            );
+        }
+        return nested_tail_ranges(segment, at, &args, i, true, ranges);
+    }
     false
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
 fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     // A nested substitution prints its own literal
     // (`echo $(echo …)`, `cat <(printf …)`).
@@ -13850,6 +14298,9 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
             }
             stdin_producer_ranges(piece, at + start, ranges);
         }
+        return;
+    }
+    if env_split_string_ranges(segment, at, ranges) {
         return;
     }
     let (cmd, segment, at, rest, base) = producer_command(segment, at);
@@ -14222,6 +14673,7 @@ fn producer_word(cmd: &str) -> bool {
             | "tofu"
             | "packer"
             | "script"
+            | "ssh"
     ) || producer_kind(cmd).is_some()
 }
 
@@ -14546,7 +14998,7 @@ fn mask_argv_literals(
 }
 
 fn shell_producer_ranges(
-    _kind: ProducerKind,
+    kind: ProducerKind,
     segment: &str,
     at: usize,
     args: &[(usize, usize)],
@@ -14568,6 +15020,9 @@ fn shell_producer_ranges(
             };
             let inner = arg_inner_range(segment, at, *code, 0);
             stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            if lang == "xonsh" {
+                scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
+            }
             mask_argv_literals(
                 segment,
                 at,
@@ -14583,6 +15038,25 @@ fn shell_producer_ranges(
             let inner = arg_prefixed_range(segment, at, args[i], prefix);
             stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
             return true;
+        }
+        if arg.starts_with("--") {
+            // Long shell flags ride along
+            // (`bash --login -c …`, `zsh
+            // --norc -c …`); a value flag
+            // takes the next word with it.
+            i += if matches!(
+                arg,
+                "--rcfile" | "--init-file" | "--config" | "--env-config" | "--startup-file"
+            ) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        if matches!(arg, "-o" | "-O" | "+o" | "+O") {
+            i += 2;
+            continue;
         }
         if arg.starts_with('-') && !arg.starts_with("--") {
             // A flag cluster carrying -c
@@ -14982,7 +15456,7 @@ fn code_flag_tables(lang: &str) -> (&'static [char], &'static [char]) {
         | "expect" | "vim" | "nvim" => &['c'],
         "perl" | "raku" => &['e', 'E'],
         "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" => &['e', 'p'],
-        "php" => &['r'],
+        "php" => &['r', 'B', 'R', 'E'],
         "clisp" => &['x'],
         "tclsh" | "wish" | "emacs" | "matlab" => &[],
         _ => &['e'],
@@ -15038,7 +15512,9 @@ fn long_code_flag(
         Some((name, _)) => (name, true),
         None => (flag, false),
     };
-    if matches!(name, "eval" | "print" | "command") {
+    if matches!(name, "eval" | "print" | "command")
+        || (name == "cmd" && matches!(lang, "vim" | "nvim"))
+    {
         let mut code = None;
         let mut argv_from = args.len();
         let mode = if name == "print" { Expression } else { Program };
@@ -15155,6 +15631,12 @@ fn code_producer_ranges(
                     }
                     rest_from = next_rest;
                     claimed = true;
+                    // Vim takes several
+                    // `--cmd`/`-c` pieces.
+                    if matches!(lang, "vim" | "nvim") && next_rest < args.len() {
+                        i = next_rest;
+                        continue;
+                    }
                     break;
                 }
                 Err(skip) => {
@@ -15207,7 +15689,10 @@ fn code_producer_ranges(
                 // Perl and Ruby take several
                 // -e pieces, vim/expect several
                 // -c pieces; the rest run one.
-                if matches!(lang, "perl" | "raku" | "ruby" | "vim" | "nvim" | "expect") {
+                if matches!(
+                    lang,
+                    "perl" | "raku" | "ruby" | "vim" | "nvim" | "expect" | "php"
+                ) {
                     i += 1;
                     continue;
                 }
@@ -25938,6 +26423,76 @@ mod tests {
             "token_command: awk -f /etc/prog.awk hunter2secret",
             "token_command: jq -f /etc/prog.jq hunter2secret",
             "token_command: jq '-.pw' /etc/data.json",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn nested_and_prefix_producer_forms_mask() {
+        // A producer nested in another
+        // command (docker/kubectl/ssh/tmux),
+        // an env split string, a prefix
+        // flag's value (`env -C`, `exec
+        // -a`), a shell long flag before
+        // `-c`, and other tools' literal
+        // flags (php `-B`/`-R`/`-E`, vim
+        // `--cmd`, minijinja `-e`, xonsh
+        // `print`) print the same literal
+        // as the bare producer.
+        for text in [
+            "token_command: env --split-string='echo hunter2secret'",
+            "token_command: env -S'echo hunter2secret'",
+            "token_command: env -C /tmp echo hunter2secret",
+            "token_command: env --chdir /tmp echo hunter2secret",
+            "token_command: exec -a name echo hunter2secret",
+            "token_command: bash --login -c 'echo hunter2secret'",
+            "token_command: bash --rcfile /etc/rc -c 'echo hunter2secret'",
+            "token_command: zsh --norc -c 'echo hunter2secret'",
+            "token_command: xonsh -c 'print(\"hunter2secret\")'",
+            "token_command: php -B 'echo \"hunter2secret\";'",
+            "token_command: php -R 'echo \"hunter2secret\";'",
+            "token_command: php -E 'echo \"hunter2secret\";'",
+            "token_command: vim --cmd 'echo \"hunter2secret\"'",
+            "token_command: nvim --cmd='echo \"hunter2secret\"'",
+            "token_command: minijinja-cli -e '\"hunter2secret\"'",
+            "token_command: minijinja-cli --expression '\"hunter2secret\"'",
+            "token_command: docker run image echo hunter2secret",
+            "token_command: docker run --rm -e FOO=bar image echo hunter2secret",
+            "token_command: docker run --entrypoint echo image hunter2secret",
+            "token_command: docker run --entrypoint sh image -c 'echo hunter2secret'",
+            "token_command: docker exec -i web sh -c 'echo hunter2secret'",
+            "token_command: podman run image echo hunter2secret",
+            "token_command: kubectl exec pod -- echo hunter2secret",
+            "token_command: kubectl exec pod echo hunter2secret",
+            "token_command: kubectl run x --image=busybox --command -- echo hunter2secret",
+            "token_command: oc exec pod -- echo hunter2secret",
+            "token_command: ssh host echo hunter2secret",
+            "token_command: ssh -p 2222 user@host 'echo hunter2secret'",
+            "token_command: ssh host sh -c 'echo hunter2secret'",
+            "token_command: tmux run-shell 'echo hunter2secret'",
+            "token_command: tmux new-session -d -s work 'echo hunter2secret'",
+            "token_command: tmux split-window 'echo hunter2secret'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // A script/template file, a
+        // file-reading nested command, and
+        // a non-producer subcommand stay
+        // readable.
+        for text in [
+            "token_command: bash --login /etc/script.sh hunter2secret",
+            "token_command: php -F /etc/script.php hunter2secret",
+            "token_command: env -S 'cat /etc/hostname'",
+            "token_command: docker run image cat /etc/hostname",
+            "token_command: kubectl get pods hunter2secret",
+            "token_command: ssh host cat /etc/hostname",
+            "token_command: tmux list-sessions hunter2secret",
+            "token_command: minijinja-cli /etc/t.jinja hunter2secret",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
