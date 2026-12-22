@@ -794,6 +794,7 @@ impl Koko {
         let page = &mut self.settings_page;
         page.loading = false;
         page.daemon_update_busy = false;
+        page.daemon_update_running = false;
         page.doctor_busy = false;
         page.integrations_busy.clear();
         page.notification_busy = false;

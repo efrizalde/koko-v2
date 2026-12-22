@@ -290,6 +290,10 @@ pub struct SettingsUi {
     pub daemon_update: Option<DaemonUpdateStatus>,
     /// A daemon update call is in flight.
     pub daemon_update_busy: bool,
+    /// The in-flight daemon update call is the run
+    /// itself (a run may supersede a check, never
+    /// itself).
+    pub daemon_update_running: bool,
     /// Daemon update problem line.
     pub daemon_update_problem: String,
     /// `daemon.info` (raw) for the About tab.
@@ -482,6 +486,7 @@ impl Default for SettingsUi {
             freed_bytes: 0,
             daemon_update: None,
             daemon_update_busy: false,
+            daemon_update_running: false,
             daemon_update_problem: String::new(),
             daemon_info: None,
             daemon_info_problem: String::new(),

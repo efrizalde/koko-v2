@@ -64,7 +64,19 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                self.settings_page.integrations_busy = id.clone();
+                // The row disables while its change is
+                // in flight, but the arm never checked:
+                // a second dispatch re-sent the same
+                // enable/disable. A different row still
+                // goes through. An offline press drops
+                // unsent and holds no busy guard.
+                if self.settings_page.integrations_busy == id {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
+                if self.link.is_live() {
+                    self.settings_page.integrations_busy = id.clone();
+                }
                 self.surface_call_tagged(
                     store,
                     "settings.integrations.changed",

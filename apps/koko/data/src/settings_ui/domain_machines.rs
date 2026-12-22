@@ -144,43 +144,86 @@ impl Koko {
                 self.announce();
             }
             "storageRefresh" => {
-                self.settings_page.storage_phase = StoragePhase::Loading;
-                self.surface_call_tagged(
-                    store,
-                    "settings.storage.stats",
-                    methods::storage::STATS,
-                    json!({}),
-                );
+                // A refresh while sizes are already
+                // reading is a twin ask, and one while a
+                // reclaim runs would supersede the
+                // reclaim's answer and repaint the phase
+                // Ready mid-compaction, re-enabling the
+                // reclaim row. An offline refresh drops
+                // unsent and must not wedge the section
+                // on "Reading sizes\u{2026}".
+                if self.link.is_live()
+                    && !matches!(
+                        self.settings_page.storage_phase,
+                        StoragePhase::Loading | StoragePhase::Reclaiming
+                    )
+                {
+                    self.settings_page.storage_phase = StoragePhase::Loading;
+                    self.surface_call_tagged(
+                        store,
+                        "settings.storage.stats",
+                        methods::storage::STATS,
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "storageReclaim" => {
-                self.settings_page.storage_phase = StoragePhase::Reclaiming;
-                self.surface_call_tagged(
-                    store,
-                    "settings.storage.reclaim",
-                    methods::storage::RECLAIM,
-                    json!({}),
-                );
+                // The row disables while reclaiming (and
+                // while images move), but the arm never
+                // checked: a second dispatch started a
+                // twin compaction. An offline reclaim
+                // drops unsent and holds no phase.
+                if self.link.is_live()
+                    && !matches!(
+                        self.settings_page.storage_phase,
+                        StoragePhase::Reclaiming | StoragePhase::Moving
+                    )
+                {
+                    self.settings_page.storage_phase = StoragePhase::Reclaiming;
+                    self.surface_call_tagged(
+                        store,
+                        "settings.storage.reclaim",
+                        methods::storage::RECLAIM,
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "daemonUpdateCheck" => {
-                self.settings_page.daemon_update_busy = true;
-                self.surface_call_tagged(
-                    store,
-                    "settings.daemon_update.check",
-                    methods::daemon_update::CHECK,
-                    json!({}),
-                );
+                // The row disables while busy, but the
+                // arm never checked: a second dispatch
+                // sent a twin check (or a check over a
+                // running update, superseding its
+                // answer). An offline check drops unsent
+                // and holds no busy guard.
+                if !self.settings_page.daemon_update_busy {
+                    self.settings_page.daemon_update_busy = self.link.is_live();
+                    self.surface_call_tagged(
+                        store,
+                        "settings.daemon_update.check",
+                        methods::daemon_update::CHECK,
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "daemonUpdateRun" => {
-                self.settings_page.daemon_update_busy = true;
-                self.surface_call_tagged(
-                    store,
-                    "settings.daemon_update.run",
-                    methods::daemon_update::RUN,
-                    json!({}),
-                );
+                // A run may supersede a check still in
+                // flight, but never itself: a second
+                // dispatch started a twin update. An
+                // offline run drops unsent and holds no
+                // busy guard.
+                if !self.settings_page.daemon_update_running {
+                    self.settings_page.daemon_update_busy = self.link.is_live();
+                    self.settings_page.daemon_update_running = self.link.is_live();
+                    self.surface_call_tagged(
+                        store,
+                        "settings.daemon_update.run",
+                        methods::daemon_update::RUN,
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "harnessUpdate" => {
@@ -188,8 +231,21 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 };
-                self.settings_page.harness_busy.push(kind.clone());
-                // The tag names the kind: a re-run supersedes
+                // The row disables while its agent is
+                // busy, but the arm never checked: a
+                // second dispatch pushed a twin busy
+                // entry and started a twin update of
+                // the same agent. A different agent
+                // still runs. An offline press drops
+                // unsent and holds no busy entry.
+                if self.settings_page.harness_busy.contains(&kind) {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
+                if self.link.is_live() {
+                    self.settings_page.harness_busy.push(kind.clone());
+                }
+                // The tag names the kind: a run supersedes
                 // only this agent's answer, and its failure
                 // settles only this agent's busy row.
                 let tag = format!("settings.harness_run:{kind}");
@@ -325,7 +381,15 @@ impl Koko {
                 self.announce();
             }
             "machineDoctor" => {
-                self.settings_page.doctor_busy = true;
+                // The row disables while busy, but the
+                // arm never checked: a second dispatch
+                // sent a twin check. An offline press
+                // drops unsent and holds no busy guard.
+                if self.settings_page.doctor_busy {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
+                self.settings_page.doctor_busy = self.link.is_live();
                 self.surface_call_tagged(
                     store,
                     "settings.network.doctor",

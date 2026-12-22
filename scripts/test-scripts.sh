@@ -461,6 +461,9 @@ bold = weight >= 700
 os2 = bytearray(96)
 struct.pack_into(">H", os2, 0, 4)            # OS/2 version
 struct.pack_into(">H", os2, 4, weight)
+struct.pack_into(">H", os2, 6, 5)             # width class
+os2[58:62] = b"FIXT"                          # vendor id
+struct.pack_into(">hh", os2, 86, 500, 700)    # x/cap height
 struct.pack_into(">H", os2, 62, 0xA0 if bold else 0xC0)
 struct.pack_into(">HH", os2, 64, 32, 127)    # first/last char
 struct.pack_into(">hhh", os2, 68, 800, -200, 0)
@@ -473,12 +476,15 @@ def checksum(raw):
 
 head = bytearray(54)
 struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
+struct.pack_into(">Hh", head, 46, 6, 2)        # lowest ppem, hint
+struct.pack_into(">I", head, 0, 0x00010000)    # head version
 struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
-struct.pack_into(">hhhh", head, 36, 0, -200, 600, 800)
+struct.pack_into(">hhhh", head, 36, 0, 0, 500, 700)  # glyph union
 struct.pack_into(">H", head, 44, 1 if bold else 0)  # macStyle
 maxp = bytearray(32)
 # version, glyphs: .notdef + U+0020..U+007F
 struct.pack_into(">IH", maxp, 0, 0x00010000, 97)
+struct.pack_into(">HHHHH", maxp, 6, 4, 1, 0, 0, 1)  # pts/contours
 # cmap format 4: 0x20..0x7F -> glyphs 1..96, plus the
 # mandatory 0xFFFF sentinel segment.
 cmap_sub = struct.pack(
@@ -489,6 +495,7 @@ cmap_sub = struct.pack(
 cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
 hhea = bytearray(36)
 struct.pack_into(">IhhhH", hhea, 0, 0x00010000, 800, -200, 0, 600)
+struct.pack_into(">hhhH", hhea, 12, 0, 100, 500, 1000)  # extrema
 struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
 hmtx = struct.pack(">HH", 600, 0) * 97
 # loca (short): .notdef empty, glyph 1 outlined, rest empty.
@@ -1716,18 +1723,24 @@ for spec in specs:
             os2 = bytearray(96)
             struct.pack_into(">H", os2, 0, 4)            # OS/2 version
             struct.pack_into(">H", os2, 4, weight)
+            struct.pack_into(">H", os2, 6, 5)             # width class
+            os2[58:62] = b"FIXT"                          # vendor id
+            struct.pack_into(">hh", os2, 86, 500, 700)    # x/cap height
             struct.pack_into(">H", os2, 62, 0xA0 if bold else 0xC0)
             struct.pack_into(">HH", os2, 64, 32, 127)    # first/last char
             struct.pack_into(">hhh", os2, 68, 800, -200, 0)
             struct.pack_into(">HH", os2, 74, 800, 200)   # win ascent/descent
             head = bytearray(54)
             struct.pack_into(">I", head, 12, 0x5F0F3CF5)  # head magic
+            struct.pack_into(">Hh", head, 46, 6, 2)        # lowest ppem, hint
+            struct.pack_into(">I", head, 0, 0x00010000)    # head version
             struct.pack_into(">H", head, 18, 1000)        # unitsPerEm
-            struct.pack_into(">hhhh", head, 36, 0, -200, 600, 800)
+            struct.pack_into(">hhhh", head, 36, 0, 0, 500, 700)  # glyph union
             struct.pack_into(">H", head, 44, 1 if bold else 0)  # macStyle
             maxp = bytearray(32)
             # version, glyphs: .notdef + U+0020..U+007F
             struct.pack_into(">IH", maxp, 0, 0x00010000, 97)
+            struct.pack_into(">HHHHH", maxp, 6, 4, 1, 0, 0, 1)  # pts/contours
             # cmap format 4: 0x20..0x7F -> glyphs 1..96, plus the
             # mandatory 0xFFFF sentinel segment.
             cmap_sub = struct.pack(
@@ -1738,6 +1751,7 @@ for spec in specs:
             cmap = struct.pack(">HHHHI", 0, 1, 3, 1, 12) + cmap_sub
             hhea = bytearray(36)
             struct.pack_into(">IhhhH", hhea, 0, 0x00010000, 800, -200, 0, 600)
+            struct.pack_into(">hhhH", hhea, 12, 0, 100, 500, 1000)  # extrema
             struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
             hmtx = struct.pack(">HH", 600, 0) * 97
             # loca (short): .notdef empty, glyph 1 outlined, rest empty.
@@ -7889,6 +7903,10 @@ def composite(flags, tail, span):
         + struct.pack(">HHhh", flags, 2, 0, 0) + tail
     data[glyf_off:glyf_off + len(glyph)] = glyph
     poke(b"loca", 4, ">H", span // 2)
+    # The composite's own maxima, so only the transform /
+    # trailing bytes can refuse it.
+    poke(b"maxp", 10, ">HH", 4, 1)
+    poke(b"maxp", 28, ">HH", 1, 1)
 if mutation == "collinear":
     poke(b"glyf", 18, ">hhhh", 0, 250, 250, -500)
     poke(b"glyf", 26, ">hhhh", 0, 350, 350, -700)
@@ -7900,6 +7918,7 @@ elif mutation == "contour-small":
     glyf_off = tables[b"glyf"][1]
     data[glyf_off:glyf_off + len(glyph)] = glyph
     loca_from(2, 18)
+    poke(b"maxp", 8, ">H", 2)
 elif mutation == "contour-aux":
     glyph = struct.pack(">hhhhh", 2, 0, 0, 500, 700) \
         + struct.pack(">HHH", 2, 3, 0) + bytes([1, 1, 1, 1]) \
@@ -7908,6 +7927,7 @@ elif mutation == "contour-aux":
     glyf_off = tables[b"glyf"][1]
     data[glyf_off:glyf_off + len(glyph)] = glyph
     loca_from(2, 18)
+    poke(b"maxp", 8, ">H", 2)
 elif mutation == "trailing-nonzero":
     poke(b"glyf", 34, ">B", 0xFF)
     loca_from(2, 18)
@@ -8057,6 +8077,442 @@ for name in cicp-before-plte mdcv-before-plte \
             itxt-valid; do
   run python3 "$ROOT/scripts/parity/compare.py" pair \
     "$TMP/q58-$name-a.png" "$TMP/q58-$name-b.png"
+  expect_status "parity valid $name passes" 0
+done
+
+echo "== q59 silent-pass gates =="
+# Summary tables were never cross-checked against the
+# outlines they summarise: a head bbox that is not the glyph
+# union, hhea extrema that disagree with hmtx/glyph widths,
+# maxp maxima below the points/contours/components/depth
+# present, and a composite bbox that is not its transformed
+# parts all bundled as the shipped Geist. Fixed-size tables
+# could carry trailing bytes, name records could duplicate /
+# unsort / hold control strings, post format-2 indices were
+# never read, cmap records could duplicate and the formats
+# the mapping walk skips (6/12/14) were only length-bounded,
+# and OS/2 class/embedding/vendor fields were unchecked.
+# Mutations rebuild the face with repaired checksums, so
+# only the agreement gate can refuse them; sorted name
+# records, format 6/12/14 maps, a referenced custom post
+# name, a correct composite, and the real Geist faces stay
+# valid controls.
+cat > "$TMP/q59_mutate_font.py" <<'PYEOF59'
+import struct, sys
+src, dst, mutation = sys.argv[1], sys.argv[2], sys.argv[3]
+data = open(src, "rb").read()
+num = struct.unpack_from(">H", data, 4)[0]
+order = []
+tables = {}
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    order.append(tag)
+    tables[tag] = bytearray(data[off:off + length])
+def poke(tag, at, fmt, *values):
+    struct.pack_into(fmt, tables[tag], at, *values)
+def composite():
+    glyf = tables[b"glyf"]
+    outlined = bytes(glyf[:34])
+    glyf[20:54] = outlined
+    poke(b"loca", 6, ">H", 27)
+    for i in range(4, 98):
+        poke(b"loca", 2 * i, ">H", 27)
+    glyph = struct.pack(">hhhhh", -1, 0, 0, 500, 700) \
+        + struct.pack(">HHhh", 0x0003, 2, 0, 0)
+    glyf[:len(glyph)] = glyph
+    poke(b"loca", 4, ">H", 10)
+    poke(b"maxp", 10, ">HH", 4, 1)
+    poke(b"maxp", 28, ">HH", 1, 1)
+def name_table(records):
+    # records: (platform, encoding, lang, name_id, text)
+    storage = 6 + 12 * len(records)
+    out = struct.pack(">HHH", 0, len(records), storage)
+    strings = b""
+    for platform, encoding, lang, name_id, text in records:
+        raw = text.encode("utf-16-be") if isinstance(text, str) \
+            else text
+        out += struct.pack(">HHHHHH", platform, encoding, lang,
+                           name_id, len(raw), len(strings))
+        strings += raw
+    return bytearray(out + strings)
+ps = "Geist-Bold"
+if mutation == "head-bbox":
+    poke(b"head", 40, ">h", 501)
+elif mutation == "head-version":
+    poke(b"head", 0, ">I", 0x00020000)
+elif mutation == "head-hint":
+    poke(b"head", 48, ">h", 3)
+elif mutation == "head-long":
+    tables[b"head"] += bytes(4)
+elif mutation == "hhea-advmax":
+    poke(b"hhea", 10, ">H", 601)
+elif mutation == "hhea-minlsb":
+    poke(b"hhea", 12, ">h", -1)
+elif mutation == "hhea-minrsb":
+    poke(b"hhea", 14, ">h", 99)
+elif mutation == "hhea-xmaxext":
+    poke(b"hhea", 16, ">h", 499)
+elif mutation == "hhea-reserved":
+    poke(b"hhea", 24, ">h", 1)
+elif mutation == "hhea-caret":
+    poke(b"hhea", 18, ">h", 0)
+elif mutation == "hhea-long":
+    tables[b"hhea"] += bytes(4)
+elif mutation == "maxp-points":
+    poke(b"maxp", 6, ">H", 3)
+elif mutation == "maxp-contours":
+    poke(b"maxp", 8, ">H", 0)
+elif mutation == "maxp-zones":
+    poke(b"maxp", 14, ">H", 3)
+elif mutation == "maxp-long":
+    tables[b"maxp"] += bytes(4)
+elif mutation == "hmtx-long":
+    tables[b"hmtx"] += bytes(2)
+elif mutation == "os2-width":
+    poke(b"OS/2", 6, ">H", 0)
+elif mutation == "os2-fstype":
+    poke(b"OS/2", 8, ">H", 0x0010)
+elif mutation == "os2-fstype-multi":
+    poke(b"OS/2", 8, ">H", 0x0006)
+elif mutation == "os2-vend":
+    tables[b"OS/2"][58] = 1
+elif mutation == "os2-firstlast":
+    poke(b"OS/2", 64, ">H", 200)
+elif mutation == "os2-xheight":
+    poke(b"OS/2", 86, ">h", 0)
+elif mutation == "post-long":
+    tables[b"post"] += bytes(4)
+elif mutation in ("post-index", "post-unreferenced",
+                  "post-duplicate-name", "post-valid"):
+    post = bytearray(32)
+    struct.pack_into(">I", post, 0, 0x00020000)
+    indices = [0] * 97
+    if mutation == "post-index":
+        indices[0] = 999
+        custom = b""
+    elif mutation == "post-unreferenced":
+        indices[0] = 258
+        custom = b"\x01a\x01b"
+    elif mutation == "post-duplicate-name":
+        indices[0], indices[1] = 258, 259
+        custom = b"\x01a\x01a"
+    else:
+        indices[0] = 258
+        custom = b"\x01a"
+    tables[b"post"] = post + struct.pack(">H", 97) \
+        + struct.pack(">97H", *indices) + custom
+elif mutation == "name-duplicate":
+    tables[b"name"] = name_table(
+        [(3, 1, 1033, 1, "Geist"), (3, 1, 1033, 1, "Geist"),
+         (3, 1, 1033, 6, ps)])
+elif mutation == "name-unsorted":
+    tables[b"name"] = name_table(
+        [(3, 1, 1033, 6, ps), (3, 1, 1033, 1, "Geist")])
+elif mutation == "name-empty":
+    tables[b"name"] = name_table([(3, 1, 1033, 6, b"")])
+elif mutation == "name-control":
+    tables[b"name"] = name_table([(3, 1, 1033, 6, "Geist\x01Bold")])
+elif mutation == "name-encoding":
+    # Encoding 7 is undefined for platform 3; 2 (ShiftJIS)
+    # is defined and stays a valid control below.
+    tables[b"name"] = name_table([(3, 7, 1033, 6, ps)])
+elif mutation == "name-shiftjis":
+    tables[b"name"] = name_table(
+        [(3, 1, 1033, 6, ps), (3, 2, 1041, 1, b"Geist")])
+elif mutation == "name-storage-gap":
+    raw = name_table([(3, 1, 1033, 6, ps)])
+    struct.pack_into(">H", raw, 4, 22)
+    tables[b"name"] = raw[:18] + bytes(4) + raw[18:]
+elif mutation == "name-sorted":
+    tables[b"name"] = name_table(
+        [(3, 1, 1033, 1, "Geist"), (3, 1, 1033, 6, ps)])
+elif mutation in ("cmap-duplicate", "cmap-unsorted",
+                  "cmap-suboff-header", "cmap-fmt4-trailing"):
+    cmap = tables[b"cmap"]
+    sub = bytes(cmap[12:])
+    if mutation == "cmap-duplicate":
+        tables[b"cmap"] = bytearray(
+            struct.pack(">HH", 0, 2)
+            + struct.pack(">HHI", 3, 1, 20)
+            + struct.pack(">HHI", 3, 1, 20) + sub)
+    elif mutation == "cmap-unsorted":
+        tables[b"cmap"] = bytearray(
+            struct.pack(">HH", 0, 2)
+            + struct.pack(">HHI", 3, 1, 20)
+            + struct.pack(">HHI", 0, 3, 20) + sub)
+    elif mutation == "cmap-suboff-header":
+        poke(b"cmap", 8, ">I", 8)
+    else:
+        poke(b"cmap", 14, ">H", len(sub) + 2)
+        tables[b"cmap"] += bytes(2)
+elif mutation in ("cmap-fmt6-lang", "cmap-fmt6-trailing",
+                  "cmap-fmt6-valid"):
+    glyphs = list(range(1, 97))
+    lang = 1 if mutation == "cmap-fmt6-lang" else 0
+    if mutation == "cmap-fmt6-trailing":
+        glyphs.append(0)
+    sub = struct.pack(">HHHHH", 6, 10 + 2 * len(glyphs), lang,
+                      32, 96) + struct.pack(
+                          ">%dH" % len(glyphs), *glyphs)
+    tables[b"cmap"] = bytearray(
+        struct.pack(">HH", 0, 1)
+        + struct.pack(">HHI", 3, 1, 12) + sub)
+elif mutation in ("cmap-fmt12-reserved", "cmap-fmt12-valid"):
+    reserved = 1 if mutation == "cmap-fmt12-reserved" else 0
+    sub = struct.pack(">HHIII", 12, reserved, 28, 0, 1) \
+        + struct.pack(">III", 32, 127, 1)
+    tables[b"cmap"] = bytearray(
+        struct.pack(">HH", 0, 1)
+        + struct.pack(">HHI", 3, 10, 12) + sub)
+elif mutation in ("cmap-fmt14-selector", "cmap-fmt14-valid"):
+    fmt4 = bytes(tables[b"cmap"][12:])
+    selector = 0x123456 if mutation == "cmap-fmt14-selector" \
+        else 0xFE0F
+    # default UVS: one range U+0041 +0; non-default: U+0042->1
+    uvs = struct.pack(">I", 1) + b"\x00\x00\x41\x00" \
+        + struct.pack(">I", 1) + b"\x00\x00\x42" \
+        + struct.pack(">H", 1)
+    fmt14 = struct.pack(">HI", 14, 10 + 11 + len(uvs)) \
+        + struct.pack(">I", 1) \
+        + selector.to_bytes(3, "big") \
+        + struct.pack(">II", 21, 29) + uvs
+    tables[b"cmap"] = bytearray(
+        struct.pack(">HH", 0, 2)
+        + struct.pack(">HHI", 0, 5, 20 + len(fmt4))
+        + struct.pack(">HHI", 3, 1, 20) + fmt4 + fmt14)
+elif mutation == "composite-bbox":
+    composite()
+    poke(b"glyf", 6, ">h", 400)
+elif mutation == "composite-maxp-points":
+    composite()
+    poke(b"maxp", 10, ">H", 3)
+elif mutation == "composite-maxp-depth":
+    composite()
+    poke(b"maxp", 30, ">H", 0)
+elif mutation == "composite-maxp-elems":
+    composite()
+    poke(b"maxp", 28, ">H", 0)
+elif mutation == "composite-point-match":
+    glyf = tables[b"glyf"]
+    outlined = bytes(glyf[:34])
+    glyf[24:58] = outlined
+    poke(b"loca", 6, ">H", 29)
+    for i in range(4, 98):
+        poke(b"loca", 2 * i, ">H", 29)
+    glyph = struct.pack(">hhhhh", -1, 0, 0, 500, 700) \
+        + struct.pack(">HHhh", 0x0023, 2, 0, 0) \
+        + struct.pack(">HHBB", 0x0000, 2, 99, 0)
+    glyf[:len(glyph)] = glyph
+    poke(b"loca", 4, ">H", 12)
+    poke(b"maxp", 10, ">HH", 8, 2)
+    poke(b"maxp", 28, ">HH", 2, 1)
+elif mutation == "composite-valid":
+    composite()
+else:
+    raise SystemExit("unknown mutation " + mutation)
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+num = len(order)
+dir_end = 12 + 16 * num
+selector = num.bit_length() - 1
+search = 16 * (1 << selector)
+out = bytearray(struct.pack(
+    ">IHHHH", 0x00010000, num, search, selector,
+    16 * num - search))
+offset = dir_end
+records = []
+for tag in order:
+    raw = bytes(tables[tag])
+    records.append((tag, offset, raw))
+    offset += (len(raw) + 3) & ~3
+for tag, off, raw in records:
+    if tag == b"head":
+        raw = raw[:8] + bytes(4) + raw[12:]
+    out += struct.pack(">4sIII", tag, checksum(raw), off, len(raw))
+for tag, off, raw in records:
+    out += raw + b"\0" * ((-len(raw)) % 4)
+head_off = next(off for tag, off, _ in records if tag == b"head")
+struct.pack_into(">I", out, head_off + 8, 0)
+struct.pack_into(
+    ">I", out, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(out))) & 0xFFFFFFFF)
+open(dst, "wb").write(bytes(out))
+PYEOF59
+for mutation in head-bbox head-version head-hint head-long \
+                hhea-advmax hhea-minlsb hhea-minrsb \
+                hhea-xmaxext hhea-reserved hhea-caret \
+                hhea-long maxp-points maxp-contours \
+                maxp-zones maxp-long hmtx-long os2-width \
+                os2-fstype os2-fstype-multi os2-vend \
+                os2-firstlast os2-xheight post-long \
+                post-index post-unreferenced \
+                post-duplicate-name name-duplicate \
+                name-unsorted name-empty name-control \
+                name-encoding name-storage-gap \
+                cmap-duplicate cmap-unsorted \
+                cmap-suboff-header cmap-fmt4-trailing \
+                cmap-fmt6-lang cmap-fmt6-trailing \
+                cmap-fmt12-reserved cmap-fmt14-selector \
+                composite-bbox composite-maxp-points \
+                composite-maxp-depth composite-maxp-elems \
+                composite-point-match; do
+  rm -rf "$TMP/q59-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q59-fonts"
+  run python3 "$TMP/q59_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q59-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q59 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q59-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle disagreeing face $mutation rejected" 2
+done
+for mutation in name-sorted name-shiftjis cmap-fmt6-valid \
+                cmap-fmt12-valid \
+                cmap-fmt14-valid post-valid composite-valid; do
+  rm -rf "$TMP/q59-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q59-fonts"
+  run python3 "$TMP/q59_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q59-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q59 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q59-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle valid face $mutation passes" 0
+done
+# The real shipped faces pass the agreement gate.
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+  "$TMP/q56-bundle/koko_logic.dll" \
+  "$ROOT/apps/koko/assets/fonts" "$TMP/q56-bundle/koko.exe"
+expect_status "bundle real Geist faces passes q59" 0
+# An eXIf header pointing at no IFD, a rational with a zero
+# denominator, an unterminated/control ASCII value, partially
+# overlapping values, a sub-IFD with a next chain, an iCCP
+# tag whose data type disagrees with its signature, nonzero
+# profile padding/trailing bytes, a duplicate sPLT colour,
+# and a reversed/control pCAL compared as clean metadata in
+# identical copies.
+cat > "$TMP/q59_png.py" <<'PYEOF59'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw = b"\x00\x80\x80\x80"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+def exif(entries, extra=b"", first=8):
+    body = b"MM\x00*" + struct.pack(">I", first) + struct.pack(
+        ">H", len(entries))
+    for tag, typ, count, value in entries:
+        body += struct.pack(">HHI", tag, typ, count) + value
+    return chunk(b"eXIf", body + struct.pack(">I", 0) + extra)
+def ifd(entries, next_ifd=0):
+    body = struct.pack(">H", len(entries))
+    for tag, typ, count, value in entries:
+        body += struct.pack(">HHI", tag, typ, count) + value
+    return body + struct.pack(">I", next_ifd)
+def profile(size=152, tag_at=144, gap_byte=0, trail_byte=0,
+            tag_type=b"desc"):
+    prof = bytearray(size)
+    prof[:4] = struct.pack(">I", size)
+    prof[8:12] = b"\x02\x10\x00\x00"
+    prof[12:16] = b"mntr"
+    prof[16:20] = b"RGB "
+    prof[20:24] = b"XYZ "
+    prof[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)
+    prof[36:40] = b"acsp"
+    prof[68:80] = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+    prof[128:132] = struct.pack(">I", 1)
+    prof[132:144] = b"desc" + struct.pack(">II", tag_at, 8)
+    if gap_byte:
+        prof[144] = gap_byte
+    prof[tag_at:tag_at + 8] = tag_type + bytes(4)
+    if trail_byte:
+        prof[size - 1] = trail_byte
+    return chunk(b"iCCP", b"name\x00\x00"
+                 + zlib.compress(bytes(prof)))
+def pcal(x0, x1, unit):
+    return chunk(b"pCAL", b"cal\x00" + struct.pack(">ii", x0, x1)
+                 + bytes([0, 2]) + unit + b"\x000.0\x001.0")
+overlap_extra = bytearray(b"a" * 160)
+# Value spans 40..140 and 50..150 (header 8 + two entries
+# and next pointer end at 38, padded to 40).
+overlap_extra[99] = 0
+overlap_extra[109] = 0
+cases = {
+    "exif-no-ifd": png(exif([], first=0)),
+    "exif-rational-zero": png(exif(
+        [(0x011A, 5, 1, struct.pack(">I", 26))],
+        struct.pack(">II", 72, 0))),
+    "exif-ascii-nonul": png(exif(
+        [(0x010F, 2, 4, b"ABCD")])),
+    "exif-ascii-control": png(exif(
+        [(0x010F, 2, 4, b"A\x01B\x00")])),
+    "exif-value-overlap": png(exif(
+        [(0x010F, 2, 100, struct.pack(">I", 40)),
+         (0x0110, 2, 100, struct.pack(">I", 50))],
+        b"\x00\x00" + bytes(overlap_extra))),
+    "exif-subifd-next": png(exif(
+        [(0x8769, 4, 1, struct.pack(">I", 26))],
+        ifd([(0x9000, 7, 4, b"0230")], next_ifd=44)
+        + ifd([(0x9000, 7, 4, b"0230")]))),
+    "iccp-tag-type": png(profile(tag_type=b"zzzz")),
+    "iccp-size-odd": png(profile(size=153)),
+    "iccp-padding": png(profile(size=160, tag_at=148,
+                                gap_byte=1)),
+    "iccp-trailing": png(profile(size=160, trail_byte=1)),
+    "splt-duplicate": png(chunk(
+        b"sPLT", b"pal\x00\x08"
+        b"\x01\x02\x03\x04\x00\x64"
+        b"\x01\x02\x03\x04\x00\x32")),
+    "pcal-reversed": png(pcal(10, 5, b"m")),
+    "pcal-unit-control": png(pcal(0, 10, b"m\x01")),
+    "exif-rational-valid": png(exif(
+        [(0x011A, 5, 1, struct.pack(">I", 26))],
+        struct.pack(">II", 72, 1))),
+    "exif-ascii-valid": png(exif(
+        [(0x010F, 2, 4, b"ABC\x00")])),
+    "exif-shared-value": png(exif(
+        [(0x010F, 2, 8, struct.pack(">I", 38)),
+         (0x0110, 2, 8, struct.pack(">I", 38))],
+        b"ABCDEFG\x00")),
+    "iccp-valid": png(profile()),
+    "splt-valid": png(chunk(
+        b"sPLT", b"pal\x00\x08"
+        b"\x01\x02\x03\x04\x00\x64"
+        b"\x05\x06\x07\x08\x00\x32")),
+    "pcal-valid": png(pcal(0, 10, b"m")),
+}
+for name, data in cases.items():
+    open(root + "/q59-" + name + "-a.png", "wb").write(data)
+    open(root + "/q59-" + name + "-b.png", "wb").write(data)
+PYEOF59
+run python3 "$TMP/q59_png.py" "$TMP"
+expect_status "q59 png fixtures written" 0
+for name in exif-no-ifd exif-rational-zero exif-ascii-nonul \
+            exif-ascii-control exif-value-overlap \
+            exif-subifd-next iccp-tag-type iccp-size-odd \
+            iccp-padding iccp-trailing splt-duplicate \
+            pcal-reversed pcal-unit-control; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q59-$name-a.png" "$TMP/q59-$name-b.png"
+  expect_status "parity malformed $name rejected" 2
+done
+for name in exif-rational-valid exif-ascii-valid \
+            exif-shared-value iccp-valid splt-valid \
+            pcal-valid; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q59-$name-a.png" "$TMP/q59-$name-b.png"
   expect_status "parity valid $name passes" 0
 done
 
