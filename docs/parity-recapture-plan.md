@@ -1121,6 +1121,25 @@ in MVP 50914784907), composer ~93.5, model picker
 91.22 light / 91.64 dark pre-picker-parity; device
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++), and again at
+`b24277c` (round 119 merged at HEAD `b24277c` —
+docs91 `ba97c0d`; tests103 `c73f980` settings busy
+guards update-all/revoke-all/join/login, data
+1011->1016; testscore93 `6e36bde` mask ansible
+debug and jsonnet -e producer values in secret
+commands, core 698->699; seeded transcript
+recapture still owed after `241620e`, picker
+recapture still owed after picker-parity
+`d56d58e`; CI on `b24277c` pending at audit time,
+result not claimed; prior CI run 50964672242 at
+`bbd8ec7` success 10/10, superseding its pending
+note; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
 estimate ~89-91%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,

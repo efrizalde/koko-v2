@@ -284,9 +284,13 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-91 audit at
-integration `bbd8ec7` (CI on `bbd8ec7` pending
+fork-tests wired `5dfaffa`; round-92 audit at
+integration `b24277c` (CI on `b24277c` pending
 at audit time, result not claimed;
+CI run 50964672242 at `bbd8ec7` success 10/10);
+earlier
+round-91 audit at `bbd8ec7` (CI on `bbd8ec7`
+pending at that audit, since success as above;
 CI run 50957910522 at `51b4f1b` success);
 earlier
 round-90 audit at `51b4f1b` (CI on `51b4f1b`
@@ -357,6 +361,22 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 119 merged at HEAD `b24277c` — docs91 `ba97c0d`,
+tests103 `c73f980` (settings busy guards update-all/
+revoke-all/join/login; data 1011->1016 tests),
+testscore93 `6e36bde` (mask ansible debug and
+jsonnet -e producer values in secret commands;
+core 698->699 tests);
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `b24277c` pending at audit
+time, result not claimed; prior CI run 50964672242
+at `bbd8ec7` success 10/10 (superseding its pending
+note); honest estimate ~89-91%, not verified 90++,
+not release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 118 merged at HEAD `bbd8ec7` — docs90 `cf75529`,
 tests102 `4fb33c8` (settings busy guards and offline
 presses; data 1005->1011 tests), testscore92 `5bbc30c`
