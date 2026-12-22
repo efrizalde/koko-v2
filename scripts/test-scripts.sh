@@ -8516,6 +8516,284 @@ for name in exif-rational-valid exif-ascii-valid \
   expect_status "parity valid $name passes" 0
 done
 
+echo "== q60 silent-pass gates =="
+# Bytes no structure owns still counted: nonzero gap/trailing
+# bytes in the sfnt (whole-font checksum repaired), an
+# unaligned table, unreferenced cmap/name storage, partially
+# overlapping cmap subtables, a flavour naming the other
+# outline format, a four-byte CFF table (or a CFF whose
+# CharStrings/charset disagree with maxp, or whose glyphs
+# draw nothing) under the Geist identity, an unread gasp
+# table, and fpgm longer than maxp's instruction maximum all
+# bundled as the shipped Geist. Zero padding, the real
+# Geist shared cmap subtable, shared name strings, a real
+# CFF face, and the real Geist faces stay valid controls.
+cat > "$TMP/q60_mutate_font.py" <<'PYEOF60'
+import struct, sys
+src, dst, mutation = sys.argv[1], sys.argv[2], sys.argv[3]
+data = open(src, "rb").read()
+num = struct.unpack_from(">H", data, 4)[0]
+order = []
+tables = {}
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    order.append(tag)
+    tables[tag] = bytearray(data[off:off + length])
+flavor = 0x00010000
+gap = b""
+trailing = b""
+def poke(tag, at, fmt, *values):
+    struct.pack_into(fmt, tables[tag], at, *values)
+def cff_index(items):
+    offsets = [1]
+    for item in items:
+        offsets.append(offsets[-1] + len(item))
+    off_size = max(1, (offsets[-1].bit_length() + 7) // 8)
+    return struct.pack(">H", len(items)) + bytes([off_size]) \
+        + b"".join(o.to_bytes(off_size, "big") for o in offsets) \
+        + b"".join(items)
+def make_cff(count=97, draws=True, charset_glyphs=97,
+             bad_token=False):
+    endchar = b"\x0e"
+    glyph = bytes([139, 139, 21, 248, 136, 6, 249, 80, 7,
+                   252, 136, 6, 14])
+    if bad_token:
+        glyph = b"\x00\x0e"
+    strings = [endchar] + [glyph if draws else endchar] \
+        + [endchar] * (count - 2)
+    charstrings = cff_index(strings)
+    charset = b"\x00" + struct.pack(
+        ">%dH" % (charset_glyphs - 1),
+        *range(1, charset_glyphs))
+    def dict_int(value):
+        return b"\x1d" + struct.pack(">i", value)
+    # Fixed-size Top DICT (int32 operands) so offsets settle.
+    top = dict_int(0) + b"\x0f" + dict_int(0) + b"\x11" \
+        + dict_int(0) + dict_int(0) + b"\x12"
+    header = bytes([1, 0, 4, 1])
+    name_index = cff_index([b"Geist-Bold"])
+    top_index = cff_index([top])
+    # A long custom string pads the face past the size floor,
+    # as the glyf padding does for the fixture faces.
+    string_index = cff_index([b"A" * 70000])
+    subr_index = cff_index([])
+    charset_at = len(header + name_index + top_index
+                     + string_index + subr_index)
+    charstrings_at = charset_at + len(charset)
+    private_at = charstrings_at + len(charstrings)
+    top = dict_int(charset_at) + b"\x0f" \
+        + dict_int(charstrings_at) + b"\x11" \
+        + dict_int(0) + dict_int(private_at) + b"\x12"
+    return header + name_index + cff_index([top]) \
+        + string_index + subr_index + charset + charstrings
+def use_cff(cff):
+    global flavor, order
+    flavor = 0x4F54544F
+    tables[b"CFF "] = bytearray(cff)
+    order = [tag for tag in order
+             if tag not in (b"glyf", b"loca")] + [b"CFF "]
+    tables[b"maxp"] = bytearray(
+        struct.pack(">IH", 0x00005000, 97))
+if mutation == "sfnt-trailing":
+    trailing = b"\xff\xff\xff\xff"
+elif mutation == "sfnt-trailing-zero":
+    trailing = bytes(4)
+elif mutation == "sfnt-gap":
+    gap = b"\xff" + bytes(3)
+elif mutation == "sfnt-gap-zero":
+    gap = bytes(4)
+elif mutation == "table-unaligned":
+    gap = bytes(1)
+elif mutation == "cmap-trailing":
+    tables[b"cmap"] += b"\xff"
+elif mutation == "cmap-trailing-zero":
+    tables[b"cmap"] += b"\x00"
+elif mutation == "cmap-shared":
+    sub = bytes(tables[b"cmap"][12:])
+    tables[b"cmap"] = bytearray(
+        struct.pack(">HH", 0, 2)
+        + struct.pack(">HHI", 0, 3, 20)
+        + struct.pack(">HHI", 3, 1, 20) + sub)
+elif mutation == "cmap-overlap":
+    # Second format-6 header encoded in the first subtable's
+    # glyph array tail, extending past its end: each parses
+    # alone, together they claim the same bytes twice.
+    glyphs = list(range(1, 97))
+    glyphs[90:96] = [6, 22, 0, 32, 6, 1]
+    first = struct.pack(">HHHHH", 6, 202, 0, 32, 96) \
+        + struct.pack(">96H", *glyphs)
+    tables[b"cmap"] = bytearray(
+        struct.pack(">HH", 0, 2)
+        + struct.pack(">HHI", 0, 3, 20)
+        + struct.pack(">HHI", 3, 1, 210) + first
+        + struct.pack(">5H", 2, 3, 4, 5, 6))
+elif mutation == "name-unreferenced":
+    tables[b"name"] += b"\xff\xff"
+elif mutation == "name-trailing-zero":
+    tables[b"name"] += bytes(2)
+elif mutation == "name-shared":
+    raw = "Geist-Bold".encode("utf-16-be")
+    tables[b"name"] = bytearray(
+        struct.pack(">HHH", 0, 2, 30)
+        + struct.pack(">HHHHHH", 3, 1, 1033, 1, len(raw), 0)
+        + struct.pack(">HHHHHH", 3, 1, 1033, 6, len(raw), 0)
+        + raw)
+elif mutation == "flavor-otto-glyf":
+    flavor = 0x4F54544F
+elif mutation == "cff-fake":
+    use_cff(b"\x01\x00\x04\x01")
+    tables[b"zzzz"] = bytearray(70000)
+    order.append(b"zzzz")
+elif mutation == "cff-count":
+    use_cff(make_cff(count=96))
+elif mutation == "cff-nodraw":
+    use_cff(make_cff(draws=False))
+elif mutation == "cff-badtoken":
+    use_cff(make_cff(bad_token=True))
+elif mutation == "cff-charset-count":
+    use_cff(make_cff(charset_glyphs=96))
+elif mutation == "cff-valid":
+    use_cff(make_cff())
+elif mutation in ("gasp-version", "gasp-bits", "gasp-order",
+                  "gasp-valid"):
+    if mutation == "gasp-version":
+        gasp = struct.pack(">HHHH", 2, 1, 0xFFFF, 0)
+    elif mutation == "gasp-bits":
+        gasp = struct.pack(">HHHH", 0, 1, 0xFFFF, 0x0004)
+    elif mutation == "gasp-order":
+        gasp = struct.pack(">HH", 1, 3) + struct.pack(
+            ">HHHHHH", 100, 0, 50, 0, 0xFFFF, 0)
+    else:
+        gasp = struct.pack(">HHHH", 1, 1, 0xFFFF, 0x000F)
+    tables[b"gasp"] = bytearray(gasp)
+    order.append(b"gasp")
+elif mutation in ("fpgm-maxp", "fpgm-valid"):
+    tables[b"fpgm"] = bytearray(100)
+    order.append(b"fpgm")
+    if mutation == "fpgm-valid":
+        poke(b"maxp", 26, ">H", 100)
+else:
+    raise SystemExit("unknown mutation " + mutation)
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+num = len(order)
+dir_end = 12 + 16 * num
+selector = num.bit_length() - 1
+search = 16 * (1 << selector)
+out = bytearray(struct.pack(
+    ">IHHHH", flavor, num, search, selector,
+    16 * num - search))
+offset = dir_end
+records = []
+for tag in order:
+    raw = bytes(tables[tag])
+    if tag == b"name" and gap:
+        offset += len(gap)
+    records.append((tag, offset, raw))
+    offset += (len(raw) + 3) & ~3
+for tag, off, raw in records:
+    if tag == b"head":
+        raw = raw[:8] + bytes(4) + raw[12:]
+    out += struct.pack(">4sIII", tag, checksum(raw), off, len(raw))
+for tag, off, raw in records:
+    if tag == b"name" and gap:
+        out += gap
+    out += raw + b"\0" * ((-len(raw)) % 4)
+out += trailing
+head_off = next(off for tag, off, _ in records if tag == b"head")
+struct.pack_into(">I", out, head_off + 8, 0)
+struct.pack_into(
+    ">I", out, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(out))) & 0xFFFFFFFF)
+open(dst, "wb").write(bytes(out))
+PYEOF60
+for mutation in sfnt-trailing sfnt-gap table-unaligned \
+                cmap-trailing cmap-overlap name-unreferenced \
+                flavor-otto-glyf cff-fake cff-count \
+                cff-nodraw cff-badtoken cff-charset-count \
+                gasp-version gasp-bits gasp-order fpgm-maxp; do
+  rm -rf "$TMP/q60-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q60-fonts"
+  run python3 "$TMP/q60_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q60-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q60 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q60-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle unowned-bytes face $mutation rejected" 2
+done
+for mutation in sfnt-trailing-zero sfnt-gap-zero \
+                cmap-trailing-zero cmap-shared \
+                name-trailing-zero name-shared cff-valid \
+                gasp-valid fpgm-valid; do
+  rm -rf "$TMP/q60-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q60-fonts"
+  run python3 "$TMP/q60_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q60-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q60 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q60-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle valid face $mutation passes" 0
+done
+# The real shipped faces pass the unowned-bytes gate.
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+  "$TMP/q56-bundle/koko_logic.dll" \
+  "$ROOT/apps/koko/assets/fonts" "$TMP/q56-bundle/koko.exe"
+expect_status "bundle real Geist faces passes q60" 0
+# Mirrors: the same trailing payload in a loose face is
+# named by the verifier and refused by dry-run (SHA256SUMS
+# repaired, so structure is the only thing wrong).
+cp -R "$TMP/win-real" "$TMP/win-trailing-font"
+python3 - "$TMP/win-trailing-font/fonts/Geist-Bold.ttf" <<'PYEOF60'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read()) + b"\xff\xff\xff\xff"
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+num = struct.unpack_from(">H", data, 4)[0]
+head_off = next(
+    struct.unpack_from(">I", data, 12 + 16 * i + 8)[0]
+    for i in range(num)
+    if struct.unpack_from(">4s", data, 12 + 16 * i)[0] == b"head")
+struct.pack_into(">I", data, head_off + 8, 0)
+struct.pack_into(
+    ">I", data, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF)
+open(path, "wb").write(bytes(data))
+PYEOF60
+verify windows-exact "$TMP/win-trailing-font"
+expect_status "windows-exact trailing-payload face invalid" 1
+expect_contains "trailing-payload face named" \
+  "bad-font-structure:fonts/Geist-Bold.ttf"
+python3 - "$TMP/win-trailing-font" <<'PYEOF60'
+import hashlib, pathlib, sys
+root = pathlib.Path(sys.argv[1])
+sums = root / "SHA256SUMS.txt"
+lines = []
+for line in sums.read_text().splitlines():
+    digest, _, name = line.partition("  ")
+    if name.strip().lstrip("*") == "fonts/Geist-Bold.ttf":
+        digest = hashlib.sha256(
+            (root / "fonts/Geist-Bold.ttf").read_bytes()).hexdigest()
+        line = f"{digest}  {name}"
+    lines.append(line)
+sums.write_text("\n".join(lines) + "\n")
+PYEOF60
+run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/win-trailing-font"
+expect_status "dry-run trailing-payload face not real" 1
+
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
