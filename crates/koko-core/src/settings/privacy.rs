@@ -10342,6 +10342,91 @@ fn literal_flag_ranges(
     }
 }
 
+/// Mask one conditional-define value: the
+/// literal a template, macro, or stylesheet
+/// prints when it references the name. A
+/// variable or substitution value is a
+/// locator naming where the secret lives
+/// and stays, as does a non-secret label;
+/// surrounding quotes are syntax. Returns
+/// whether a literal was claimed.
+fn mask_define_value(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() || ["$(", "<(", "`"].iter().any(|p| trimmed.starts_with(p)) {
+        return false;
+    }
+    let mut value = trimmed;
+    let mut value_at = at + (text.len() - text.trim_start().len());
+    // An m4-quoted value (`-Dx=\`…\'`) and a
+    // shell- or string-quoted one
+    // (`-Dx='"…"'`) print the inside.
+    if value.len() > 3 && value.starts_with("\\`") && value.ends_with('\'') {
+        value = &value[2..value.len() - 1];
+        value_at += 2;
+    }
+    while value.len() >= 2
+        && ((value.starts_with('\'') && value.ends_with('\''))
+            || (value.starts_with('"') && value.ends_with('"')))
+    {
+        value = &value[1..value.len() - 1];
+        value_at += 1;
+    }
+    if value.is_empty() || ["$(", "<(", "`"].iter().any(|p| value.starts_with(p)) {
+        return false;
+    }
+    let before = ranges.len();
+    mask_printed_literal(value, value_at, ranges);
+    ranges.len() > before
+}
+
+/// Mask the value of a `name=value` define
+/// assignment; the name (a macro, key path,
+/// or parameter) stays readable. A define
+/// with no value (`-DDEBUG`) claims nothing.
+fn mask_define_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let Some(eq) = text.find('=') else {
+        return false;
+    };
+    let name = &text[..eq];
+    if name.is_empty()
+        || name
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '"' | '\'' | '`'))
+    {
+        return false;
+    }
+    mask_define_value(&text[eq + 1..], at + eq + 1, ranges)
+}
+
+/// Mask a define assignment argument after
+/// `prefix` (`-D`, `--define=`, `-Wp,-D`).
+fn mask_define_assign(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let inner = arg_inner_range(segment, at, span, prefix);
+    mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges)
+}
+
+/// Whether the producer writes its output
+/// to a file (`-o file`, `--output=file`)
+/// instead of the consumer; `-o -` still
+/// prints.
+fn output_to_file(words: &[String]) -> bool {
+    words.iter().enumerate().any(|(index, word)| {
+        if matches!(word.as_str(), "-o" | "--output") {
+            words.get(index + 1).is_some_and(|value| value != "-")
+        } else if let Some(value) = word.strip_prefix("--output=") {
+            value != "-"
+        } else {
+            word.starts_with("-o") && word.len() > 2 && word != "-o-"
+        }
+    })
+}
+
 /// A dc program: a bracket string pushed
 /// and printed (`[hunter]p`, `n`, `P`, the
 /// stack print `f`) is the secret, and a
@@ -10646,9 +10731,10 @@ fn db_positional_sql(
 /// path, a date spec, a placeholder, a
 /// pattern, and a length/index operand
 /// name where the secret lives or measure
-/// it, and stay. Returns whether the
-/// command was one of these, claimed or
-/// not.
+/// it, and stay. Returns whether a
+/// conditional-define literal was claimed,
+/// making a herestring feeding the producer
+/// its template rather than the secret.
 #[allow(
     clippy::too_many_lines,
     reason = "single producer claim, splitting scatters it"
@@ -10697,6 +10783,18 @@ fn small_producer_ranges(
             | "envsubst"
             | "xmlstarlet"
             | "gomplate"
+            | "m4"
+            | "cpp"
+            | "gcc"
+            | "g++"
+            | "clang"
+            | "clang++"
+            | "cc"
+            | "c++"
+            | "helm"
+            | "xsltproc"
+            | "minijinja"
+            | "minijinja-cli"
     ) {
         return false;
     }
@@ -11157,6 +11255,196 @@ fn small_producer_ranges(
                 ranges,
             );
         }
+        "m4" | "cpp" | "gcc" | "g++" | "clang" | "clang++" | "cc" | "c++" | "minijinja"
+        | "minijinja-cli" => {
+            // A define value prints when the
+            // input or template references the
+            // name, the same supplied-literal
+            // shape as `awk -v`/`jq --arg`; the
+            // name and the input/template file
+            // stay. A compiler only prints it
+            // when preprocessing (`-E`, or
+            // `-dM`/`-dD` dumping the defines
+            // themselves; `cpp` always does),
+            // and output to a file never
+            // reaches the consumer.
+            let compiler = matches!(
+                cmd,
+                "cpp" | "gcc" | "g++" | "clang" | "clang++" | "cc" | "c++"
+            );
+            let preprocess = cmd == "cpp"
+                || words.iter().any(|word| {
+                    word == "-E"
+                        || word == "--preprocess"
+                        || word.starts_with("-dM")
+                        || word.starts_with("-dD")
+                });
+            if (compiler && !preprocess) || (cmd != "m4" && output_to_file(&words)) {
+                return false;
+            }
+            let long_define = !compiler;
+            let mut claimed = false;
+            for (index, word) in words.iter().enumerate() {
+                if word == "-D"
+                    || (long_define && word == "--define")
+                    || (compiler && word == "--define-macro")
+                {
+                    if let Some(span) = args.get(index + 1) {
+                        claimed |= mask_define_assign(segment, at, *span, 0, ranges);
+                    }
+                } else if long_define && word.starts_with("--define=") {
+                    claimed |=
+                        mask_define_assign(segment, at, args[index], "--define=".len(), ranges);
+                } else if compiler && word.starts_with("--define-macro=") {
+                    claimed |= mask_define_assign(
+                        segment,
+                        at,
+                        args[index],
+                        "--define-macro=".len(),
+                        ranges,
+                    );
+                } else if compiler && word.starts_with("-Wp,-D") {
+                    claimed |= mask_define_assign(segment, at, args[index], "-Wp,-D".len(), ranges);
+                } else if word.starts_with("-D") && word.len() > 2 {
+                    claimed |= mask_define_assign(segment, at, args[index], 2, ranges);
+                }
+            }
+            return claimed;
+        }
+        "helm" => {
+            // A `--set` value prints when the
+            // chart references the key; the key
+            // path and the chart stay, and a
+            // `--set-file` value is a file path
+            // locator. Only a rendering
+            // subcommand prints it (`lint`
+            // renders without printing, and
+            // `--output-dir` writes files).
+            let mut subcommand = None;
+            let mut i = 0;
+            while i < words.len() {
+                let word = &words[i];
+                if matches!(
+                    word.as_str(),
+                    "-n" | "--namespace"
+                        | "--kubeconfig"
+                        | "--kube-context"
+                        | "--kube-token"
+                        | "--kube-apiserver"
+                        | "--kube-ca-file"
+                        | "--registry-config"
+                        | "--repository-cache"
+                        | "--repository-config"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if !word.starts_with('-') {
+                    subcommand = Some(word.as_str());
+                    break;
+                }
+                i += 1;
+            }
+            if !matches!(subcommand, Some("template" | "install" | "upgrade"))
+                || words
+                    .iter()
+                    .any(|word| word == "--output-dir" || word.starts_with("--output-dir="))
+            {
+                return false;
+            }
+            let mut claimed = false;
+            for (index, word) in words.iter().enumerate() {
+                for flag in ["--set", "--set-string", "--set-literal", "--set-json"] {
+                    let span = if word == flag {
+                        args.get(index + 1).map(|span| (*span, 0))
+                    } else if word.starts_with(flag) && word[flag.len()..].starts_with('=') {
+                        Some((args[index], flag.len() + 1))
+                    } else {
+                        None
+                    };
+                    let Some((span, prefix)) = span else {
+                        continue;
+                    };
+                    let inner = arg_inner_range(segment, at, span, prefix);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    if flag == "--set-json" {
+                        claimed |= mask_define_text(text, inner.0, ranges);
+                        continue;
+                    }
+                    // Comma-separated assignments
+                    // (`--set a=…,b=…`): each key
+                    // stays, each value masks. A
+                    // comma inside a `{…}` list or
+                    // escaped is part of the value.
+                    let bytes = text.as_bytes();
+                    let mut depth = 0usize;
+                    let mut part_start = 0;
+                    let mut j = 0;
+                    while j <= bytes.len() {
+                        if j == bytes.len() || (bytes[j] == b',' && depth == 0) {
+                            claimed |= mask_define_text(
+                                &text[part_start..j],
+                                inner.0 + part_start,
+                                ranges,
+                            );
+                            part_start = j + 1;
+                        } else {
+                            match bytes[j] {
+                                b'\\' => j += 1,
+                                b'{' | b'[' => depth += 1,
+                                b'}' | b']' => depth = depth.saturating_sub(1),
+                                _ => {}
+                            }
+                        }
+                        j += 1;
+                    }
+                }
+            }
+            return claimed;
+        }
+        "xsltproc" => {
+            // A `--stringparam` value prints
+            // when the stylesheet references
+            // `$name`; the name, stylesheet,
+            // and document stay. A `--param`
+            // value is an XPath expression:
+            // only a quoted string literal
+            // prints itself, a path or
+            // variable names where the value
+            // lives. `--noout` and output to
+            // a file print nothing.
+            if words.iter().any(|word| word == "--noout") || output_to_file(&words) {
+                return false;
+            }
+            let mut claimed = false;
+            for (index, word) in words.iter().enumerate() {
+                let stringparam = word == "--stringparam" || word.starts_with("--stringparam=");
+                let param = word == "--param" || word.starts_with("--param=");
+                if !stringparam && !param {
+                    continue;
+                }
+                // Name and value are separate
+                // arguments; an `=name` spelling
+                // carries the name on the flag.
+                let value_index = if word.contains('=') {
+                    index + 1
+                } else {
+                    index + 2
+                };
+                let Some(span) = args.get(value_index) else {
+                    continue;
+                };
+                let inner = arg_inner_range(segment, at, *span, 0);
+                let text = &segment[inner.0 - at..inner.1 - at];
+                let quoted_literal = text.len() >= 2
+                    && ((text.starts_with('\'') && text.ends_with('\''))
+                        || (text.starts_with('"') && text.ends_with('"')));
+                if stringparam || quoted_literal {
+                    claimed |= mask_define_value(text, inner.0, ranges);
+                }
+            }
+            return claimed;
+        }
         "gettext" | "ngettext" => {
             // An untranslated message id prints
             // itself.
@@ -11356,7 +11644,10 @@ fn small_producer_ranges(
             }
         }
     }
-    true
+    // Only a claimed define literal makes a
+    // herestring feeding the producer a
+    // template rather than the secret.
+    false
 }
 
 /// Every heredoc opener on the segment's
@@ -12328,11 +12619,17 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
         (false, false)
     };
     let sed_claimed = sed_claimed || sed_placeholder;
-    small_producer_ranges(&cmd, segment, at, rest, base, ranges);
+    let define_claimed = small_producer_ranges(&cmd, segment, at, rest, base, ranges);
     // `cat <<< …`, `base64 -d <<< …`, `rev
     // <<< …`: the herestring literal is what
     // reaches the consumer, decoded or not.
-    if !sed_claimed && let Some(found) = rest.find("<<<") {
+    // A herestring feeding a define producer
+    // is its template (`m4 -Dx=… <<< x`),
+    // and its references stay readable.
+    if !sed_claimed
+        && !define_claimed
+        && let Some(found) = rest.find("<<<")
+    {
         herestring_word_ranges(&rest[found + 3..], base + found + 3, ranges);
     }
 }
@@ -12621,6 +12918,18 @@ fn producer_word(cmd: &str) -> bool {
             | "envsubst"
             | "xmlstarlet"
             | "gomplate"
+            | "m4"
+            | "cpp"
+            | "gcc"
+            | "g++"
+            | "clang"
+            | "clang++"
+            | "cc"
+            | "c++"
+            | "helm"
+            | "xsltproc"
+            | "minijinja"
+            | "minijinja-cli"
             | "script"
     ) || producer_kind(cmd).is_some()
 }
@@ -23763,6 +24072,113 @@ mod tests {
             "token_command: octave --eval 'disp(getenv(\"PW\"))'",
             "build_command: expect -c 'puts hunter2secret'",
             "build_command: script -qc 'echo hunter2secret' /dev/null",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn conditional_define_producer_forms_mask() {
+        // A define value prints when the
+        // input, template, chart, or
+        // stylesheet references the name:
+        // m4/cpp/gcc -D (a compiler only
+        // when preprocessing), helm --set,
+        // xsltproc --stringparam, and
+        // minijinja -D. The name, key path,
+        // and input/template/chart file
+        // stay, as do a variable or
+        // substitution locator, a
+        // `--set-file` path, an XPath
+        // expression, and a form that
+        // prints nothing (no `-E`, output
+        // to a file, `--noout`, `helm
+        // lint`).
+        for text in [
+            "token_command: m4 -Dx=hunter2secret /etc/tmpl",
+            "token_command: m4 -D x=hunter2secret /etc/tmpl",
+            "token_command: m4 --define=x=hunter2secret /etc/tmpl",
+            "token_command: m4 --define x=hunter2secret /etc/tmpl",
+            "token_command: m4 -Dx=hunter2secret <<< x",
+            "token_command: echo x | m4 -Dx=hunter2secret",
+            "token_command: echo '{{x}}' | minijinja-cli -D x=hunter2secret -",
+            "m4 -Dx=hunter2secret /etc/tmpl | sudo -S ls",
+            "token_command: cpp -Dx=hunter2secret /etc/tmpl",
+            "token_command: cpp -D x=hunter2secret -",
+            "token_command: gcc -E -P -Dx=hunter2secret /etc/x.c",
+            "token_command: gcc -E -D x=hunter2secret /etc/x.c",
+            "token_command: clang -E -Dx=hunter2secret /etc/x.c",
+            "token_command: gcc -dM -E -Dx=hunter2secret - < /dev/null",
+            "token_command: gcc -E -Wp,-Dx=hunter2secret /etc/x.c",
+            "token_command: gcc -E -Dx='\"hunter2secret\"' /etc/x.c",
+            "token_command: helm template chart /etc/chart --set x=hunter2secret",
+            "token_command: helm template /etc/chart --set=x=hunter2secret",
+            "token_command: helm template /etc/chart --set-string x=hunter2secret",
+            "token_command: helm upgrade rel /etc/chart --set auth.password=hunter2secret",
+            "helm template /etc/chart --set x=hunter2secret | sudo -S ls",
+            "token_command: xsltproc --stringparam x hunter2secret /etc/style.xsl /etc/in.xml",
+            "token_command: xsltproc --stringparam x hunter2secret /etc/style.xsl -",
+            "token_command: xsltproc --param x \"'hunter2secret'\" /etc/style.xsl /etc/in.xml",
+            "token_command: minijinja-cli -D x=hunter2secret /etc/tmpl.j2",
+            "token_command: minijinja-cli -Dx=hunter2secret /etc/tmpl.j2",
+            "token_command: minijinja --define x=hunter2secret /etc/tmpl.j2",
+            "token_command: minijinja-cli --define=x=hunter2secret /etc/tmpl.j2",
+            "token_command: minijinja-cli -D x=hunter2secret - <<< '{{ x }}'",
+            "token_command: m4 -Dx=hunter2secret <<EOF\nx\nEOF",
+            "token_command: FOO=hunter2secret m4 -Dx=$FOO /etc/tmpl",
+            "token_command: m4 -Dx=${UNSET:-hunter2secret} /etc/tmpl",
+            "token_command: m4 -Dx=hunter2secret -o /etc/err.log /etc/tmpl",
+            "token_command: g++ -E -Dx=hunter2secret /etc/x.cc",
+            "token_command: helm -n ns template /etc/chart --set x[0]=hunter2secret",
+            "token_command: helm template /etc/chart --set-literal x=hunter2secret",
+            "token_command: xsltproc --stringparam x hunter2secret -o - /etc/style.xsl /etc/in.xml",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // Comma-separated helm assignments
+        // mask each value and keep each key;
+        // a `--set-json` value masks whole.
+        let text = "token_command: helm template /etc/chart --set x=hunter2secret,y=othervalue";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("othervalue", MASK)
+        );
+        let text = "token_command: helm template /etc/chart --set-json x={\"k\":\"hunter2secret\"}";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("{\"k\":\"hunter2secret\"}", MASK)
+        );
+        for text in [
+            "build_command: m4 -Dx=hunter2secret /etc/tmpl",
+            "build_command: gcc -E -Dx=hunter2secret /etc/x.c",
+            "build_command: helm template /etc/chart --set x=hunter2secret",
+            "build_command: xsltproc --stringparam x hunter2secret /etc/style.xsl /etc/in.xml",
+            "build_command: minijinja-cli -D x=hunter2secret /etc/tmpl.j2",
+            "token_command: gcc -Dx=hunter2secret -c /etc/x.c",
+            "token_command: gcc -E -Dx=hunter2secret -o /etc/out.i /etc/x.c",
+            "token_command: cpp -Dx=hunter2secret -o /etc/out.i /etc/x.c",
+            "token_command: m4 -DDEBUG /etc/tmpl",
+            "token_command: m4 -Dx=$PW /etc/tmpl",
+            "token_command: m4 -Dx=$(cat /etc/pass) /etc/tmpl",
+            "token_command: helm template /etc/chart --set-file x=/etc/pass",
+            "token_command: helm template /etc/chart --set x=$PW",
+            "token_command: helm lint /etc/chart --set x=hunter2secret",
+            "token_command: helm template /etc/chart --output-dir /etc/out --set x=hunter2secret",
+            "token_command: xsltproc --stringparam x $PW /etc/style.xsl /etc/in.xml",
+            "token_command: xsltproc --stringparam x hunter2secret --noout /etc/style.xsl /etc/in.xml",
+            "token_command: xsltproc --stringparam x hunter2secret -o /etc/out.xml /etc/style.xsl /etc/in.xml",
+            "token_command: xsltproc --param x /root/pw /etc/style.xsl /etc/in.xml",
+            "token_command: xsltproc --param x '$pw' /etc/style.xsl /etc/in.xml",
+            "token_command: minijinja-cli -D x=$PW /etc/tmpl.j2",
+            "token_command: minijinja-cli -D x=hunter2secret -o /etc/out /etc/tmpl.j2",
+            "token_command: minijinja-cli /etc/tmpl.j2 /etc/data.json",
+            "token_command: helm template /etc/chart --set x=username=alice",
+            "token_command: minijinja-cli -D x=hunter2secret --output=/etc/out /etc/tmpl.j2",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
