@@ -142,9 +142,22 @@ impl Koko {
                 self.announce();
             }
             "settingsRetry" => {
-                self.settings_page.read_problem.clear();
-                self.settings_page.loading = true;
-                self.surface_call_tagged(store, "settings.get", methods::settings::GET, json!({}));
+                // An offline retry cleared the problem
+                // (and with it the retry row) and set
+                // loading over the dropped fetch: the
+                // page read "Reading…" with no way back,
+                // and the flag blocked the doc fetch on
+                // later opens. Keep the problem row.
+                if self.link.is_live() {
+                    self.settings_page.read_problem.clear();
+                    self.settings_page.loading = true;
+                    self.surface_call_tagged(
+                        store,
+                        "settings.get",
+                        methods::settings::GET,
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "settingsEdit" => {
@@ -483,10 +496,9 @@ impl Koko {
             path.to_string(),
             format!("Waiting for {}", item.machines.join(", ")),
         );
-        self.surface_call_tagged(
+        self.settings_share_call(
             store,
-            "settings.share",
-            "settings.share",
+            vec![path.to_string()],
             json!({ "fields": { path: item.value.as_ref().unwrap_or(&Json::Null) } }),
         );
         self.announce();

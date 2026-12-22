@@ -9877,7 +9877,7 @@ fn sed_producer_ranges(
     let mut claimed = false;
     let mut placeholder_input = false;
     for (span, prefix) in scripts {
-        let inner = arg_inner_range(segment, at, span, prefix);
+        let inner = arg_prefixed_range(segment, at, span, prefix);
         let (script_claimed, locator) =
             sed_script_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
         claimed |= script_claimed;
@@ -10210,7 +10210,7 @@ fn mask_format_arg(
     style: FormatStyle,
     ranges: &mut Vec<SensitiveRange>,
 ) {
-    let inner = arg_inner_range(segment, at, span, prefix);
+    let inner = arg_prefixed_range(segment, at, span, prefix);
     let text = &segment[inner.0 - at..inner.1 - at];
     if text.starts_with('$') {
         shell_expansion_ranges(text, inner.0, ranges);
@@ -10294,7 +10294,7 @@ fn code_flag_ranges(
                     .or_else(|| (!flag.starts_with("--") && !tail.is_empty()).then_some(tail))
             }) {
                 let prefix = word.len() - value.len();
-                let inner = arg_inner_range(segment, at, args[index], prefix);
+                let inner = arg_prefixed_range(segment, at, args[index], prefix);
                 scan(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
             }
         }
@@ -10332,7 +10332,7 @@ fn literal_flag_ranges(
                     .or_else(|| (!flag.starts_with("--") && !tail.is_empty()).then_some(tail))
             }) {
                 let prefix = word.len() - value.len();
-                let inner = arg_inner_range(segment, at, args[index], prefix);
+                let inner = arg_prefixed_range(segment, at, args[index], prefix);
                 let text = &segment[inner.0 - at..inner.1 - at];
                 if text.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
                     mask_printed_literal(text, inner.0, ranges);
@@ -10429,7 +10429,7 @@ fn mask_define_assign(
     prefix: usize,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
-    let inner = arg_inner_range(segment, at, span, prefix);
+    let inner = arg_prefixed_range(segment, at, span, prefix);
     mask_define_text(&segment[inner.0 - at..inner.1 - at], inner.0, ranges)
 }
 
@@ -11613,7 +11613,7 @@ fn small_producer_ranges(
                     if let Some(value) = word.strip_prefix(flag)
                         && !value.is_empty()
                     {
-                        let inner = arg_inner_range(segment, at, args[index], flag.len());
+                        let inner = arg_prefixed_range(segment, at, args[index], flag.len());
                         mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
                     }
                 }
@@ -11804,7 +11804,7 @@ fn small_producer_ranges(
                 } else {
                     continue;
                 };
-                let inner = arg_inner_range(segment, at, span, prefix);
+                let inner = arg_prefixed_range(segment, at, span, prefix);
                 let text = &segment[inner.0 - at..inner.1 - at];
                 if word.starts_with("--template") {
                     mask_format_literal_runs(text, inner.0, FormatStyle::GoTemplate, ranges);
@@ -12002,7 +12002,7 @@ fn small_producer_ranges(
                     let Some((span, prefix)) = span else {
                         continue;
                     };
-                    let inner = arg_inner_range(segment, at, span, prefix);
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
                     let text = &segment[inner.0 - at..inner.1 - at];
                     if flag == "--set-json" {
                         claimed |= mask_define_text(text, inner.0, ranges);
@@ -12152,7 +12152,7 @@ fn small_producer_ranges(
                     else {
                         continue;
                     };
-                    let inner = arg_inner_range(segment, at, span, prefix);
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
                     let text = &segment[inner.0 - at..inner.1 - at];
                     claimed |= match kind {
                         0 => mask_define_text(text, inner.0, ranges),
@@ -12182,7 +12182,7 @@ fn small_producer_ranges(
                 let debug = (0..words.len()).any(|index| {
                     supplied_flag_span(&words, &args, index, &["-m", "--module-name"]).is_some_and(
                         |(span, prefix)| {
-                            let inner = arg_inner_range(segment, at, span, prefix);
+                            let inner = arg_prefixed_range(segment, at, span, prefix);
                             let module = &segment[inner.0 - at..inner.1 - at];
                             module.rsplit('.').next() == Some("debug")
                         },
@@ -12193,7 +12193,7 @@ fn small_producer_ranges(
                         if let Some((span, prefix)) =
                             supplied_flag_span(&words, &args, index, &["-a", "--args"])
                         {
-                            let inner = arg_inner_range(segment, at, span, prefix);
+                            let inner = arg_prefixed_range(segment, at, span, prefix);
                             claimed |= mask_ansible_debug_text(
                                 &segment[inner.0 - at..inner.1 - at],
                                 inner.0,
@@ -12208,7 +12208,7 @@ fn small_producer_ranges(
                     if let Some((span, prefix)) =
                         supplied_flag_span(&words, &args, index, &["-e", "--exec"])
                     {
-                        let inner = arg_inner_range(segment, at, span, prefix);
+                        let inner = arg_prefixed_range(segment, at, span, prefix);
                         claimed |= mask_jsonnet_expr_text(
                             &segment[inner.0 - at..inner.1 - at],
                             inner.0,
@@ -12761,7 +12761,7 @@ fn small_producer_ranges(
                     None
                 };
                 if let Some((span, prefix)) = span {
-                    let inner = arg_inner_range(segment, at, span, prefix);
+                    let inner = arg_prefixed_range(segment, at, span, prefix);
                     scan_interpreter_code(
                         &segment[inner.0 - at..inner.1 - at],
                         inner.0,
@@ -13688,7 +13688,7 @@ fn nested_command_ranges(
             let arg = dequote_word(arg_text(segment, at, *span));
             if let Some(code) = arg.strip_prefix("--command=") {
                 let prefix = arg.len() - code.len();
-                let inner = arg_inner_range(segment, at, *span, prefix);
+                let inner = arg_prefixed_range(segment, at, *span, prefix);
                 stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
                 return true;
             }
@@ -14374,7 +14374,7 @@ fn mask_arg_inner(
     prefix: usize,
     ranges: &mut Vec<SensitiveRange>,
 ) {
-    let (start, end) = arg_inner_range(segment, at, span, prefix);
+    let (start, end) = arg_prefixed_range(segment, at, span, prefix);
     if end > start {
         ranges.push(SensitiveRange { start, end });
     }
@@ -14390,8 +14390,12 @@ fn mask_assign_value(
     prefix: usize,
     ranges: &mut Vec<SensitiveRange>,
 ) {
-    let text = arg_text(segment, at, span);
-    if let Some(eq) = text[prefix..].find('=') {
+    // The `=` offset is in dequoted
+    // coordinates, so a whole-argument
+    // quote (`'-vpw=…'`, `'pw=…'`) does
+    // not shift the value span.
+    let text = dequote_word(arg_text(segment, at, span));
+    if let Some(eq) = text[prefix.min(text.len())..].find('=') {
         mask_arg_inner(segment, at, span, prefix + eq + 1, ranges);
     }
 }
@@ -14433,7 +14437,7 @@ fn scan_arg(
     mode: CodeMode,
     ranges: &mut Vec<SensitiveRange>,
 ) -> (usize, usize) {
-    let inner = arg_inner_range(segment, at, span, prefix);
+    let inner = arg_prefixed_range(segment, at, span, prefix);
     scan_code_range(segment, at, inner, kind, lang, mode, ranges);
     inner
 }
@@ -14551,7 +14555,13 @@ fn shell_producer_ranges(
 ) -> bool {
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        // A whole-argument quote (`'-c…'`,
+        // `'--command=…'`) names the same
+        // flag; match the dequoted word and
+        // let `arg_prefixed_range` map the
+        // prefix back to the raw span.
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        let arg = arg.as_str();
         if matches!(arg, "-c" | "--command" | "--commands" | "-command") {
             let Some(code) = args.get(i + 1) else {
                 return false;
@@ -14570,7 +14580,7 @@ fn shell_producer_ranges(
         }
         if let Some(code) = arg.strip_prefix("--command=") {
             let prefix = arg.len() - code.len();
-            let inner = arg_inner_range(segment, at, args[i], prefix);
+            let inner = arg_prefixed_range(segment, at, args[i], prefix);
             stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
             return true;
         }
@@ -14601,8 +14611,12 @@ fn shell_producer_ranges(
                     );
                     return true;
                 }
-                if after.starts_with(['\'', '"']) {
-                    let inner = arg_inner_range(segment, at, args[i], pos + 2);
+                // Attached code (`-c'echo …'`,
+                // `'-cecho …'`): anything past
+                // the cluster letters that is
+                // not more cluster letters.
+                if !after.is_empty() {
+                    let inner = arg_prefixed_range(segment, at, args[i], pos + 2);
                     stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
                     return true;
                 }
@@ -14629,7 +14643,8 @@ fn powershell_producer_ranges(
     let segment_end = at + segment.len();
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        let arg = arg.as_str();
         let lower = arg.to_ascii_lowercase();
         if matches!(lower.as_str(), "-command" | "-c" | "--command") {
             let Some(code) = args.get(i + 1) else {
@@ -14648,7 +14663,7 @@ fn powershell_producer_ranges(
         }
         if lower.starts_with("-command:") || lower.starts_with("-c:") {
             let prefix = lower.find(':').map_or(0, |colon| colon + 1);
-            let inner = arg_inner_range(segment, at, args[i], prefix);
+            let inner = arg_prefixed_range(segment, at, args[i], prefix);
             scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
             return true;
         }
@@ -14714,7 +14729,9 @@ fn cmd_eval_producer_ranges(
     let start = if kind == ProducerKind::Cmd {
         let Some(flag) = args.iter().position(|span| {
             matches!(
-                arg_text(segment, at, *span).to_ascii_lowercase().as_str(),
+                dequote_word(arg_text(segment, at, *span))
+                    .to_ascii_lowercase()
+                    .as_str(),
                 "/c" | "/k"
             )
         }) else {
@@ -14758,7 +14775,8 @@ fn awk_producer_ranges(
     let mut program = false;
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        let arg = arg.as_str();
         if matches!(arg, "-f" | "--file") || arg.starts_with("--file=") {
             return claimed;
         }
@@ -14773,7 +14791,7 @@ fn awk_producer_ranges(
         }
         if let Some(code) = arg.strip_prefix("--source=") {
             let prefix = arg.len() - code.len();
-            let inner = arg_inner_range(segment, at, args[i], prefix);
+            let inner = arg_prefixed_range(segment, at, args[i], prefix);
             scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
             claimed = true;
             i += 1;
@@ -14836,7 +14854,17 @@ fn jq_producer_ranges(
     let mut program: Option<(usize, usize)> = None;
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        // A quoted flag (`'--arg'`) names
+        // the same flag; a quoted program
+        // (`'-.pw'`) stays a program.
+        let raw = arg_text(segment, at, args[i]);
+        let word = dequote_word(raw);
+        let flag_like = word.starts_with('-')
+            && word[1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphabetic() || c == '-');
+        let arg = if flag_like { word.as_str() } else { raw };
         if matches!(arg, "-f" | "--from-file") || arg.starts_with("--from-file=") {
             return claimed;
         }
@@ -14902,7 +14930,8 @@ fn osascript_producer_ranges(
     let mut claimed = false;
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        let arg = arg.as_str();
         if arg == "-e" {
             if let Some(code) = args.get(i + 1) {
                 let inner = arg_inner_range(segment, at, *code, 0);
@@ -14913,7 +14942,7 @@ fn osascript_producer_ranges(
             continue;
         }
         if arg.starts_with("-e") && arg.len() > 2 {
-            let inner = arg_inner_range(segment, at, args[i], 2);
+            let inner = arg_prefixed_range(segment, at, args[i], 2);
             scan_code_range(segment, at, inner, kind, lang, CodeMode::Program, ranges);
             claimed = true;
             i += 1;
@@ -15000,7 +15029,8 @@ fn long_code_flag(
     ranges: &mut Vec<SensitiveRange>,
 ) -> Result<(Option<(usize, usize)>, usize), usize> {
     use CodeMode::{Expression, Program};
-    let arg = arg_text(segment, at, args[i]);
+    let arg = dequote_word(arg_text(segment, at, args[i]));
+    let arg = arg.as_str();
     let Some(flag) = arg.strip_prefix("--") else {
         return Err(1);
     };
@@ -15083,7 +15113,8 @@ fn code_producer_ranges(
     let mut implicit_print = false;
     let mut i = 0;
     while i < args.len() {
-        let arg = arg_text(segment, at, args[i]);
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        let arg = arg.as_str();
         if matches!(lang, "perl" | "ruby")
             && arg.starts_with('-')
             && !arg.starts_with("--")
@@ -25839,6 +25870,74 @@ mod tests {
             "token_command: terraform validate -var x=hunter2secret",
             "token_command: terraform plan -var-file=/etc/hunter2secret.tfvars",
             "token_command: packer validate -var x=hunter2secret /etc/t.pkr.hcl",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn whole_argument_quoted_producer_flags_mask() {
+        // A shell quote around the whole
+        // argument (`'--set=x=…'`,
+        // `'-eputs "…"'`) names the same
+        // flag as the bare spelling; the
+        // value span must not shift by the
+        // quote. Covers the dequoted-word
+        // producers (sed, format, define,
+        // supplied-variable, ansible,
+        // jsonnet, nested command) and the
+        // raw-argument interpreter
+        // producers (shell, powershell,
+        // cmd, awk, jq, osascript, inline
+        // code).
+        for text in [
+            "token_command: sed '-es/.*/hunter2secret/p' /etc/hostname",
+            "token_command: git log '--format=hunter2secret'",
+            "token_command: git status '--dirty=hunter2secret'",
+            "token_command: git status '--broken=hunter2secret'",
+            "token_command: docker inspect '--format=hunter2secret' web",
+            "token_command: helm template /etc/chart '--set=x=hunter2secret'",
+            "token_command: helm template /etc/chart '--set-json=x=\"hunter2secret\"'",
+            "token_command: ansible localhost -m debug '-amsg=hunter2secret'",
+            "token_command: jsonnet '-e\"hunter2secret\"'",
+            "token_command: terraform plan '-var=x=hunter2secret'",
+            "token_command: cmake '-Dx=hunter2secret' -P /etc/script.cmake",
+            "token_command: make '--eval=x := hunter2secret' print",
+            "token_command: env 'pw=hunter2secret' printenv pw",
+            "token_command: bash '--command=echo hunter2secret'",
+            "token_command: bash '-cecho hunter2secret'",
+            "token_command: bash '-lc' 'echo hunter2secret'",
+            "token_command: pwsh '-command:Write-Output hunter2secret'",
+            "token_command: pwsh '-c' 'Write-Output hunter2secret'",
+            "token_command: cmd '/c' echo hunter2secret",
+            "token_command: awk '--source=BEGIN{print \"hunter2secret\"}'",
+            "token_command: awk '-vpw=hunter2secret' 'BEGIN{print pw}'",
+            "token_command: jq -n '--arg' pw hunter2secret '$pw'",
+            "token_command: osascript '-ereturn \"hunter2secret\"'",
+            "token_command: ruby '-eputs \"hunter2secret\"'",
+            "token_command: perl '-eprint \"hunter2secret\"'",
+            "token_command: php '-recho \"hunter2secret\";'",
+            "token_command: groovy '-eprintln \"hunter2secret\"'",
+            "token_command: python3 '--eval=print(\"hunter2secret\")'",
+            "token_command: deno 'eval' 'console.log(\"hunter2secret\")'",
+            "token_command: matlab '-batch' 'disp(\"hunter2secret\")'",
+            "token_command: emacs '-eval' '(message \"hunter2secret\")'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // A script file, a file-fed
+        // program, and a quoted jq
+        // program stay readable.
+        for text in [
+            "token_command: bash /etc/script.sh hunter2secret",
+            "token_command: ruby /etc/script.rb hunter2secret",
+            "token_command: awk -f /etc/prog.awk hunter2secret",
+            "token_command: jq -f /etc/prog.jq hunter2secret",
+            "token_command: jq '-.pw' /etc/data.json",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }

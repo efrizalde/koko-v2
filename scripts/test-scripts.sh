@@ -4658,6 +4658,77 @@ make_file "$TMP/q47-collect/build/koko.exe" 200000 MZ
 poke "$TMP/q47-collect/build/koko.exe" 104 '\000\000\000\000'
 run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q47-collect" "$ROOT"
 expect_status "collect entry-point-zero exe rejected" 1
+# Every section is mapped, not just the entry one: a sibling
+# section past EOF, over the headers, claiming the same raw
+# bytes or virtual range as .text (or the header page, or
+# wrapping past 4GiB) passed beside one good .text while the
+# loader refuses the image. Disjoint and BSS siblings are the
+# valid controls.
+stamp_sibling() { # <file> <variant>
+  python3 - "$1" "$2" <<'PYEOF2'
+import struct, sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+struct.pack_into("<H", data, 70, 2)  # two sections
+# Shrink .text (header at 328) so a disjoint sibling fits.
+struct.pack_into("<I", data, 336, 0x10000)  # virtual size
+struct.pack_into("<I", data, 344, 0x10000)  # raw size
+vsize, va, raw_size, raw_ptr = 0x1000, 0x20000, 0x1000, 100000
+if variant == "bss":
+    raw_size, raw_ptr = 0, 0
+elif variant == "past-eof":
+    raw_ptr = len(data) - 500
+elif variant == "raw-overlap":
+    raw_ptr = 512
+elif variant == "va-overlap":
+    va = 0x8000
+elif variant == "va-zero":
+    va = 0
+elif variant == "over-headers":
+    raw_ptr, raw_size = 100, 0x100
+elif variant == "va-wrap":
+    va, vsize = 0xFFFFF000, 0x2000
+data[368:376] = b".data\0\0\0"
+struct.pack_into("<IIII", data, 376, vsize, va, raw_size,
+                 raw_ptr)
+struct.pack_into("<I", data, 404, 0x40000040)
+open(path, "wb").write(bytes(data))
+PYEOF2
+}
+for v in valid bss; do
+  d=$(q47_lib "pe-sibling-$v")
+  make_file "$d/libkoko_logic.dll" 200000 MZ
+  stamp_sibling "$d/libkoko_logic.dll" "$v"
+  verify release-lib "$d"
+  expect_status "release-lib $v sibling section passes" 0
+done
+for v in past-eof raw-overlap va-overlap va-zero \
+         over-headers va-wrap; do
+  d=$(q47_lib "pe-sibling-$v")
+  make_file "$d/libkoko_logic.dll" 200000 MZ
+  stamp_sibling "$d/libkoko_logic.dll" "$v"
+  verify release-lib "$d"
+  expect_status "release-lib sibling section $v rejected" 1
+done
+# The bundler, collect, and dry-run mirror the same gate.
+make_file "$TMP/q47-bundle/host.exe" 1100000 MZ
+stamp_sibling "$TMP/q47-bundle/host.exe" past-eof
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q47-bundle/host.exe" "$TMP/q47-bundle/app.plan" \
+  "$TMP/q47-bundle/koko_logic.dll" "$TMP/q47-bundle/fonts" \
+  "$TMP/q47-bundle/koko.exe"
+expect_status "bundler sibling section past EOF rejected" 2
+make_file "$TMP/q47-collect/build/koko.exe" 200000 MZ
+stamp_sibling "$TMP/q47-collect/build/koko.exe" va-overlap
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q47-collect" "$ROOT"
+expect_status "collect sibling VA overlap rejected" 1
+d=$(q47_lib dry-sibling); make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "dry-run sibling fixture verifies real" 0
+stamp_sibling "$d/libkoko_logic.dll" raw-overlap
+regen_sums "$d"; update_manifest_hash "$d" libkoko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run sibling raw overlap forged real rejected" 1
 
 echo "== zip entry gates =="
 # A payload zip is every entry, not the matched one: traversal,
@@ -6470,6 +6541,14 @@ regen_sums "$TMP/dry-setup-other-app"
 update_manifest_hash "$TMP/dry-setup-other-app" koko-setup.exe
 run bash "$ROOT/scripts/release/dry-run.sh" "$TMP/dry-setup-other-app"
 expect_status "dry-run other-app installer rejected" 1
+# Installer sections are mapped too: .rsrc moved onto .text's
+# virtual range is not the installer Inno wrote, however real
+# the SetupID overlay behind it looks.
+cp -R "$TMP/win-real" "$TMP/win-setup-va-overlap"
+poke "$TMP/win-setup-va-overlap/koko-setup.exe" 380 \
+  '\000\020\000\000'
+verify windows-exact "$TMP/win-setup-va-overlap"
+expect_status "windows-exact installer section VA overlap rejected" 1
 cp -R "$TMP/win-real" "$TMP/dry-setup-marker-padding"
 make_file "$TMP/dry-setup-marker-padding/koko-setup.exe" 1100000 MZ
 printf 'Inno Setup Setup Data (6.3.0)' |

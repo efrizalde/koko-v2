@@ -207,6 +207,11 @@ pub struct SettingsUi {
     pub network_loaded: bool,
     /// Share waiting lines by path.
     pub share_waiting: HashMap<String, String>,
+    /// Fields each in-flight share call carries, by its
+    /// tag generation: shares of different fields run
+    /// concurrently, so a settle must clear only its own
+    /// call's lines, never a neighbour's.
+    pub share_in_flight: Vec<(u64, Vec<String>)>,
     /// Provider statuses for this page.
     pub providers: Vec<ProviderStatus>,
     /// Coordinator MCP servers by kind (from `providers.list`).
@@ -454,6 +459,7 @@ impl Default for SettingsUi {
             network_machines: Vec::new(),
             network_loaded: false,
             share_waiting: HashMap::new(),
+            share_in_flight: Vec::new(),
             providers: Vec::new(),
             coordinator_mcp: Vec::new(),
             providers_loaded: false,

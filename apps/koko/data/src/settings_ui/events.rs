@@ -32,8 +32,58 @@ fn worktree_slot(asked: Option<&str>, answered: &str) -> Option<String> {
 }
 
 impl Koko {
+    /// Settles one share call's waiting lines. Returns
+    /// `None` for a tagged answer no in-flight call
+    /// owns (a duplicate, or one whose socket died and
+    /// whose lines a newer share has since replaced):
+    /// it settles nothing. `Some(None)` is the untagged
+    /// legacy fold, clearing wholesale. A recorded call
+    /// clears only its own fields, and a field another
+    /// in-flight call still carries keeps its line.
+    fn settle_settings_share(&mut self, tag: &str) -> Option<Option<Vec<String>>> {
+        let Some(generation) = tag.strip_prefix("settings.share#") else {
+            self.settings_page.share_waiting.clear();
+            return Some(None);
+        };
+        let generation: u64 = generation.parse().ok()?;
+        let index = self
+            .settings_page
+            .share_in_flight
+            .iter()
+            .position(|(asked, _)| *asked == generation)?;
+        let (_, fields) = self.settings_page.share_in_flight.remove(index);
+        for field in &fields {
+            let still_carried = self
+                .settings_page
+                .share_in_flight
+                .iter()
+                .any(|(_, carried)| carried.contains(field));
+            if !still_carried {
+                self.settings_page.share_waiting.remove(field);
+            }
+        }
+        Some(Some(fields))
+    }
+
     /// Folds a surface-call result for settings tags.
     pub fn settings_surface_event(&mut self, store: &mut Store, tag: &str, result: &Json) {
+        // Shares run concurrently per field, so they
+        // settle by their own record instead of the
+        // supersede rule below: a neighbour's newer
+        // share must not drop this answer (or let this
+        // settle clear its waiting line).
+        if tag == "settings.share" || tag.starts_with("settings.share#") {
+            if self.settle_settings_share(tag).is_some() {
+                self.surface_call_tagged(
+                    store,
+                    "settings.network_view",
+                    "settings.network_view",
+                    json!({}),
+                );
+            }
+            self.announce();
+            return;
+        }
         // A superseded ask (the integrations/worktrees
         // project or agent since switched, a pairing or
         // machine code since re-asked, a newer storage or
@@ -134,15 +184,6 @@ impl Koko {
                         self.onboarding_permission_write_failed(store);
                     }
                 }
-            }
-            "settings.share" => {
-                self.settings_page.share_waiting.clear();
-                self.surface_call_tagged(
-                    store,
-                    "settings.network_view",
-                    "settings.network_view",
-                    json!({}),
-                );
             }
             "settings.network_view" => self.settings_apply_network_view(result),
             "settings.providers" => {
@@ -917,6 +958,29 @@ impl Koko {
 
     /// Folds a surface-call failure for settings tags.
     pub fn settings_surface_failed(&mut self, store: &mut Store, tag: &str, message: &str) {
+        // As the success fold, a share failure settles
+        // only its own call: superseded by a neighbour's
+        // share it used to drop silently, and landing
+        // last it cleared every field's line and the
+        // newer write's share base with its own.
+        if tag == "settings.share" || tag.starts_with("settings.share#") {
+            if let Some(settled) = self.settle_settings_share(tag) {
+                if settled.is_none() {
+                    // Untagged legacy fold only: a recorded
+                    // call's base was already taken by its
+                    // fan-out, so a base present now belongs
+                    // to a newer write still to share.
+                    self.settings_page.share_base = None;
+                }
+                self.settings_page.toast(
+                    "settings-share",
+                    "Couldn\u{2019}t share with your other machines.",
+                    message,
+                );
+            }
+            self.announce();
+            return;
+        }
         // As the success fold: a superseded ask's failure
         // neither paints its problem over the current slot
         // nor settles the newer ask's busy/loading state.
@@ -1008,19 +1072,6 @@ impl Koko {
                 }
                 self.settings_page.tokens_loaded = true;
                 self.settings_page.tokens_problem = message.to_string();
-            }
-            "settings.share" => {
-                // The share never landed: its "Waiting for…"
-                // lines must not outlive the call, or every
-                // shared field reads queued forever. Clearing
-                // them silently read as shared, so say why.
-                self.settings_page.share_waiting.clear();
-                self.settings_page.share_base = None;
-                self.settings_page.toast(
-                    "settings-share",
-                    "Couldn\u{2019}t share with your other machines.",
-                    message,
-                );
             }
             "settings.network.code" => {
                 self.settings_page.machine_code_problem = message.to_string();
