@@ -8,6 +8,22 @@ impl Koko {
     /// Commits the inline rename.
     pub fn shell_rename_commit(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
+        // An offline commit drops unsent: taking the
+        // editor and renaming the row optimistically
+        // spent the typed name on a send that never
+        // left, and the reconnect list restored the
+        // old name over it. The editor stays for a
+        // retry; an empty title is a local cancel and
+        // still closes.
+        if !self.link.is_live()
+            && self
+                .shell
+                .rename
+                .as_ref()
+                .is_some_and(|rename| !rename.text.trim().is_empty())
+        {
+            return frames;
+        }
         let Some(rename) = self.shell.rename.take() else {
             return frames;
         };
@@ -87,6 +103,13 @@ impl Koko {
         announce: MoveAnnouncement,
     ) -> Vec<String> {
         let mut frames = Vec::new();
+        // An offline move drops unsent: moving the row
+        // optimistically and toasting "Moved" (arming
+        // its undo) claimed a move the daemon never
+        // heard of. Nothing changes until it can send.
+        if !self.link.is_live() {
+            return frames;
+        }
         let previous = self
             .projects
             .iter()
@@ -135,6 +158,14 @@ impl Koko {
 
     /// Removes a project immediately (folder stays).
     pub(crate) fn shell_remove_project(&mut self, project_id: &str) -> Vec<String> {
+        // An offline remove drops unsent: dropping the
+        // project, its threads, and the selection
+        // locally claimed a removal the daemon never
+        // heard of, and the reconnect list restored
+        // the project over the cleared selection.
+        if !self.link.is_live() {
+            return Vec::new();
+        }
         let frames = self
             .link
             .surface_call(

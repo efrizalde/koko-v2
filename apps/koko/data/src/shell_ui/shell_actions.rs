@@ -238,7 +238,10 @@ impl Koko {
             return Vec::new();
         };
         fork.machine_id = Some(machine_id.to_string());
-        fork.note_loading = true;
+        // Offline the note fetch drops unsent and no
+        // answer would ever clear the loading flag;
+        // the pick itself is local and still stands.
+        fork.note_loading = self.link.is_live();
         let thread_id = fork.thread_id.clone();
         let tag = format!("fork.note#{}", self.next_surface_generation("fork.note"));
         self.link

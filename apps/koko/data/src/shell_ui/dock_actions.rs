@@ -410,13 +410,32 @@ impl Koko {
         self.shell
             .terminal_pending_inputs
             .insert(tag.clone(), (active.clone(), line));
-        self.link
+        let frames = self
+            .link
             .surface_call(
                 &tag,
                 methods::terminals::INPUT,
-                json!({ "terminal_id": active, "text": text }),
+                json!({ "terminal_id": active.clone(), "text": text }),
             )
-            .send
+            .send;
+        if frames.is_empty() {
+            // Offline the input drops unsent and no
+            // answer would ever settle the stash: the
+            // typed line vanished from the box into a
+            // pending record nothing clears. Put it
+            // back for a retry after reconnect.
+            if let Some((_, line)) = self.shell.terminal_pending_inputs.remove(&tag)
+                && let Some(terminal) = self
+                    .shell
+                    .terminals
+                    .iter_mut()
+                    .find(|terminal| terminal.id == active)
+                && terminal.input.is_empty()
+            {
+                terminal.input = line;
+            }
+        }
+        frames
     }
 
     /// Closes a terminal.
@@ -424,6 +443,13 @@ impl Koko {
         // An empty/padded id names no terminal; closing it
         // would send a bogus close and drop empty-ref tabs.
         if !crate::is_canonical_id(terminal_id) {
+            return Vec::new();
+        }
+        // An offline close drops unsent: dropping the
+        // terminal and its tab claimed a close the
+        // daemon never heard of, and its process kept
+        // running behind a row the list re-registers.
+        if !self.link.is_live() {
             return Vec::new();
         }
         let frames = self
@@ -512,6 +538,11 @@ impl Koko {
                 .surface_call(&tag, methods::usage::LIMITS, json!({}))
                 .send,
         );
+        if frames.is_empty() {
+            // Offline both fetches drop unsent and no
+            // answer would ever clear the spinner.
+            self.shell.usage.loading = false;
+        }
         frames
     }
 
