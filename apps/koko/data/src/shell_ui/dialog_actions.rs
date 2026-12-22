@@ -368,6 +368,13 @@ impl Koko {
     /// Confirms the open confirmation dialog.
     pub fn shell_confirm_accept(&mut self) -> Vec<String> {
         let mut frames = Vec::new();
+        // An offline confirm drops unsent: consuming
+        // the dialog (and the optimistic coordinator
+        // reset) over it silently did nothing. The
+        // dialog stays for a retry or a cancel.
+        if !self.link.is_live() {
+            return frames;
+        }
         match self.shell.confirm.take() {
             Some(Confirm::RemoveChildWorktree { child_id, .. }) => {
                 // Tagged per child: the answer upserts the

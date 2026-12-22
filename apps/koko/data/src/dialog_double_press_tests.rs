@@ -14,7 +14,12 @@
 //! its own first call is in flight, and holds the
 //! guard only when a frame actually issued: an
 //! offline press drops unsent and must not wedge the
-//! dialog until reconnect.
+//! dialog until reconnect. The confirmation dialog
+//! and the toast undo are one-shots of the same
+//! kind: an offline accept spent the dialog (and
+//! its optimistic reset) and an offline undo spent
+//! the toast, both over dropped sends; they now
+//! stay for a retry after reconnect.
 
 use super::*;
 
@@ -228,4 +233,62 @@ fn add_project_sends_once_until_it_settles() {
     koko.onboarding_mutation(&mut store, "addProjectAdd", &[])
         .unwrap();
     assert_eq!(staged_count(&store, "projects.add"), 2);
+}
+
+#[test]
+fn offline_confirm_and_toast_undo_keep_their_one_shot() {
+    let mut koko = Koko::default();
+    let store = Store::default();
+    koko.shell.confirm = Some(shell_ui::Confirm::MergePr {
+        project_id: "p1".to_string(),
+        number: 7,
+    });
+    assert!(koko.shell_confirm_accept().is_empty());
+    assert!(
+        koko.shell.confirm.is_some(),
+        "an offline confirm keeps the dialog for a retry"
+    );
+    koko.shell.toasts.push(shell_ui::Toast {
+        id: 9,
+        kind: shell_ui::ToastKind::Archived,
+        title: "Archived".to_string(),
+        body: String::new(),
+        thread_id: Some("t1".to_string()),
+        action: shell_ui::ToastAction::UndoArchive {
+            thread_id: "t1".to_string(),
+        },
+        created_ms: 0.0,
+        ttl_ms: None,
+        os_post: false,
+    });
+    assert!(koko.shell_toast_action(&store, 9).is_empty());
+    assert_eq!(
+        koko.shell.toasts.len(),
+        1,
+        "an offline undo keeps the toast for a retry"
+    );
+
+    // Live, both spend their one shot as before.
+    let mut koko = live_koko();
+    koko.shell.confirm = Some(shell_ui::Confirm::MergePr {
+        project_id: "p1".to_string(),
+        number: 7,
+    });
+    assert_eq!(koko.shell_confirm_accept().len(), 1);
+    assert!(koko.shell.confirm.is_none());
+    koko.shell.toasts.push(shell_ui::Toast {
+        id: 9,
+        kind: shell_ui::ToastKind::Archived,
+        title: "Archived".to_string(),
+        body: String::new(),
+        thread_id: Some("t1".to_string()),
+        action: shell_ui::ToastAction::UndoArchive {
+            thread_id: "t1".to_string(),
+        },
+        created_ms: 0.0,
+        ttl_ms: None,
+        os_post: false,
+    });
+    assert_eq!(koko.shell_toast_action(&store, 9).len(), 1);
+    assert!(koko.shell.toasts.is_empty());
 }

@@ -1021,6 +1021,18 @@ impl Koko {
                         frames.extend(out.send);
                     }
                     frames.extend(self.shell_on_connected());
+                    // A share fan-out held over the drop
+                    // retries once a fresh network view
+                    // lands; ask for it now, or nothing
+                    // re-asks while the page stays closed.
+                    if self.settings_page.share_base.is_some() {
+                        self.surface_call_tagged(
+                            store,
+                            "settings.network_view",
+                            "settings.network_view",
+                            json!({}),
+                        );
+                    }
                     self.onboarding_refresh_gate(store);
                     frames.extend(self.link.refresh_m8_lists().send);
                     // A note editor still loading across the

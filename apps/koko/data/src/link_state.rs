@@ -815,7 +815,16 @@ impl Koko {
         }
         page.share_waiting.clear();
         page.share_in_flight.clear();
-        page.share_base = None;
+        // A pending share base stays: its fan-out never
+        // sent (a sent share already took the base), so
+        // the reconnect fold retries it against the
+        // confirmed document instead of dropping the
+        // changed fields for good. The machine list is
+        // stale across the drop, so the retry waits for
+        // a fresh network view instead of trusting it.
+        if page.share_base.is_some() {
+            page.network_loaded = false;
+        }
         // Settings first loads in flight die with the
         // socket and nothing re-asks them while the page
         // stays open: settle them like their failure folds

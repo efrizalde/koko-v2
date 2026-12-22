@@ -39,7 +39,16 @@
 //! share now settles only its own call's fields, a
 //! late answer after disconnect settles nothing,
 //! and an offline settings retry/open holds no
-//! loading flag over its dropped fetch.
+//! loading flag over its dropped fetch. The share
+//! fan-out itself consumed its base before the
+//! offline check (and before the network view or a
+//! newer write landed), so held fields never
+//! re-shared after reconnect; the base now settles
+//! only on a sent share, an empty diff, or a loaded
+//! single-machine view, and the reconnect and
+//! network-view folds retry it. The computer-note
+//! save/delete/undo likewise spent their editor,
+//! toast, and one undo over dropped offline sends.
 
 use super::*;
 use koko_core::settings_model::SettingsTab;
@@ -766,4 +775,213 @@ fn offline_settings_retry_and_open_hold_no_loading() {
     assert!(koko.settings_page.read_problem.is_empty());
     assert!(koko.settings_page.loading);
     assert_eq!(staged_count(&store, "settings.get"), 1);
+}
+
+fn pending_share(koko: &mut Koko) {
+    koko.settings_page.store = Some(koko_core::settings_model::SettingsStore::new(
+        serde_json::from_value(json!({ "notifications": false })).expect("settings doc"),
+    ));
+    koko.settings_page.share_base = Some(koko_protocol::settings::Settings::default());
+    koko.settings_page.network_machines = vec![
+        ("m1".to_string(), "Box".to_string(), true, String::new()),
+        ("m2".to_string(), "Laptop".to_string(), false, String::new()),
+    ];
+    koko.settings_page.network_loaded = true;
+}
+
+#[test]
+fn offline_share_fanout_keeps_base_and_reshares_after_reconnect() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    pending_share(&mut koko);
+    koko.share_changed_fields(&mut store);
+    assert!(
+        koko.settings_page.share_base.is_some(),
+        "an offline fan-out must not consume the share base"
+    );
+    assert!(koko.settings_page.share_waiting.is_empty());
+    assert!(store.staged_sockets().is_empty());
+    // The disconnect unwedge keeps it too, and marks
+    // the machine list stale for the retry.
+    koko.unwedge_in_flight();
+    assert!(koko.settings_page.share_base.is_some());
+    assert!(!koko.settings_page.network_loaded);
+    // Reconnect: the Live fold re-asks the network
+    // view instead of trusting the stale list, and
+    // the share waits for its answer.
+    koko.link.on_open();
+    for frame in [
+        json!({"id": 1, "result": {
+            "version": "0.1.6", "protocol_version": 1,
+            "environment_id": "env-1", "hostname": "box", "os": "linux",
+            "arch": "x86_64", "data_dir": "/tmp/k", "scopes": [],
+            "started_at": "2026-12-09T00:00:00Z",
+            "machine_id": "env-1", "features": []
+        }}),
+        json!({"id": 2, "result": {"projects": []}}),
+        json!({"id": 3, "result": {"threads": [], "head_seq": 5}}),
+        json!({"id": 4, "result": {
+            "subscription_id": "s1", "head_seq": 5, "replay_ready": true
+        }}),
+        json!({"method": "events.ready", "params": {
+            "subscription_id": "s1", "head_seq": 5
+        }}),
+    ] {
+        koko.link.on_frame(&frame.to_string());
+    }
+    assert!(koko.link.is_live());
+    koko.socket_open = true;
+    koko.socket_resource = Some(1);
+    koko.fold(
+        &mut store,
+        vec![LinkEvent::Live {
+            subscription_id: "s1".to_string(),
+            head_seq: 5,
+        }],
+    );
+    assert_eq!(staged_count(&store, "settings.network_view"), 1);
+    assert_eq!(staged_count(&store, "settings.share"), 0);
+    assert!(koko.settings_page.share_base.is_some());
+    // The fresh view lands: the held fields share.
+    koko.settings_surface_event(
+        &mut store,
+        "settings.network_view",
+        &json!({
+            "machines": [
+                {"id": "m1", "name": "Box", "is_self": true, "state": "online"},
+                {"id": "m2", "name": "Laptop", "is_self": false, "state": "online"}
+            ],
+            "fields": []
+        }),
+    );
+    assert_eq!(staged_count(&store, "settings.share"), 1);
+    assert!(
+        koko.settings_page
+            .share_waiting
+            .contains_key("notifications"),
+        "the held field fans out after reconnect"
+    );
+    assert!(koko.settings_page.share_base.is_none());
+}
+
+#[test]
+fn share_fanout_waits_for_network_view_and_write_flight() {
+    // The view has not landed: an empty machine list
+    // is unknown, not single, so the base holds. A
+    // loaded single-machine view settles it.
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    pending_share(&mut koko);
+    koko.settings_page.network_machines.clear();
+    koko.settings_page.network_loaded = false;
+    koko.share_changed_fields(&mut store);
+    assert!(koko.settings_page.share_base.is_some());
+    assert_eq!(staged_count(&store, "settings.share"), 0);
+    koko.settings_surface_event(
+        &mut store,
+        "settings.network_view",
+        &json!({
+            "machines": [
+                {"id": "m1", "name": "Box", "is_self": true, "state": "online"}
+            ],
+            "fields": []
+        }),
+    );
+    assert!(
+        koko.settings_page.share_base.is_none(),
+        "nobody to share with settles the base"
+    );
+    assert_eq!(staged_count(&store, "settings.share"), 0);
+
+    // A newer write in flight: its fields are not in
+    // the confirmed document yet, so an early retry
+    // (a neighbour share's network-view refresh) must
+    // not consume the base ahead of its landing.
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    pending_share(&mut koko);
+    koko.settings_page
+        .store
+        .as_mut()
+        .expect("settings store")
+        .apply_patch("notifications", json!(true))
+        .expect("patch queues");
+    koko.share_changed_fields(&mut store);
+    assert!(koko.settings_page.share_base.is_some());
+    assert_eq!(staged_count(&store, "settings.share"), 0);
+    koko.settings_surface_event(
+        &mut store,
+        "settings.update",
+        &json!({ "notifications": false }),
+    );
+    assert_eq!(staged_count(&store, "settings.share"), 1);
+    assert!(koko.settings_page.share_base.is_none());
+}
+
+#[test]
+fn offline_computer_note_save_delete_undo_keep_state() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.settings_page.computer_notes =
+        vec![json!({"id": "n1", "app": "Mail", "text": "be brief"})];
+    koko.settings_page.note_edit = "n1".to_string();
+    koko.settings_page.note_text = "draft".to_string();
+    press(
+        &mut koko,
+        &mut store,
+        "computerNoteSave",
+        &[Value::str("n1")],
+    );
+    assert_eq!(
+        koko.settings_page.note_edit, "n1",
+        "an offline save keeps the editor and its draft"
+    );
+    assert_eq!(koko.settings_page.note_text, "draft");
+    press(
+        &mut koko,
+        &mut store,
+        "computerNoteDelete",
+        &[Value::str("n1")],
+    );
+    assert!(
+        koko.settings_page.deleted_note.is_none(),
+        "an offline delete arms no undo"
+    );
+    assert!(
+        koko.settings_page.toasts.is_empty(),
+        "an offline delete claims no deletion"
+    );
+    koko.settings_page.deleted_note = Some(json!({"id": "n1", "app": "Mail", "text": "be brief"}));
+    press(&mut koko, &mut store, "computerNoteUndo", &[]);
+    assert!(
+        koko.settings_page.deleted_note.is_some(),
+        "an offline undo keeps the one undo"
+    );
+    assert!(store.staged_sockets().is_empty());
+
+    // Live, all three go through as before.
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.computer_notes =
+        vec![json!({"id": "n1", "app": "Mail", "text": "be brief"})];
+    koko.settings_page.note_edit = "n1".to_string();
+    koko.settings_page.note_text = "draft".to_string();
+    press(
+        &mut koko,
+        &mut store,
+        "computerNoteSave",
+        &[Value::str("n1")],
+    );
+    assert_eq!(koko.settings_page.note_edit, "");
+    press(
+        &mut koko,
+        &mut store,
+        "computerNoteDelete",
+        &[Value::str("n1")],
+    );
+    assert!(koko.settings_page.deleted_note.is_some());
+    assert_eq!(koko.settings_page.toasts.len(), 1);
+    press(&mut koko, &mut store, "computerNoteUndo", &[]);
+    assert!(koko.settings_page.deleted_note.is_none());
+    assert_eq!(staged_count(&store, "computer.notes.set"), 3);
 }

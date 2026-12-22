@@ -185,7 +185,14 @@ impl Koko {
                     }
                 }
             }
-            "settings.network_view" => self.settings_apply_network_view(result),
+            "settings.network_view" => {
+                self.settings_apply_network_view(result);
+                // A fan-out held for the machine list
+                // (offline, or the view had not landed
+                // when the write did) retries now that
+                // the list is known.
+                self.share_changed_fields(store);
+            }
             "settings.providers" => {
                 if let Ok(list) = koko_protocol::composer::ProvidersListResult::deserialize(result)
                 {

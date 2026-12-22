@@ -602,6 +602,17 @@ impl Koko {
         else {
             return Vec::new();
         };
+        // An offline undo drops unsent: removing the
+        // toast spent the one undo on it. Opening a
+        // thread is local and still goes through.
+        if !self.link.is_live()
+            && matches!(
+                self.shell.toasts[position].action,
+                ToastAction::UndoArchive { .. } | ToastAction::UndoSpaceMove { .. }
+            )
+        {
+            return Vec::new();
+        }
         let toast = self.shell.toasts.remove(position);
         match toast.action {
             ToastAction::None => Vec::new(),
