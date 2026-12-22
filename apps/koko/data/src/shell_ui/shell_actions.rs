@@ -133,21 +133,31 @@ impl Koko {
         }
         entry.sending = true;
         let rename_space_id = entry.rename_space_id.clone();
-        if let Some(space_id) = rename_space_id {
+        let frames = if let Some(space_id) = rename_space_id {
             let tag = self.tagged_surface("spaces.update");
-            return self
-                .link
+            self.link
                 .surface_call(
                     &tag,
                     "spaces.update",
                     json!({ "space_id": space_id, "name": name }),
                 )
-                .send;
+                .send
+        } else {
+            let tag = self.tagged_surface("spaces.create");
+            self.link
+                .surface_call(&tag, methods::spaces::CREATE, json!({ "name": name }))
+                .send
+        };
+        if frames.is_empty() {
+            // Offline the create/rename drops unsent and
+            // no answer would ever clear `sending`: the
+            // entry wedged until a reconnect cycle. Hold
+            // the guard only while its own call flies.
+            if let Some(entry) = &mut self.shell.new_space {
+                entry.sending = false;
+            }
         }
-        let tag = self.tagged_surface("spaces.create");
-        self.link
-            .surface_call(&tag, methods::spaces::CREATE, json!({ "name": name }))
-            .send
+        frames
     }
 
     /// On-connect shell fetches (spaces + machines).

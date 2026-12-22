@@ -122,12 +122,29 @@ impl Koko {
         let Some(item) = self.active_item() else {
             return Vec::new();
         };
+        // Settle once per step: a second press of the same
+        // row before the daemon answers (double click,
+        // keyboard repeat) must not start a second browser
+        // sign-in, retry, or cancel behind the first. The
+        // guard holds only while its own frame is in
+        // flight — settled by the act's answer/failure,
+        // the progress it drives, the card leaving, or
+        // disconnect — and an offline press drops unsent
+        // and holds nothing.
+        if self.requests.act_pending(item.id(), action) {
+            return Vec::new();
+        }
         let params = RequestsActParams {
             approval_id: item.id().to_string(),
             action: action.to_string(),
             value,
         };
-        self.link.requests_act(&params).send
+        let frames = self.link.requests_act(&params).send;
+        if !frames.is_empty() {
+            self.requests.act_pending_id = item.id().to_string();
+            self.requests.act_pending_action = action.to_string();
+        }
+        frames
     }
 
     /// Login code draft.
@@ -266,6 +283,30 @@ impl Koko {
         )
     }
 
+    /// Queues a record correction/reply once: the button
+    /// stays on the transcript record after pressing, so
+    /// a second press (double click, or re-pressing
+    /// before the tray updates) queued the identical
+    /// correction twice. While that exact text still
+    /// sits in this thread's queue it queues nothing;
+    /// once it is sent or removed, pressing again is a
+    /// fresh correction and goes through.
+    fn queue_record_text(&mut self, store: &Store, text: String) -> Vec<String> {
+        let Some(thread_id) = &self.selected_id else {
+            return Vec::new();
+        };
+        let already = self.composer.queue.items.iter().any(|item| {
+            &item.thread_id == thread_id
+                && item.message.parts.iter().any(
+                    |part| matches!(part, ContentPart::Text { text: queued } if queued == &text),
+                )
+        });
+        if already {
+            return Vec::new();
+        }
+        self.queue_text(store, text)
+    }
+
     /// Deadline-record `Change answer`: queues the correction.
     pub fn record_change_answer(
         &mut self,
@@ -274,7 +315,7 @@ impl Koko {
         chose: &str,
         rather: &str,
     ) -> Vec<String> {
-        self.queue_text(
+        self.queue_record_text(
             store,
             format!("I'd rather have “{rather}” for “{question}” instead of “{chose}”."),
         )
@@ -287,7 +328,7 @@ impl Koko {
         question: &str,
         answer: &str,
     ) -> Vec<String> {
-        self.queue_text(store, format!("For “{question}”: {answer}"))
+        self.queue_record_text(store, format!("For “{question}”: {answer}"))
     }
 
     /// Refreshes pending requests from the daemon.
@@ -317,6 +358,10 @@ impl Koko {
         if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
         }
+        // The act step's own answer settles its guard, so
+        // the row it drove (or its next phase's row) can
+        // be pressed again.
+        self.requests.settle_act(&approval_id);
         if !own_card {
             return;
         }
@@ -413,6 +458,8 @@ impl Koko {
         if crate::same_id(&self.requests.sending_id, &approval_id) {
             self.requests.sending_id.clear();
         }
+        // A failed act step re-enables its row for a retry.
+        self.requests.settle_act(&approval_id);
         if let Some(state) = &mut self.requests.question {
             state.sending = false;
         }
@@ -438,6 +485,11 @@ impl Koko {
         };
         progress.approval_id = approval_id.clone();
         progress.thread_id = progress.thread_id.trim().to_string();
+        // Progress is the daemon reacting to the act step
+        // (browser waiting, retry running, cancel back to
+        // asking): its guard settles even if the act's own
+        // answer fold was missed.
+        self.requests.settle_act(&approval_id);
         self.requests.progress.insert(approval_id, progress);
         let frames = self.login_maybe_handoff();
         self.announce();

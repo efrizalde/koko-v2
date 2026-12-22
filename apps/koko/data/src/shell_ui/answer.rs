@@ -780,11 +780,21 @@ impl Koko {
                         "worktree.remove#{}",
                         self.next_surface_generation("worktree")
                     );
-                    frames.extend(
-                        self.link
-                            .surface_call(&tag, "threads.worktree.remove", params)
-                            .send,
-                    );
+                    let sent = self
+                        .link
+                        .surface_call(&tag, "threads.worktree.remove", params)
+                        .send;
+                    if sent.is_empty() {
+                        // Offline the remove drops unsent and
+                        // no answer would ever clear `busy`:
+                        // the dialog wedged until a reconnect
+                        // cycle. Hold the guard only while
+                        // its own call is in flight.
+                        if let Some(worktree) = &mut self.shell.worktree {
+                            worktree.busy = false;
+                        }
+                    }
+                    frames.extend(sent);
                 }
             }
             "worktreeClose" => self.shell.worktree = None,

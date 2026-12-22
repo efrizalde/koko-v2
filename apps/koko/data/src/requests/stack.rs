@@ -103,6 +103,13 @@ pub struct RequestsUi {
     pub well_open: bool,
     /// Approval id with a send in flight (empty = none).
     pub sending_id: String,
+    /// Card with a `requests.act` step in flight (empty =
+    /// none): a second press of the same row (browser,
+    /// retry, cancel, terminal, …) must not drive the
+    /// daemon step twice behind the first.
+    pub act_pending_id: String,
+    /// The in-flight `requests.act` action word.
+    pub act_pending_action: String,
     /// Failure copy on the active card (empty = none).
     pub error: String,
     /// Blocking-question state for the active card.
@@ -182,6 +189,26 @@ impl RequestsUi {
         !self.sending_id.is_empty() && self.sending_id == id
     }
 
+    /// Whether this exact `requests.act` step is already
+    /// in flight for `id`. A different row (cancel behind
+    /// browser) still goes through and takes the slot.
+    #[must_use]
+    pub fn act_pending(&self, id: &str, action: &str) -> bool {
+        !self.act_pending_id.is_empty()
+            && self.act_pending_id == id
+            && self.act_pending_action == action
+    }
+
+    /// Settles the in-flight `requests.act` step for `id`:
+    /// its answer, failure, or progress landed, or the
+    /// card/link went away under it.
+    pub fn settle_act(&mut self, id: &str) {
+        if self.act_pending_id == id {
+            self.act_pending_id.clear();
+            self.act_pending_action.clear();
+        }
+    }
+
     /// Whether the composer send gate must block for a secret.
     #[must_use]
     pub fn secret_pending(&self) -> bool {
@@ -224,6 +251,11 @@ impl RequestsUi {
             return;
         }
         self.snapshot_expired();
+        // The outgoing card's act step is settled or lost
+        // with it; the incoming card must not inherit a
+        // guard against its own same-named row.
+        self.act_pending_id.clear();
+        self.act_pending_action.clear();
         self.active_id = id.to_string();
         self.active_questions = Vec::new();
         self.active_async = None;
