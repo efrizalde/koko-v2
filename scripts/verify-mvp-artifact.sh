@@ -321,6 +321,30 @@ def check_sfnt(base):
            for i in range(len(spans) - 1)):
         return False
 
+    # Bytes no table owns are not evidence either: nonzero
+    # gap/trailing bytes (whole-font checksum repaired via
+    # head) and unaligned table offsets passed as the shipped
+    # face while carrying a payload no reader parses, and an
+    # sfnt flavour naming the other outline format (OTTO over
+    # glyf, 1.0 over CFF) is two claims about one face.
+    if any(length and offset % 4
+           for _sum, offset, length in tables.values()):
+        return False
+    if base == 0:
+        pos = 0
+        for start, end in sorted([(0, dir_end)] + spans):
+            if any(data[pos:start]):
+                return False
+            pos = max(pos, end)
+        if any(data[pos:]):
+            return False
+    if sfnt == 0x4F54544F:
+        if b"glyf" in tables or b"loca" in tables \
+                or not {b"CFF ", b"CFF2"} & tables.keys():
+            return False
+    elif {b"CFF ", b"CFF2"} & tables.keys():
+        return False
+
     def table(tag):
         _sum, offset, length = tables[tag]
         return data[offset:offset + length]
@@ -334,6 +358,25 @@ def check_sfnt(base):
     def u32(raw, at):
         return struct.unpack_from(">I", raw, at)[0]
 
+    if b"gasp" in tables:
+        # Grid-fitting ranges were never read: a version no
+        # reader defines, ranges out of order or not ending
+        # at 0xFFFF, or behaviour bits outside the version
+        # counted as the shipped hinting policy.
+        gasp = table(b"gasp")
+        if len(gasp) < 4 or u16(gasp, 0) not in (0, 1) \
+                or len(gasp) != 4 + 4 * u16(gasp, 2) \
+                or u16(gasp, 2) == 0:
+            return False
+        gasp_bits = 0x0003 if u16(gasp, 0) == 0 else 0x000F
+        gasp_ppems = [u16(gasp, 4 + 4 * i)
+                      for i in range(u16(gasp, 2))]
+        if gasp_ppems[-1] != 0xFFFF or any(
+                a >= b for a, b in zip(gasp_ppems,
+                                       gasp_ppems[1:])) \
+                or any(u16(gasp, 6 + 4 * i) & ~gasp_bits
+                       for i in range(u16(gasp, 2))):
+            return False
     head = table(b"head")
     # Version and direction hint are not decoration: a head
     # claiming another version, or a hint outside -2..2, is
@@ -537,6 +580,21 @@ def check_sfnt(base):
                 return False
         elif any((c < 32 and c != 10) or c == 127 for c in raw):
             return False
+
+    # String-storage bytes no record (or language tag)
+    # references are a second, unread identity in the same
+    # table; shared strings stay legitimate, so coverage is
+    # the union of the referenced spans.
+    name_pos = 0
+    for start, end in sorted(
+            (str_off, str_off + str_len)
+            for _p, _e, str_len, str_off in name_strings):
+        if any(name[name_storage + name_pos:
+                    name_storage + start]):
+            return False
+        name_pos = max(name_pos, end)
+    if any(name[name_storage + name_pos:]):
+        return False
     outlined_ids = None
     if b"glyf" in tables:
         glyf = table(b"glyf")
@@ -841,7 +899,10 @@ def check_sfnt(base):
                 or u16(maxp, 12) < max(
                     (v[1] for v in comp_totals), default=0) \
                 or u16(maxp, 26) < max(
-                    glyph_instructions.values(), default=0) \
+                    [len(table(tag)) for tag in (b"fpgm", b"prep")
+                     if tag in tables]
+                    + list(glyph_instructions.values()),
+                    default=0) \
                 or u16(maxp, 28) < max(
                     (len(c) for c in components.values()),
                     default=0) \
@@ -889,8 +950,286 @@ def check_sfnt(base):
                             or arg2 >= comp_points):
                         return False
                     accumulated += comp_points
-    elif len(table(b"CFF " if b"CFF " in tables else b"CFF2")) < 4:
-        return False
+    else:
+        # A CFF table was only length-bounded: four bytes
+        # under an OTTO header, with the Geist name/weight
+        # beside it, counted as an outlined face while no
+        # glyph had a charstring. Parse the INDEXes, the
+        # Top DICT's CharStrings/charset offsets, and every
+        # charstring's tokens; at least one glyph must draw.
+        cff2 = b"CFF2" in tables
+        cff = table(b"CFF2" if cff2 else b"CFF ")
+
+        def cff_index(at, wide=False):
+            count_size = 4 if wide else 2
+            if at < 0 or at + count_size > len(cff):
+                return None
+            count = int.from_bytes(
+                cff[at:at + count_size], "big")
+            if count == 0:
+                return (at + count_size, [])
+            if at + count_size + 1 > len(cff):
+                return None
+            off_size = cff[at + count_size]
+            if not 1 <= off_size <= 4:
+                return None
+            offsets_at = at + count_size + 1
+            data_at = offsets_at + off_size * (count + 1)
+            if data_at > len(cff):
+                return None
+            offsets = [int.from_bytes(
+                cff[offsets_at + off_size * i:
+                    offsets_at + off_size * (i + 1)], "big")
+                for i in range(count + 1)]
+            if offsets[0] != 1 or any(
+                    a > b for a, b in zip(offsets,
+                                          offsets[1:])) \
+                    or data_at + offsets[-1] - 1 > len(cff):
+                return None
+            items = [cff[data_at + offsets[i] - 1:
+                         data_at + offsets[i + 1] - 1]
+                     for i in range(count)]
+            return (data_at + offsets[-1] - 1, items)
+
+        def cff_dict(raw):
+            operands = []
+            operators = {}
+            i = 0
+            while i < len(raw):
+                byte = raw[i]
+                if byte == 12:
+                    if i + 1 >= len(raw):
+                        return None
+                    if (12, raw[i + 1]) in operators:
+                        return None
+                    operators[(12, raw[i + 1])] = operands
+                    operands = []
+                    i += 2
+                elif byte <= 21:
+                    if byte in operators:
+                        return None
+                    operators[byte] = operands
+                    operands = []
+                    i += 1
+                elif byte == 28:
+                    if i + 2 >= len(raw):
+                        return None
+                    operands.append(struct.unpack_from(
+                        ">h", raw, i + 1)[0])
+                    i += 3
+                elif byte == 29:
+                    if i + 4 >= len(raw):
+                        return None
+                    operands.append(struct.unpack_from(
+                        ">i", raw, i + 1)[0])
+                    i += 5
+                elif byte == 30:
+                    i += 1
+                    digits = ""
+                    while i < len(raw):
+                        nibbles = (raw[i] >> 4, raw[i] & 15)
+                        i += 1
+                        for nibble in nibbles:
+                            if nibble == 15:
+                                break
+                            if nibble == 13:
+                                return None
+                            digits += {10: ".", 11: "E",
+                                       12: "E-", 14: "-"}.get(
+                                           nibble, str(nibble))
+                        else:
+                            continue
+                        break
+                    else:
+                        return None
+                    try:
+                        operands.append(float(
+                            digits.replace(" ", "")))
+                    except ValueError:
+                        return None
+                elif 32 <= byte <= 246:
+                    operands.append(byte - 139)
+                    i += 1
+                elif 247 <= byte <= 254:
+                    if i + 1 >= len(raw):
+                        return None
+                    base = 108 if byte <= 250 else -108
+                    step = 256 * (byte - (247 if byte <= 250
+                                          else 251))
+                    operands.append(
+                        base + step + raw[i + 1]
+                        if byte <= 250 else
+                        base - step - raw[i + 1])
+                    i += 2
+                else:
+                    return None
+                if len(operands) > 48:
+                    return None
+            return operators if not operands else None
+
+        def charstring_draws(raw):
+            # Token walk: operands, stem counts for hint
+            # masks, known operators only, endchar last
+            # (CFF1). Returns True/False for draws, None
+            # for a charstring no reader parses.
+            operands = 0
+            stems = 0
+            draws = False
+            i = 0
+            while i < len(raw):
+                byte = raw[i]
+                if byte == 28:
+                    if i + 2 >= len(raw):
+                        return None
+                    operands += 1
+                    i += 3
+                elif byte == 255:
+                    if i + 4 >= len(raw):
+                        return None
+                    operands += 1
+                    i += 5
+                elif 32 <= byte <= 254:
+                    operands += 1
+                    i += 2 if byte >= 247 else 1
+                    if i > len(raw):
+                        return None
+                elif byte == 12:
+                    if i + 1 >= len(raw) or raw[i + 1] not in (
+                            6, 7, 35, 36, 37, 38):
+                        return None
+                    if raw[i + 1] == 6:
+                        return draws or True \
+                            if i + 2 == len(raw) else None
+                    draws = True
+                    operands = 0
+                    i += 2
+                elif byte in (19, 20):
+                    # Stem operands may precede the mask
+                    # without an hstem/vstem operator.
+                    stems += operands // 2
+                    mask = (stems + 7) // 8
+                    if i + 1 + mask > len(raw):
+                        return None
+                    operands = 0
+                    i += 1 + mask
+                elif byte == 14:
+                    if i + 1 != len(raw):
+                        return None
+                    # Four operands are the deprecated seac
+                    # form: a composite, not an empty glyph.
+                    return draws or operands >= 4
+                elif byte in (1, 3, 18, 23):
+                    stems += operands // 2
+                    operands = 0
+                    i += 1
+                elif byte in (4, 5, 6, 7, 8, 21, 22, 24, 25,
+                              26, 27, 30, 31):
+                    draws = True
+                    operands = 0
+                    i += 1
+                elif byte in (10, 29):
+                    if operands < 1:
+                        return None
+                    # The subroutine may carry the outline;
+                    # subr bodies are not walked here.
+                    draws = True
+                    operands = 0
+                    i += 1
+                elif cff2 and byte in (15, 16):
+                    # vsindex/blend: variation operators,
+                    # not outlines.
+                    operands = 0
+                    i += 1
+                else:
+                    return None
+                if operands > (513 if cff2 else 48):
+                    return None
+            return draws if cff2 else None
+
+        if len(cff) < 4 or cff[0] != (2 if cff2 else 1) \
+                or cff[2] < (5 if cff2 else 4) \
+                or cff[2] > len(cff) \
+                or (not cff2 and not 1 <= cff[3] <= 4):
+            return False
+        if cff2:
+            top_len = struct.unpack_from(">H", cff, 3)[0]
+            if cff[2] + top_len > len(cff):
+                return False
+            top = cff_dict(cff[cff[2]:cff[2] + top_len])
+        else:
+            pos = cff[2]
+            for _index in range(4):
+                parsed = cff_index(pos)
+                if parsed is None:
+                    return False
+                pos, items = parsed
+                if _index in (0, 1) and len(items) != 1:
+                    return False
+                if _index == 1:
+                    top = cff_dict(items[0])
+        if top is None or 17 not in top \
+                or len(top[17]) != 1 \
+                or not isinstance(top[17][0], int):
+            return False
+        if 18 in top and (len(top[18]) != 2 or any(
+                not isinstance(v, int) for v in top[18])
+                or top[18][0] < 0 or top[18][1] < 0
+                or top[18][0] + top[18][1] > len(cff)):
+            return False
+        charset_span = None
+        if not cff2 and 15 in top:
+            if len(top[15]) != 1 \
+                    or not isinstance(top[15][0], int):
+                return False
+            charset_at = top[15][0]
+            if charset_at > 2:
+                if charset_at >= len(cff):
+                    return False
+                charset_fmt = cff[charset_at]
+                if charset_fmt == 0:
+                    charset_end = charset_at + 1 \
+                        + 2 * (num_glyphs - 1)
+                    if charset_end > len(cff):
+                        return False
+                    charset_span = (charset_at, charset_end)
+                elif charset_fmt in (1, 2):
+                    covered = 1
+                    at = charset_at + 1
+                    entry = 3 if charset_fmt == 1 else 4
+                    while covered < num_glyphs:
+                        if at + entry > len(cff):
+                            return False
+                        left = cff[at + 2] if charset_fmt == 1 \
+                            else struct.unpack_from(
+                                ">H", cff, at + 2)[0]
+                        covered += left + 1
+                        at += entry
+                    if covered != num_glyphs:
+                        return False
+                    charset_span = (charset_at, at)
+                else:
+                    return False
+        parsed = cff_index(top[17][0], wide=cff2)
+        if parsed is None or len(parsed[1]) != num_glyphs:
+            return False
+        # A charset short of num_glyphs entries reads its
+        # tail out of the CharStrings INDEX beside it; the
+        # two spans may not claim the same bytes.
+        if charset_span is not None and \
+                charset_span[0] < parsed[0] and \
+                top[17][0] < charset_span[1]:
+            return False
+        outlined_ids = set()
+        for gid, raw in enumerate(parsed[1]):
+            if not raw:
+                return False
+            verdict = charstring_draws(raw)
+            if verdict is None:
+                return False
+            if verdict:
+                outlined_ids.add(gid)
+        if not any(g >= 1 for g in outlined_ids):
+            return False
     cmap = table(b"cmap")
     if len(cmap) < 4 or u16(cmap, 0) != 0:
         return False
@@ -900,6 +1239,7 @@ def check_sfnt(base):
     mapped = False
     mapped_outlined = False
     prev_encoding = None
+    sub_spans = []
     for i in range(num_subtables):
         platform, encoding, sub_off = struct.unpack_from(
             ">HHI", cmap, 4 + 8 * i)
@@ -931,6 +1271,7 @@ def check_sfnt(base):
         if sub_len < 4 or sub_off + sub_len > len(cmap):
             return False
         sub = cmap[sub_off:sub_off + sub_len]
+        sub_spans.append((sub_off, sub_off + sub_len))
         # Formats the mapping walk does not read were only
         # length-bounded: a format 6/12 with a nonzero
         # reserved/language field or trailing bytes, a
@@ -1124,6 +1465,26 @@ def check_sfnt(base):
             return False
         if glyphs:
             mapped = True
+
+    # Subtable bytes no record owns, and subtables that
+    # partially overlap (one mapping's tail read as another
+    # mapping's header), counted as encoding evidence;
+    # identical shared subtables (the real Geist 0,3 / 3,1
+    # pair) stay legitimate.
+    for i, (start, end) in enumerate(sub_spans):
+        for other_start, other_end in sub_spans[i + 1:]:
+            if start < other_end and other_start < end \
+                    and (start, end) != (other_start,
+                                          other_end):
+                return False
+    cmap_pos = 0
+    for start, end in sorted(
+            [(0, 4 + 8 * num_subtables)] + sub_spans):
+        if any(cmap[cmap_pos:start]):
+            return False
+        cmap_pos = max(cmap_pos, end)
+    if any(cmap[cmap_pos:]):
+        return False
     if mapped and outlined_ids is not None \
             and not mapped_outlined:
         return False
@@ -1136,12 +1497,32 @@ if data[:4] == b"ttcf":
     if len(data) < 12:
         sys.exit(1)
     version, num_fonts = struct.unpack_from(">II", data, 4)
+    header_end = 12 + 4 * num_fonts \
+        + (12 if version == 0x00020000 else 0)
     if version not in (0x00010000, 0x00020000) \
             or not 1 <= num_fonts <= 64 \
-            or 12 + 4 * num_fonts > len(data):
+            or header_end > len(data):
         sys.exit(1)
-    ok = all(check_sfnt(struct.unpack_from(
-        ">I", data, 12 + 4 * i)[0]) for i in range(num_fonts))
+    # Face offsets are distinct, aligned, and past the
+    # header (a duplicate offset is one face counted as
+    # two; an offset into the header parses the header as
+    # a face), and a version-2 DSIG claim must name a
+    # signature inside the file or be absent entirely.
+    face_offsets = [struct.unpack_from(
+        ">I", data, 12 + 4 * i)[0] for i in range(num_fonts)]
+    if len(set(face_offsets)) != num_fonts or any(
+            off < header_end or off % 4 or off + 12 > len(data)
+            for off in face_offsets):
+        sys.exit(1)
+    if version == 0x00020000:
+        dsig_tag, dsig_len, dsig_off = struct.unpack_from(
+            ">III", data, 12 + 4 * num_fonts)
+        if dsig_tag == 0x44534947:
+            if dsig_len < 8 or dsig_off + dsig_len > len(data):
+                sys.exit(1)
+        elif dsig_tag or dsig_len or dsig_off:
+            sys.exit(1)
+    ok = all(check_sfnt(off) for off in face_offsets)
 else:
     ok = check_sfnt(0)
 if not ok:
