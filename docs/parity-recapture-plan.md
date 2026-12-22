@@ -1040,7 +1040,28 @@ MVP 50914784907), composer ~93.5, model picker
 91.22 light / 91.64 dark pre-picker-parity; device
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
-estimate ~89-91%, not verified 90++)
+estimate ~89-91%, not verified 90++), and again at
+`9aaa79a` (round 115 merged at HEAD `9aaa79a` —
+docs87 `7452bef`; tests99 `59beb0d` dialog confirm
+double-press creates guarded, data 985->992;
+testscore89 `3f465e3` mask format, dc/bc, database,
+and bare-ruby producers in secret commands, core
+691->694; quality58 scripts slice still in flight
+uncommitted, not merged; seeded transcript recapture
+still owed after `241620e`, picker recapture still
+owed after picker-parity `d56d58e`; CI on `9aaa79a`
+pending at audit time, result not claimed; prior CI
+run 50938394496 success all 10 jobs at `702101e`;
+MVP build 50931866960 success, seeded recapture
+measurement after pad 3 / margin not yet claimed;
+latest seeded Geist numbers: sidebar ~94.6,
+transcript 90.81/90.73 light/dark (MVP 50900361869,
+pre-`7732338`; pad-7 light 90.64 in MVP
+50914784907), composer ~93.5, model picker 91.22
+light / 91.64 dark pre-picker-parity; device test
+still zero, unsigned exe/installer device-untested,
+not release-ready; honest estimate ~89-91%, not
+verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

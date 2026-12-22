@@ -284,11 +284,15 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-87 audit at
-integration `702101e` (CI on `702101e` pending
+fork-tests wired `5dfaffa`; round-88 audit at
+integration `9aaa79a` (CI on `9aaa79a` pending
 at audit time, result not claimed;
-CI run 50931180843 success all 10 jobs at
-`86e75d2`); earlier
+CI run 50938394496 success all 10 jobs at
+`702101e`; MVP build 50931866960 success); earlier
+round-87 audit at `702101e` (CI on `702101e`
+pending at that audit, since success;
+MVP 50931866960 in progress then, since success);
+earlier
 round-86 audit at `86e75d2` (CI run 50931180843
 in progress at that audit, since success);
 earlier
@@ -339,6 +343,25 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 115 merged at HEAD `9aaa79a` — docs87 `7452bef`,
+tests99 `59beb0d` (dialog confirm double-press creates
+guarded; data 985->992 tests), testscore89 `3f465e3`
+(mask format, dc/bc, database, and bare-ruby producers
+in secret commands; core 691->694 tests); quality58
+scripts slice still in flight uncommitted, not merged;
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `9aaa79a` pending at audit
+time, result not claimed; prior CI run 50938394496
+success all 10 jobs at `702101e` (superseding its
+pending note); MVP build 50931866960 success
+(superseding its in-progress note; seeded recapture
+measurement after pad 3 / margin not yet claimed);
+honest estimate ~89-91%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 114 merged at HEAD `702101e` onto concurrent
 transcript `241620e` (prose wrapper margin keeps
 135px pitch; CI run 50931827551 success at

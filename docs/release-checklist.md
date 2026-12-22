@@ -1,8 +1,27 @@
 # Release checklist (M11)
 
-State at 2026-12-22, integration HEAD `702101e`
+State at 2026-12-22, integration HEAD `9aaa79a`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 115 merged at HEAD `9aaa79a` — docs87 `7452bef`,
+tests99 `59beb0d` (dialog confirm double-press creates
+guarded; data 985->992 tests), testscore89 `3f465e3`
+(mask format, dc/bc, database, and bare-ruby producers
+in secret commands; core 691->694 tests); quality58
+scripts slice still in flight uncommitted, not merged;
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `9aaa79a` pending at audit
+time, result not claimed; prior CI run 50938394496
+success all 10 jobs at `702101e` (superseding its
+pending note); MVP build 50931866960 success
+(superseding its in-progress note; seeded recapture
+measurement after pad 3 / margin not yet claimed);
+honest estimate ~89-91%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 114 merged at HEAD `702101e` onto concurrent
 transcript `241620e` (prose wrapper margin keeps
 135px pitch; CI run 50931827551 success at
