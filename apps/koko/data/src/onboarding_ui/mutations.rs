@@ -407,6 +407,7 @@ impl Koko {
             "addProjectClose" => {
                 self.onboarding.add_project.open = false;
                 self.onboarding.add_project.scan_loading = false;
+                self.onboarding.add_project.adding = false;
                 // Answers still in flight belong to the
                 // closed picker; a reopened one asks again.
                 self.invalidate_surface("onboarding.browse");
@@ -428,6 +429,7 @@ impl Koko {
                     state.group = group;
                     state.step_scan = false;
                     state.scan_loading = false;
+                    state.adding = false;
                     state.scan = None;
                     state.scan_selected.clear();
                     state.problem.clear();
@@ -440,6 +442,7 @@ impl Koko {
                 let state = &mut self.onboarding.add_project;
                 state.step_scan = false;
                 state.scan_loading = false;
+                state.adding = false;
                 state.scan = None;
                 state.scan_selected.clear();
                 state.problem.clear();
@@ -688,6 +691,13 @@ impl Koko {
         if path.trim().is_empty() {
             return;
         }
+        // A second add while the first `projects.add`
+        // is in flight would send a duplicate whose
+        // failure paints over the first add's success;
+        // the picker stays live until its answer folds.
+        if self.onboarding.add_project.adding {
+            return;
+        }
         // Group mode, browse step: scan the chosen folder for
         // member candidates instead of adding it as a single
         // project.
@@ -740,6 +750,9 @@ impl Koko {
             });
             if let Some(params) = params {
                 self.onboarding.add_project.problem.clear();
+                // An offline add drops unsent and holds
+                // no guard.
+                self.onboarding.add_project.adding = self.link.is_live();
                 self.surface_call_tagged(
                     store,
                     "onboarding.projects.add",
@@ -757,6 +770,7 @@ impl Koko {
                     name: None,
                     space_id: None,
                 };
+                self.onboarding.add_project.adding = self.link.is_live();
                 self.surface_call_tagged(
                     store,
                     "onboarding.projects.add",

@@ -245,10 +245,16 @@ impl Koko {
         let Some(fork) = &mut self.shell.fork else {
             return Vec::new();
         };
-        if fork.machine_id.is_none() {
+        // A second confirm while the first is in flight
+        // would fork/move the thread twice on the target
+        // machine; the sheet stays live until its answer
+        // folds, so the guard lives here, not only in
+        // the disabled button. An offline confirm drops
+        // unsent and holds no guard.
+        if fork.machine_id.is_none() || fork.sending {
             return Vec::new();
         }
-        fork.sending = true;
+        fork.sending = self.link.is_live();
         fork.error.clear();
         let method = if fork.mode == "move" {
             "threads.move_to_machine"

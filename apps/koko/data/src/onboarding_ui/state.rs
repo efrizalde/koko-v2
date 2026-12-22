@@ -175,6 +175,9 @@ pub struct AddProjectState {
     pub scan: Option<ProjectsScanReposResult>,
     /// Member paths selected from the scan (relative).
     pub scan_selected: Vec<String>,
+    /// A `projects.add` call is in flight; a second add
+    /// press sends nothing until its answer settles.
+    pub adding: bool,
 }
 
 /// Scan candidate rows for the picker's group step.

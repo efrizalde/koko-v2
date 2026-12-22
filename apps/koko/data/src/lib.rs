@@ -124,6 +124,8 @@ mod create_settle_tests;
 #[cfg(test)]
 mod dead_answer_tests;
 #[cfg(test)]
+mod dialog_double_press_tests;
+#[cfg(test)]
 mod diff_comment_tests;
 #[cfg(test)]
 mod disconnect_unwedge_tests;

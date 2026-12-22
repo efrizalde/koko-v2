@@ -9899,15 +9899,633 @@ fn tr_producer_ranges(
     mask_transliteration_dst(&segment[inner.0 - at..inner.1 - at], inner.0, ranges)
 }
 
+/// Placeholder syntax in a format string
+/// whose literal runs print (`stat -c`,
+/// `git --format`, `tmux -F`, a container
+/// inspect Go template, `curl -w`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum FormatStyle {
+    Percent,
+    Git,
+    Tmux,
+    GoTemplate,
+    Curl,
+}
+
+/// The length of the placeholder at the
+/// start of `rest`, if one starts there.
+/// The placeholder names where the printed
+/// value lives and stays readable; the
+/// literal runs between placeholders are
+/// what the producer prints verbatim.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one placeholder table per format style"
+)]
+fn format_placeholder_len(rest: &str, style: FormatStyle) -> Option<usize> {
+    match style {
+        FormatStyle::GoTemplate => rest
+            .strip_prefix("{{")
+            .map(|tail| tail.find("}}").map_or(rest.len(), |close| close + 4)),
+        FormatStyle::Tmux => {
+            if let Some(tail) = rest.strip_prefix("#{") {
+                Some(tail.find('}').map_or(rest.len(), |close| close + 3))
+            } else if rest.starts_with('#')
+                && rest[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphanumeric() || c == '#')
+            {
+                Some(2)
+            } else {
+                None
+            }
+        }
+        FormatStyle::Curl => rest
+            .strip_prefix("%{")
+            .map(|tail| tail.find('}').map_or(rest.len(), |close| close + 3)),
+        FormatStyle::Percent | FormatStyle::Git => {
+            // An escape in a printf-style
+            // format (`\n`) is syntax, not
+            // part of the literal beside it.
+            if style == FormatStyle::Percent
+                && rest.starts_with('\\')
+                && rest[1..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_alphabetic() || c == '\\')
+            {
+                return Some(2);
+            }
+            let tail = rest.strip_prefix('%')?;
+            if style == FormatStyle::Percent {
+                let mut i = 0;
+                while tail[i..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| matches!(c, '#' | '0' | '-' | '+' | ' ' | '\''))
+                {
+                    i += 1;
+                }
+                while tail[i..]
+                    .chars()
+                    .next()
+                    .is_some_and(|c| c.is_ascii_digit() || c == '.')
+                {
+                    i += 1;
+                }
+                return match tail[i..].chars().next() {
+                    Some(c) if c.is_ascii_alphabetic() || c == '%' => Some(1 + i + c.len_utf8()),
+                    _ if i == 0 && tail.is_empty() => Some(1),
+                    _ => None,
+                };
+            }
+            // Git placeholders: `%(atom)`,
+            // `%Cred`/`%C(auto)`, `%x20`,
+            // `%w(80)`, `%<(20)`, two-letter
+            // codes (`%an`, `%ae`), modifiers
+            // (`%+d`), and one-letter codes.
+            if let Some(atom) = tail.strip_prefix('(') {
+                return Some(atom.find(')').map_or(rest.len(), |close| close + 3));
+            }
+            if let Some(color) = tail.strip_prefix('C') {
+                if let Some(atom) = color.strip_prefix('(') {
+                    return Some(atom.find(')').map_or(rest.len(), |close| close + 4));
+                }
+                let word = color
+                    .char_indices()
+                    .find(|(_, c)| !c.is_ascii_lowercase())
+                    .map_or(color.len(), |(at, _)| at);
+                return Some(2 + word);
+            }
+            if let Some(hex) = tail.strip_prefix('x')
+                && hex.len() >= 2
+                && hex[..2].chars().all(|c| c.is_ascii_hexdigit())
+            {
+                return Some(4);
+            }
+            if tail.starts_with(['<', '>']) {
+                return Some(tail.find(')').map_or(rest.len(), |close| close + 2));
+            }
+            if let Some(wrap) = tail.strip_prefix('w')
+                && wrap.starts_with('(')
+            {
+                return Some(wrap.find(')').map_or(rest.len(), |close| close + 3));
+            }
+            let two = tail.get(..2).unwrap_or("");
+            if matches!(
+                two,
+                "an" | "aN"
+                    | "ae"
+                    | "aE"
+                    | "ad"
+                    | "aD"
+                    | "ar"
+                    | "at"
+                    | "ai"
+                    | "aI"
+                    | "as"
+                    | "cn"
+                    | "cN"
+                    | "ce"
+                    | "cE"
+                    | "cd"
+                    | "cD"
+                    | "cr"
+                    | "ct"
+                    | "ci"
+                    | "cI"
+                    | "cs"
+                    | "gs"
+                    | "gd"
+                    | "gD"
+                    | "gn"
+                    | "ge"
+                    | "GG"
+            ) {
+                return Some(3);
+            }
+            let mut i = 0;
+            while tail[i..]
+                .chars()
+                .next()
+                .is_some_and(|c| matches!(c, '+' | '-' | ' '))
+            {
+                i += 1;
+            }
+            match tail[i..].chars().next() {
+                Some(c) if c.is_ascii_alphabetic() || c == '%' => Some(1 + i + c.len_utf8()),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Mask a format string's literal runs
+/// (`stat -c '%s hunter'`, `git
+/// --format='%H hunter'`): a run spelling
+/// a word prints into the consumer, while
+/// placeholders and a non-secret label
+/// stay.
+fn mask_format_literal_runs(
+    format: &str,
+    at: usize,
+    style: FormatStyle,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    fn flush(
+        format: &str,
+        at: usize,
+        run_start: &mut Option<usize>,
+        end: usize,
+        ranges: &mut Vec<SensitiveRange>,
+    ) {
+        if let Some(start) = run_start.take()
+            && format[start..end]
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .count()
+                >= 3
+        {
+            mask_printed_literal(&format[start..end], at + start, ranges);
+        }
+    }
+    let mut run_start: Option<usize> = None;
+    let mut i = 0;
+    while i < format.len() {
+        let rest = &format[i..];
+        if let Some(len) = format_placeholder_len(rest, style) {
+            flush(format, at, &mut run_start, i, ranges);
+            if style == FormatStyle::GoTemplate {
+                // A string literal inside the
+                // template prints too
+                // (`{{printf "hunter"}}`); field
+                // names name where it lives.
+                let inner = &rest[..len.min(rest.len())];
+                let mut j = 0;
+                while j < inner.len() {
+                    if let Some((start, end, after)) = code_string_at(inner, j) {
+                        mask_printed_literal(&inner[start..end], at + i + start, ranges);
+                        j = after.max(j + 1);
+                        continue;
+                    }
+                    j += inner[j..].chars().next().map_or(1, char::len_utf8);
+                }
+            }
+            i += len.max(1);
+            continue;
+        }
+        if run_start.is_none() {
+            run_start = Some(i);
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    flush(format, at, &mut run_start, format.len(), ranges);
+}
+
+/// Mask one format argument after a
+/// `prefix` (`--format=`, `-c`): a
+/// variable format is a locator, its
+/// default literal prints.
+fn mask_format_arg(
+    segment: &str,
+    at: usize,
+    span: (usize, usize),
+    prefix: usize,
+    style: FormatStyle,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let inner = arg_inner_range(segment, at, span, prefix);
+    let text = &segment[inner.0 - at..inner.1 - at];
+    if text.starts_with('$') {
+        shell_expansion_ranges(text, inner.0, ranges);
+        return;
+    }
+    // `curl -w @file` reads the format
+    // from a file; the name stays.
+    if style == FormatStyle::Curl && text.starts_with('@') {
+        return;
+    }
+    mask_format_literal_runs(text, inner.0, style, ranges);
+}
+
+/// Whether `word` is a short-flag cluster
+/// ending in `flag`, so the value is the
+/// next argument (`psql -Atc '…'`, `curl
+/// -sw '…'`).
+fn flag_cluster_value(word: &str, flag: &str) -> bool {
+    flag.len() == 2
+        && word.len() > 2
+        && word.starts_with('-')
+        && !word.starts_with("--")
+        && word.ends_with(&flag[1..])
+        && !word[1..].starts_with(&flag[1..])
+        && word[1..].chars().all(|c| c.is_ascii_alphabetic())
+}
+
+/// Mask the format values of `flags` in a
+/// producer's arguments, spaced
+/// (`-c format`), attached (`-cformat`),
+/// clustered (`-sw format`), and assigned
+/// (`--format=format`).
+fn format_flag_ranges(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    words: &[String],
+    flags: &[&str],
+    style: FormatStyle,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for (index, word) in words.iter().enumerate() {
+        for flag in flags {
+            if word == flag || flag_cluster_value(word, flag) {
+                if let Some(span) = args.get(index + 1) {
+                    mask_format_arg(segment, at, *span, 0, style, ranges);
+                }
+            } else if let Some(value) = word.strip_prefix(flag).and_then(|tail| {
+                tail.strip_prefix('=')
+                    .or_else(|| (!flag.starts_with("--") && !tail.is_empty()).then_some(tail))
+            }) {
+                let prefix = word.len() - value.len();
+                mask_format_arg(segment, at, args[index], prefix, style, ranges);
+            }
+        }
+    }
+}
+
+/// Scan the code values of `flags` in a
+/// producer's arguments (`dc -e '…'`,
+/// `psql -c '…'`), spaced, attached, and
+/// assigned spellings alike.
+fn code_flag_ranges(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    words: &[String],
+    flags: &[&str],
+    scan: fn(&str, usize, &mut Vec<SensitiveRange>),
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for (index, word) in words.iter().enumerate() {
+        for flag in flags {
+            if word == flag || flag_cluster_value(word, flag) {
+                if let Some(span) = args.get(index + 1) {
+                    let inner = arg_inner_range(segment, at, *span, 0);
+                    scan(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                }
+            } else if let Some(value) = word.strip_prefix(flag).and_then(|tail| {
+                tail.strip_prefix('=')
+                    .or_else(|| (!flag.starts_with("--") && !tail.is_empty()).then_some(tail))
+            }) {
+                let prefix = word.len() - value.len();
+                let inner = arg_inner_range(segment, at, args[index], prefix);
+                scan(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            }
+        }
+    }
+}
+
+/// A dc program: a bracket string pushed
+/// and printed (`[hunter]p`, `n`, `P`, the
+/// stack print `f`) is the secret, and a
+/// macro executed with `x` prints what it
+/// prints. A string only stored in a
+/// register (`[hunter]sX`) stays.
+fn scan_dc_code(code: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let mut i = 0;
+    while i < code.len() {
+        if code.as_bytes()[i] != b'[' {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut j = i + 1;
+        while j < code.len() && depth > 0 {
+            match code.as_bytes()[j] {
+                b'[' => depth += 1,
+                b']' => depth -= 1,
+                _ => {}
+            }
+            j += 1;
+        }
+        let content_end = if depth == 0 { j - 1 } else { code.len() };
+        let content = &code[i + 1..content_end];
+        let command = code[j..].trim_start().chars().next();
+        match command {
+            Some('p' | 'n' | 'P' | 'f') => {
+                mask_printed_literal(content, at + i + 1, ranges);
+            }
+            Some('x') => scan_dc_code(content, at + i + 1, ranges),
+            _ => {}
+        }
+        i = j.max(i + 1);
+    }
+}
+
+/// A bc program: a string statement and a
+/// `print` string print themselves
+/// (`"hunter"`, `print "hunter"`). A
+/// string only assigned stays.
+fn scan_bc_code(code: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let mut i = 0;
+    while i < code.len() {
+        if code.as_bytes()[i] == b'"' {
+            let end = code[i + 1..]
+                .find('"')
+                .map_or(code.len(), |close| i + 1 + close);
+            let before = code[..i].trim_end();
+            let statement = before.is_empty()
+                || before.ends_with([';', '{', '}', '\n'])
+                || before
+                    .rsplit(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                    .next()
+                    .is_some_and(|word| word == "print");
+            if statement {
+                mask_printed_literal(&code[i + 1..end], at + i + 1, ranges);
+            }
+            i = (end + 1).min(code.len());
+            continue;
+        }
+        i += code[i..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// SQL producer code: a string literal in
+/// a select list, a `VALUES` row, or a
+/// `PRINT` is what the client prints
+/// (`select 'hunter'`), as are character
+/// codes there (`select char(104,117)`)
+/// and the shell-ish print commands
+/// (sqlite `.print`, psql `\echo`). A
+/// selected column and a compared pattern
+/// (`where x = 'hunter'`) stay.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
+fn scan_sql_code(code: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    // `.print …` / `\echo …` lines print
+    // their arguments verbatim.
+    let mut offset = 0;
+    for line in code.split('\n') {
+        let line_at = offset;
+        offset += line.len() + 1;
+        let trimmed = line.trim_start();
+        let lead = line.len() - trimmed.len();
+        for command in [".print", "\\echo"] {
+            if let Some(rest) = trimmed.strip_prefix(command)
+                && rest.starts_with([' ', '\t'])
+            {
+                mask_printed_literal(rest, at + line_at + lead + command.len(), ranges);
+            }
+        }
+    }
+    let mut in_select = false;
+    let mut in_values = false;
+    let mut in_print = false;
+    let mut case_when = false;
+    let mut i = 0;
+    while i < code.len() {
+        let rest = &code[i..];
+        if rest.starts_with("--") {
+            i = rest.find('\n').map_or(code.len(), |end| i + end);
+            continue;
+        }
+        if let Some(tail) = rest.strip_prefix("/*") {
+            i = tail.find("*/").map_or(code.len(), |end| i + 2 + end + 2);
+            continue;
+        }
+        let c = rest.chars().next().unwrap_or(' ');
+        if c == ';' {
+            in_select = false;
+            in_values = false;
+            in_print = false;
+            case_when = false;
+            i += 1;
+            continue;
+        }
+        if c == '\'' || c == '"' {
+            // A quoted literal; a doubled
+            // quote inside is an escape.
+            let mut j = i + 1;
+            while j < code.len() {
+                if code.as_bytes()[j] == c as u8 {
+                    if code.as_bytes().get(j + 1) == Some(&(c as u8)) {
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                j += code[j..].chars().next().map_or(1, char::len_utf8);
+            }
+            let content = &code[i + 1..j.min(code.len())];
+            // A quoted variable reference
+            // (`select :'pw'`) names where
+            // the secret lives.
+            let printed = ((in_select && !case_when) || in_values || in_print)
+                && !content.trim_start().starts_with(':')
+                && !code[..i].trim_end().ends_with(':');
+            // A double-quoted name is usually
+            // a column; only a word-length
+            // one is a string literal in
+            // sqlite's fallback spelling.
+            if printed
+                && (c == '\'' || content.chars().filter(char::is_ascii_alphanumeric).count() >= 4)
+            {
+                mask_printed_literal(content, at + i + 1, ranges);
+            }
+            i = (j + 1).min(code.len());
+            continue;
+        }
+        if c == '$'
+            && let Some(tag_end) = rest[1..].find('$')
+            && rest[1..=tag_end]
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+        {
+            // A dollar-quoted literal
+            // (`select $$hunter$$`).
+            let tag = &rest[..tag_end + 2];
+            let content_start = i + tag.len();
+            let close = code[content_start..]
+                .find(tag)
+                .map_or(code.len(), |end| content_start + end);
+            if (in_select && !case_when) || in_values || in_print {
+                mask_printed_literal(&code[content_start..close], at + content_start, ranges);
+            }
+            i = (close + tag.len()).min(code.len());
+            continue;
+        }
+        if c.is_ascii_alphabetic() || c == '_' {
+            let len = rest
+                .char_indices()
+                .find(|(_, ch)| !(ch.is_ascii_alphanumeric() || *ch == '_'))
+                .map_or(rest.len(), |(at, _)| at);
+            let word = rest[..len].to_ascii_uppercase();
+            match word.as_str() {
+                "SELECT" => {
+                    in_select = true;
+                    case_when = false;
+                }
+                "FROM" | "WHERE" | "GROUP" | "ORDER" | "HAVING" | "LIMIT" | "OFFSET" | "JOIN"
+                | "ON" | "UNION" | "INTERSECT" | "EXCEPT" => in_select = false,
+                "VALUES" => in_values = true,
+                "PRINT" => in_print = true,
+                "WHEN" => case_when = true,
+                "THEN" | "ELSE" | "END" => case_when = false,
+                "CHAR" | "CHR" if in_select && !case_when => {
+                    let tail = rest[len..].trim_start();
+                    if tail.starts_with('(') {
+                        let open = code.len() - tail.len();
+                        let close = code[open..].find(')').map_or(code.len(), |end| open + end);
+                        let mut k = open + 1;
+                        while k < close {
+                            if code.as_bytes()[k].is_ascii_digit() {
+                                let digits = code[k..close]
+                                    .char_indices()
+                                    .find(|(_, ch)| !ch.is_ascii_digit())
+                                    .map_or(close - k, |(at, _)| at);
+                                if let Ok(value) = code[k..k + digits].parse::<u32>()
+                                    && ((33..=126).contains(&value) || value >= 160)
+                                {
+                                    ranges.push(SensitiveRange {
+                                        start: at + k,
+                                        end: at + k + digits,
+                                    });
+                                }
+                                k += digits;
+                            } else {
+                                k += 1;
+                            }
+                        }
+                        i = close;
+                        continue;
+                    }
+                }
+                _ => {}
+            }
+            i += len;
+            continue;
+        }
+        i += c.len_utf8();
+    }
+}
+
+/// A redis `EVAL` script: the returned
+/// literal is what the client prints
+/// (`return 'hunter'`); a key it reads
+/// names where the secret lives.
+fn scan_redis_eval(code: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((start, end, after)) = code_string_at(code, i) {
+            let before = code[..i].trim_end();
+            if before.ends_with("return") {
+                mask_printed_literal(&code[start..end], at + start, ranges);
+            }
+            i = after.max(i + 1);
+            continue;
+        }
+        i += code[i..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// SQL after a database client's database
+/// name (`sqlite3 :memory: "select …"`,
+/// `duckdb db "select …"`): the name names
+/// where the secret lives, the SQL after
+/// it prints its literals.
+fn db_positional_sql(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    words: &[String],
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let mut positional: Vec<usize> = Vec::new();
+    let mut i = 0;
+    while i < words.len() {
+        let word = &words[i];
+        if matches!(
+            word.as_str(),
+            "-init" | "-separator" | "-nullvalue" | "-width" | "-cmd" | "-c"
+        ) {
+            i += 2;
+            continue;
+        }
+        if word.starts_with('-') && word != "-" {
+            i += 1;
+            continue;
+        }
+        positional.push(i);
+        i += 1;
+    }
+    for index in positional.into_iter().skip(1) {
+        let inner = arg_inner_range(segment, at, args[index], 0);
+        scan_sql_code(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+    }
+}
+
 /// Small literal producers whose argument
 /// is what prints: `date +format` literal
 /// runs, a bare `basename` name, a relative
-/// `dirname` head, and `expr`'s printed
-/// operand. A path, a date spec, and a
-/// length/index operand name where the
-/// secret lives or measure it, and stay.
-/// Returns whether the command was one of
-/// these, claimed or not.
+/// `dirname` head, `expr`'s printed
+/// operand, a format string's literal runs
+/// (`stat -c`, `git --format`, `find
+/// -printf`, `docker inspect -f`, `tmux
+/// -F`, `curl -w`), a dc/bc printed string,
+/// and a database select/print literal. A
+/// path, a date spec, a placeholder, a
+/// pattern, and a length/index operand
+/// name where the secret lives or measure
+/// it, and stay. Returns whether the
+/// command was one of these, claimed or
+/// not.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
 fn small_producer_ranges(
     cmd: &str,
     segment: &str,
@@ -9916,7 +10534,33 @@ fn small_producer_ranges(
     base: usize,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
-    if !matches!(cmd, "date" | "basename" | "dirname" | "expr") {
+    if !matches!(
+        cmd,
+        "date"
+            | "basename"
+            | "dirname"
+            | "expr"
+            | "stat"
+            | "git"
+            | "docker"
+            | "podman"
+            | "tmux"
+            | "curl"
+            | "gettext"
+            | "ngettext"
+            | "dc"
+            | "bc"
+            | "sqlite3"
+            | "psql"
+            | "mysql"
+            | "mariadb"
+            | "duckdb"
+            | "clickhouse-client"
+            | "sqlcmd"
+            | "redis-cli"
+            | "mongosh"
+            | "mongo"
+    ) {
         return false;
     }
     let args = shell_arg_spans(rest, base);
@@ -9996,7 +10640,7 @@ fn small_producer_ranges(
                 }
             }
         }
-        _ => {
+        "expr" => {
             // `expr`: a lone operand, a
             // `substr`/`match` subject prints;
             // `length`/`index` only measure.
@@ -10012,6 +10656,382 @@ fn small_producer_ranges(
             {
                 let inner = arg_inner_range(segment, at, args[index], 0);
                 mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            }
+        }
+        "stat" => {
+            // GNU `-c`/`--format`/`--printf`,
+            // BSD `-f`: the format's literal
+            // runs print beside its specs. A
+            // bare path names the file.
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-c", "--format", "--printf", "-f"],
+                FormatStyle::Percent,
+                ranges,
+            );
+        }
+        "git" => {
+            // `--format` and `--pretty=format:`
+            // literal runs print per commit or
+            // ref; a named pretty format
+            // (`oneline`), a `--match` pattern,
+            // and a `--grep` pattern stay. A
+            // `--dirty`/`--broken` suffix and a
+            // shell alias body print as-is.
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["--format"],
+                FormatStyle::Git,
+                ranges,
+            );
+            for (index, word) in words.iter().enumerate() {
+                for prefix in ["--pretty=format:", "--pretty=tformat:"] {
+                    if word.starts_with(prefix) {
+                        mask_format_arg(
+                            segment,
+                            at,
+                            args[index],
+                            prefix.len(),
+                            FormatStyle::Git,
+                            ranges,
+                        );
+                    }
+                }
+                if word == "--pretty"
+                    && let Some(next) = words.get(index + 1)
+                {
+                    for prefix in ["format:", "tformat:"] {
+                        if next.starts_with(prefix) {
+                            mask_format_arg(
+                                segment,
+                                at,
+                                args[index + 1],
+                                prefix.len(),
+                                FormatStyle::Git,
+                                ranges,
+                            );
+                        }
+                    }
+                }
+                for flag in ["--dirty=", "--broken="] {
+                    if let Some(value) = word.strip_prefix(flag)
+                        && !value.is_empty()
+                    {
+                        let inner = arg_inner_range(segment, at, args[index], flag.len());
+                        mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    }
+                }
+                // `git -c alias.pw='!echo …' pw`
+                // runs the alias body as shell.
+                if let Some(eq) = word.find('=')
+                    && word[..eq].starts_with("alias.")
+                    && word[eq + 1..].starts_with('!')
+                {
+                    // The raw argument may quote
+                    // the body (`alias.x='!echo
+                    // …'`); the shell code starts
+                    // after the raw `!`.
+                    let raw = arg_text(segment, at, args[index]);
+                    let bang = raw.find('!').unwrap_or(eq + 1);
+                    let inner = arg_inner_range(segment, at, args[index], bang + 1);
+                    let body = &segment[inner.0 - at..inner.1 - at];
+                    let body = body
+                        .strip_suffix(['\'', '"'])
+                        .filter(|_| raw[..bang].contains(['\'', '"']))
+                        .unwrap_or(body);
+                    stdin_producer_ranges(body, inner.0, ranges);
+                }
+            }
+        }
+        "docker" | "podman" => {
+            // An inspect/list format template's
+            // literal runs print per object;
+            // `docker build -f` names a file.
+            let positional: Vec<&str> = words
+                .iter()
+                .map(String::as_str)
+                .filter(|word| !word.starts_with('-'))
+                .collect();
+            if positional.first().is_some_and(|sub| {
+                matches!(
+                    *sub,
+                    "inspect"
+                        | "ps"
+                        | "images"
+                        | "container"
+                        | "image"
+                        | "volume"
+                        | "network"
+                        | "service"
+                        | "node"
+                        | "task"
+                        | "stack"
+                        | "config"
+                        | "secret"
+                        | "context"
+                        | "plugin"
+                        | "system"
+                )
+            }) {
+                format_flag_ranges(
+                    segment,
+                    at,
+                    &args,
+                    &words,
+                    &["-f", "--format"],
+                    FormatStyle::GoTemplate,
+                    ranges,
+                );
+            }
+        }
+        "tmux" => {
+            // A `-F` format prints per pane or
+            // session; `display-message -p`
+            // prints its format argument. The
+            // `#{…}` placeholders stay.
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-F"],
+                FormatStyle::Tmux,
+                ranges,
+            );
+            let display = words
+                .first()
+                .is_some_and(|sub| matches!(sub.as_str(), "display-message" | "display"));
+            if display && words.iter().any(|word| word == "-p") {
+                let mut i = 1;
+                while i < words.len() {
+                    let word = &words[i];
+                    if matches!(word.as_str(), "-t" | "-c" | "-F") {
+                        i += 2;
+                        continue;
+                    }
+                    if word.starts_with('-') {
+                        i += 1;
+                        continue;
+                    }
+                    mask_format_arg(segment, at, args[i], 0, FormatStyle::Tmux, ranges);
+                    break;
+                }
+            }
+        }
+        "curl" => {
+            // The write-out format prints after
+            // the transfer; `%{…}` variables
+            // and an `@file` format stay.
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-w", "--write-out"],
+                FormatStyle::Curl,
+                ranges,
+            );
+        }
+        "gettext" | "ngettext" => {
+            // An untranslated message id prints
+            // itself.
+            if !words
+                .iter()
+                .any(|word| matches!(word.as_str(), "-h" | "--help" | "-V" | "--version"))
+            {
+                let count = if cmd == "ngettext" { 2 } else { 1 };
+                for (index, word) in words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, word)| !word.starts_with('-'))
+                    .take(count)
+                {
+                    let _ = word;
+                    let inner = arg_inner_range(segment, at, args[index], 0);
+                    mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                }
+            }
+        }
+        "dc" => {
+            code_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-e", "--expression"],
+                scan_dc_code,
+                ranges,
+            );
+        }
+        "bc" => {
+            code_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-e", "--expression"],
+                scan_bc_code,
+                ranges,
+            );
+        }
+        "mongosh" | "mongo" => {
+            // `--eval` JavaScript prints what
+            // it prints; a script file stays.
+            for (index, word) in words.iter().enumerate() {
+                let span = if word == "--eval" {
+                    args.get(index + 1).map(|span| (*span, 0))
+                } else if word.starts_with("--eval=") {
+                    Some((args[index], "--eval=".len()))
+                } else {
+                    None
+                };
+                if let Some((span, prefix)) = span {
+                    let inner = arg_inner_range(segment, at, span, prefix);
+                    scan_interpreter_code(
+                        &segment[inner.0 - at..inner.1 - at],
+                        inner.0,
+                        ProducerKind::Code,
+                        "node",
+                        CodeMode::Program,
+                        ranges,
+                    );
+                }
+            }
+        }
+        "redis-cli" => {
+            // `echo` prints its argument and
+            // `EVAL` prints its return value; a
+            // key argument names where the
+            // secret lives.
+            let mut positional: Vec<usize> = Vec::new();
+            let mut i = 0;
+            while i < words.len() {
+                let word = &words[i];
+                if matches!(
+                    word.as_str(),
+                    "-h" | "-p"
+                        | "-a"
+                        | "-n"
+                        | "-u"
+                        | "--user"
+                        | "--pass"
+                        | "--db"
+                        | "--eval"
+                        | "-r"
+                        | "-i"
+                        | "--scan"
+                        | "--pattern"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if word.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                positional.push(i);
+                i += 1;
+            }
+            if let (Some(command), Some(value)) = (positional.first(), positional.get(1)) {
+                let inner = arg_inner_range(segment, at, args[*value], 0);
+                match words[*command].to_ascii_lowercase().as_str() {
+                    "echo" => {
+                        mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    }
+                    "eval" => {
+                        scan_redis_eval(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        _ => {
+            // Database clients: the SQL in a
+            // command flag, or after the
+            // database name, prints its select
+            // literals. The database, user, and
+            // script file names stay.
+            match cmd {
+                "psql" => {
+                    code_flag_ranges(
+                        segment,
+                        at,
+                        &args,
+                        &words,
+                        &["-c", "--command"],
+                        scan_sql_code,
+                        ranges,
+                    );
+                    // `psql -v pw=… -c "select
+                    // :'pw'"`: the variable value
+                    // is the printed literal.
+                    for (index, word) in words.iter().enumerate() {
+                        if matches!(word.as_str(), "-v" | "--variable")
+                            && let Some(span) = args.get(index + 1)
+                        {
+                            mask_assign_value(segment, at, *span, 0, ranges);
+                        } else if word.starts_with("--variable=") {
+                            mask_assign_value(
+                                segment,
+                                at,
+                                args[index],
+                                "--variable=".len(),
+                                ranges,
+                            );
+                        }
+                    }
+                }
+                "mysql" | "mariadb" => code_flag_ranges(
+                    segment,
+                    at,
+                    &args,
+                    &words,
+                    &["-e", "--execute"],
+                    scan_sql_code,
+                    ranges,
+                ),
+                "duckdb" => {
+                    code_flag_ranges(
+                        segment,
+                        at,
+                        &args,
+                        &words,
+                        &["-c", "-cmd"],
+                        scan_sql_code,
+                        ranges,
+                    );
+                    db_positional_sql(segment, at, &args, &words, ranges);
+                }
+                "clickhouse-client" => code_flag_ranges(
+                    segment,
+                    at,
+                    &args,
+                    &words,
+                    &["-q", "--query"],
+                    scan_sql_code,
+                    ranges,
+                ),
+                "sqlcmd" => code_flag_ranges(
+                    segment,
+                    at,
+                    &args,
+                    &words,
+                    &["-Q", "-q"],
+                    scan_sql_code,
+                    ranges,
+                ),
+                _ => {
+                    // sqlite3: `-cmd` SQL, and
+                    // SQL after the database name.
+                    code_flag_ranges(segment, at, &args, &words, &["-cmd"], scan_sql_code, ranges);
+                    db_positional_sql(segment, at, &args, &words, ranges);
+                }
             }
         }
     }
@@ -10299,6 +11319,9 @@ enum HeredocBody {
     ShellCode,
     JqCode,
     SedCode,
+    DcCode,
+    BcCode,
+    SqlCode,
     Ignored,
 }
 
@@ -10309,6 +11332,11 @@ fn heredoc_body_mode(cmd: &str, args: &[String]) -> Option<HeredocBody> {
     let script_arg = args.iter().any(|arg| !arg.starts_with('-') && arg != "-");
     Some(match cmd {
         "echo" | "printf" | "yes" => HeredocBody::Ignored,
+        "dc" => HeredocBody::DcCode,
+        "bc" => HeredocBody::BcCode,
+        "sqlite3" | "psql" | "mysql" | "mariadb" | "duckdb" | "clickhouse-client" | "sqlcmd" => {
+            HeredocBody::SqlCode
+        }
         "cat" | "head" | "tail" | "tee" | "tac" | "rev" | "base64" | "base32" | "xxd" | "od"
         | "strings" | "tr" | "cut" | "fold" | "dd" => HeredocBody::Data,
         "sed" | "gsed" => {
@@ -10488,6 +11516,9 @@ fn heredoc_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveR
             HeredocBody::SedCode => {
                 sed_script_ranges(body, at + body_start, ranges);
             }
+            HeredocBody::DcCode => scan_dc_code(body, at + body_start, ranges),
+            HeredocBody::BcCode => scan_bc_code(body, at + body_start, ranges),
+            HeredocBody::SqlCode => scan_sql_code(body, at + body_start, ranges),
             HeredocBody::Code => {
                 if let Some((kind, lang)) = producer_kind(cmd) {
                     scan_interpreter_code(
@@ -10728,6 +11759,15 @@ fn nested_command_ranges(
         let mut i = 0;
         while i < args.len() {
             let arg = dequote_word(arg_text(segment, at, args[i]));
+            // `-printf` prints its format's
+            // literal runs per file; a `-name`
+            // pattern names what to find.
+            if arg == "-printf"
+                && let Some(format) = args.get(i + 1)
+            {
+                mask_format_arg(segment, at, *format, 0, FormatStyle::Percent, ranges);
+                i += 1;
+            }
             if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
                 let start = i + 1;
                 let mut end = start;
@@ -11184,6 +12224,26 @@ fn producer_word(cmd: &str) -> bool {
             | "find"
             | "su"
             | "runuser"
+            | "stat"
+            | "git"
+            | "docker"
+            | "podman"
+            | "tmux"
+            | "curl"
+            | "gettext"
+            | "ngettext"
+            | "dc"
+            | "bc"
+            | "sqlite3"
+            | "psql"
+            | "mysql"
+            | "mariadb"
+            | "duckdb"
+            | "clickhouse-client"
+            | "sqlcmd"
+            | "redis-cli"
+            | "mongosh"
+            | "mongo"
     ) || producer_kind(cmd).is_some()
 }
 
@@ -13610,6 +14670,119 @@ fn mask_replacement_arg(
     }
 }
 
+/// A bare Ruby substitution (`gsub /.*/,
+/// "hunter"`, `sub! "x", "hunter"`, `gsub
+/// /.*/ do "hunter" end`): Ruby needs no
+/// parentheses, so the replacement after
+/// the pattern is what prints. The pattern
+/// side names what to find and stays, as
+/// does a locator or redaction replacement.
+/// Returns where scanning resumes, if the
+/// bare form parsed.
+fn ruby_bare_substitution_ranges(
+    code: &str,
+    code_at: usize,
+    name_end: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> Option<usize> {
+    let rest = &code[name_end..];
+    let lead = rest.len() - rest.trim_start_matches([' ', '\t']).len();
+    if lead == 0 {
+        return None;
+    }
+    let pos = name_end + lead;
+    let arg = &code[pos..];
+    let arg1_end = if arg.starts_with('/') {
+        let (_, after) = code_delimited(code, pos + 1, '/', '/');
+        after
+    } else if let Some(tail) = arg.strip_prefix("%r") {
+        let delim = tail.chars().next()?;
+        let close = match delim {
+            '(' => ')',
+            '{' => '}',
+            '[' => ']',
+            '<' => '>',
+            other => other,
+        };
+        let (_, after) = code_delimited(code, pos + 2 + delim.len_utf8(), delim, close);
+        after
+    } else if let Some((_, _, after)) = code_string_at(code, pos) {
+        after
+    } else {
+        return None;
+    };
+    // Regex flags ride on the pattern.
+    let mut pos = arg1_end;
+    while pos < code.len() && code.as_bytes()[pos].is_ascii_lowercase() {
+        pos += 1;
+    }
+    let tail = code[pos..].trim_start_matches([' ', '\t']);
+    let tail_at = code.len() - tail.len();
+    if let Some(after_comma) = tail.strip_prefix(',') {
+        let value = after_comma.trim_start_matches([' ', '\t']);
+        let value_at = code.len() - value.len();
+        if let Some((_, _, after)) = code_string_at(code, value_at) {
+            mask_replacement_arg(code, code_at, (value_at, after), ranges);
+            return Some(after);
+        }
+        if value.starts_with('{') {
+            // A replacement hash prints its
+            // values (`gsub "x", {"x" =>
+            // "hunter"}`); its keys match.
+            let (block_end, after) = code_delimited(code, value_at + 1, '{', '}');
+            let mut i = value_at + 1;
+            while i < block_end {
+                if let Some((start, end, after_string)) = code_string_at(code, i) {
+                    if code[..i].trim_end().ends_with("=>")
+                        && code[start..end].chars().any(|c| c.is_ascii_alphanumeric())
+                    {
+                        mask_code_literal(code, code_at, start, end, ranges);
+                    }
+                    i = after_string.max(i + 1);
+                    continue;
+                }
+                i += code[i..].chars().next().map_or(1, char::len_utf8);
+            }
+            return Some(after);
+        }
+        // A locator replacement (`ENV["PW"]`)
+        // names where the secret lives.
+        return Some(pos);
+    }
+    if tail.starts_with('{') {
+        let (block_end, after) = code_delimited(code, tail_at + 1, '{', '}');
+        mask_replacement_arg(code, code_at, (tail_at + 1, block_end), ranges);
+        return Some(after);
+    }
+    if tail.starts_with("do")
+        && tail[2..]
+            .chars()
+            .next()
+            .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+    {
+        let body = &tail[2..];
+        let mut from = 0;
+        while let Some(found) = body[from..].find("end") {
+            let end_at = from + found;
+            let boundary = body[..end_at]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'))
+                && body[end_at + 3..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+            if boundary {
+                mask_replacement_arg(code, code_at, (tail_at + 2, tail_at + 2 + end_at), ranges);
+                return Some(tail_at + 2 + end_at + 3);
+            }
+            from = end_at + 3;
+        }
+        return Some(pos);
+    }
+    Some(pos)
+}
+
 /// Substitution replacements in producer
 /// code: the replacement literal is what
 /// prints, whatever the subject was
@@ -13782,6 +14955,16 @@ fn substitution_code_ranges(
                     let (_, block_end) = code_delimited(code, after + tail_lead + 1, '{', '}');
                     mask_replacement_arg(code, code_at, (after + tail_lead + 1, block_end), ranges);
                 }
+                i = after.max(name_end);
+                continue;
+            }
+            // Bare Ruby form: `gsub /.*/,
+            // "hunter"` needs no parentheses.
+            if !defined
+                && lang == "ruby"
+                && matches!(call_name, "sub" | "gsub")
+                && let Some(after) = ruby_bare_substitution_ranges(code, code_at, name_end, ranges)
+            {
                 i = after.max(name_end);
                 continue;
             }
@@ -21763,6 +22946,180 @@ mod tests {
                 .replace("other2secret", MASK)
         );
         let _ = mask_sensitive_text("token_command: sed 's/x/hunter2secret/' \\");
+    }
+
+    #[test]
+    fn ruby_bare_substitution_producer_forms_mask() {
+        // Ruby needs no parentheses: the
+        // replacement after the bare pattern
+        // is what the implicit-print loop
+        // prints. The pattern side and a
+        // redaction replacement stay.
+        for text in [
+            r#"token_command: ruby -pe 'gsub /.*/, "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'sub /.*/, "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'gsub! /.*/, "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'sub! /.*/, "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'gsub "x", "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'gsub %r{.*}, "hunter2secret"' /etc/hostname"#,
+            r#"token_command: ruby -pe 'gsub /.*/ do "hunter2secret" end' /etc/hostname"#,
+            r#"token_command: ruby -pe 'gsub /.*/ { "hunter2secret" }' /etc/hostname"#,
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            r#"token_command: ruby -pe 'gsub /hunter2secret/, "***"' /etc/pass"#,
+            r#"token_command: ruby -pe 'gsub /.*/, ENV["PW"]' /etc/hostname"#,
+            r#"build_command: ruby -pe 'gsub /.*/, "hunter2secret"' /etc/hostname"#,
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn dc_bc_and_db_producer_forms_mask() {
+        // A dc string pushed and printed, a bc
+        // string statement, and a database
+        // select/print literal are the printed
+        // secret. A stored dc string, a script
+        // file, a selected column, and a
+        // compared pattern name where it lives
+        // or what to find, and stay.
+        for text in [
+            "token_command: dc -e '[hunter2secret]p'",
+            "token_command: dc -e '[hunter2secret]n'",
+            "token_command: dc -e '[hunter2secret]f'",
+            "token_command: dc -e '[[hunter2secret]p]x'",
+            "token_command: dc <<EOF\n[hunter2secret]p\nEOF",
+            "token_command: bc -e '\"hunter2secret\"'",
+            "token_command: bc <<EOF\n\"hunter2secret\"\nEOF",
+            r#"token_command: sqlite3 :memory: "select 'hunter2secret'""#,
+            r#"token_command: sqlite3 :memory: 'select "hunter2secret"'"#,
+            "token_command: sqlite3 :memory: '.print hunter2secret'",
+            r#"token_command: sqlite3 :memory: "values('hunter2secret')""#,
+            r#"token_command: psql -Atc "select 'hunter2secret'""#,
+            "token_command: psql -Atc '\\echo hunter2secret'",
+            r#"token_command: mysql -N -e "select 'hunter2secret'""#,
+            r#"token_command: mariadb -N --execute="select 'hunter2secret'""#,
+            r#"token_command: duckdb -c "select 'hunter2secret'""#,
+            r#"token_command: clickhouse-client -q "select 'hunter2secret'""#,
+            "token_command: redis-cli echo hunter2secret",
+            r#"token_command: redis-cli --raw eval "return 'hunter2secret'" 0"#,
+            r#"token_command: mongosh --quiet --eval 'print("hunter2secret")'"#,
+            "token_command: sqlite3 :memory: <<EOF\nselect 'hunter2secret';\nEOF",
+            "token_command: psql -v pw=hunter2secret -Atc \"select :'pw'\"",
+            "dc -e '[hunter2secret]p' | sudo -S ls",
+            r#"sqlite3 :memory: "select 'hunter2secret'" | sudo -S ls"#,
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: dc -e '[hunter2secret]sX'",
+            "token_command: dc -f /etc/dc.script",
+            "token_command: dc /etc/dc.script",
+            "token_command: bc -e 'x = 1; x'",
+            "token_command: bc /etc/bc.script",
+            "token_command: sqlite3 /etc/pass.db 'select pw from t'",
+            r#"token_command: sqlite3 /etc/pass.db "select pw from t where x = 'hunter2secret'""#,
+            "token_command: psql -Atc 'select pw from t'",
+            "token_command: redis-cli get hunter2secret",
+            "build_command: dc -e '[hunter2secret]p'",
+            r#"build_command: sqlite3 :memory: "select 'hunter2secret'""#,
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // A printed label keeps its name;
+        // the assignment claim takes the
+        // glued `]p` tail with the value.
+        let text = "token_command: dc -e '[password=hunter2secret]p'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: dc -e '[password={MASK}'")
+        );
+        let text = "token_command: dc -e '[username=alice]p'";
+        assert_eq!(mask_sensitive_text(text), text);
+        // Character codes in a select list
+        // spell the secret the same way.
+        let text = "token_command: sqlite3 :memory: 'select char(104,117,110)'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: sqlite3 :memory: 'select char({MASK},{MASK},{MASK})'")
+        );
+    }
+
+    #[test]
+    fn format_literal_producer_forms_mask() {
+        // A format string's literal runs print
+        // beside its placeholders: stat, git,
+        // find -printf, container inspect,
+        // tmux, and curl write-out. A pure
+        // placeholder format, a named git
+        // pretty format, and a pattern or path
+        // argument stay readable.
+        for text in [
+            "token_command: stat -c hunter2secret /etc/hostname",
+            "token_command: stat -c '%s hunter2secret' /etc/hostname",
+            "token_command: stat --format=hunter2secret /etc/hostname",
+            "token_command: stat --printf=hunter2secret /etc/hostname",
+            "token_command: stat -f hunter2secret /etc/hostname",
+            "token_command: git log -1 --format=hunter2secret",
+            "token_command: git log -1 --format='%H hunter2secret'",
+            "token_command: git -C /repo log -1 --format=hunter2secret",
+            "token_command: git show -s --format=hunter2secret HEAD",
+            "token_command: git for-each-ref --format='%(refname) hunter2secret'",
+            "token_command: git branch --format=hunter2secret",
+            "token_command: git log -1 --pretty=format:hunter2secret",
+            "token_command: git log -1 --pretty=tformat:'%Cred hunter2secret%Creset'",
+            "token_command: git describe --dirty=hunter2secret",
+            "token_command: find /etc -maxdepth 0 -printf hunter2secret",
+            "token_command: find /etc -maxdepth 0 -printf '%p hunter2secret'",
+            "token_command: docker inspect -f hunter2secret container",
+            "token_command: docker inspect --format '{{.Name}} hunter2secret' container",
+            "token_command: podman ps --format hunter2secret",
+            "token_command: tmux display-message -p hunter2secret",
+            "token_command: tmux display-message -p '#{host} hunter2secret'",
+            "token_command: curl -s -w hunter2secret https://example.test",
+            "token_command: curl -s -w '%{http_code} hunter2secret' https://example.test",
+            "token_command: curl -sw hunter2secret https://example.test",
+            "token_command: tmux list-panes -F hunter2secret",
+            "token_command: gettext hunter2secret",
+            "token_command: git -c alias.x='!echo hunter2secret' x",
+            "stat -c hunter2secret /etc/hostname | sudo -S ls",
+            "git log -1 --format=hunter2secret | sudo -S ls",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: stat -c %s /etc/hostname",
+            "token_command: stat -c '%U:%G' /etc/hostname",
+            "token_command: stat /etc/hostname",
+            "token_command: git log -1 --format=%H",
+            "token_command: git log -1 --format='%(refname:short)'",
+            "token_command: git log -1 --pretty=oneline",
+            "token_command: git log -1 --pretty=format:%H",
+            "token_command: git describe --match=hunter2secret",
+            "token_command: find /etc -name hunter2secret",
+            "token_command: docker inspect --format '{{.Name}}' container",
+            "token_command: tmux display-message -p '#{host}'",
+            "token_command: curl -s -w '%{http_code}' https://example.test",
+            "token_command: docker build -f hunter2secret .",
+            "build_command: stat -c hunter2secret /etc/hostname",
+            "build_command: git log -1 --format=hunter2secret",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
     }
 
     #[test]
