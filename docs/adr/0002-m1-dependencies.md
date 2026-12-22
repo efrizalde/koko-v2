@@ -17,4 +17,6 @@ gate; each is replaceable without architectural change.
 
 Licenses: all MIT/Apache-2.0 family; `webpki-roots` data is
 CDLA-Permissive-2.0 (Mozilla root store), explicitly allowed in
-`deny.toml`. `cargo-deny` gates licenses/advisories in CI.
+`deny.toml`. `cargo-deny` gates licenses/advisories/bans/sources
+in CI (the `deny` job in `.github/workflows/ci.yml`); the only
+allowed git source is the rev-pinned `efrizalde/exact` fork.

@@ -93,6 +93,12 @@ mod tests {
     #[test]
     fn backoff_elapsed_requests_reconnect() {
         let mut s = State::default();
+        // Only a connecting/live socket can be lost into backoff.
+        reduce(
+            &mut s,
+            Intent::Connection(ConnectionEvent::ConnectStarted),
+            1.0,
+        );
         reduce(&mut s, Intent::Connection(ConnectionEvent::SocketLost), 1.0);
         let fx = reduce(
             &mut s,
@@ -100,5 +106,56 @@ mod tests {
             0.5,
         );
         assert_eq!(fx, vec![Effect::ConnectDaemon]);
+    }
+
+    #[test]
+    fn connect_effect_only_on_entering_connecting() {
+        let mut s = State::default();
+        assert_eq!(s.theme, Theme::System);
+        assert!(!s.sidebar_collapsed);
+        // First attempt out of Disconnected asks the shell to
+        // connect; a duplicate start while already connecting
+        // must not spawn a second socket.
+        let fx = reduce(
+            &mut s,
+            Intent::Connection(ConnectionEvent::ConnectStarted),
+            0.5,
+        );
+        assert_eq!(fx, vec![Effect::ConnectDaemon]);
+        let fx = reduce(
+            &mut s,
+            Intent::Connection(ConnectionEvent::ConnectStarted),
+            0.5,
+        );
+        assert_eq!(fx, Vec::<Effect>::new());
+        // Progress and loss transitions carry no effect; only
+        // re-entering Connecting does.
+        for event in [
+            ConnectionEvent::SocketOpened,
+            ConnectionEvent::AuthSucceeded,
+            ConnectionEvent::SocketLost,
+        ] {
+            let fx = reduce(&mut s, Intent::Connection(event), 1.0);
+            assert_eq!(fx, Vec::<Effect>::new());
+        }
+        assert!(matches!(
+            s.connection.state(),
+            ConnectionState::Backoff { .. }
+        ));
+    }
+
+    #[test]
+    fn theme_and_sidebar_intents_are_independent() {
+        let mut s = State::default();
+        // Re-picking the active theme still persists (the
+        // shell may have lost the stored value).
+        let fx = reduce(&mut s, Intent::SetTheme(Theme::System), 0.5);
+        assert_eq!(fx, vec![Effect::PersistTheme(Theme::System)]);
+        reduce(&mut s, Intent::ToggleSidebar, 0.5);
+        reduce(&mut s, Intent::SetTheme(Theme::Light), 0.5);
+        assert!(s.sidebar_collapsed, "theme change keeps layout");
+        reduce(&mut s, Intent::ToggleSidebar, 0.5);
+        assert!(!s.sidebar_collapsed);
+        assert_eq!(s.theme, Theme::Light, "toggle keeps theme");
     }
 }

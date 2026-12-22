@@ -1,0 +1,707 @@
+name: MVP build (unsigned dev artifacts)
+
+# Downloadable MVP for device testing. Honest scope: unsigned dev
+# builds only. Every job attempts its build and, when the framework
+# refuses, records the refusal log as the artifact and succeeds
+# instead of faking an app or failing red. A produced macOS .app
+# would be unsigned (Gatekeeper: right-click > Open); currently the
+# macOS build refuses on the rust.module store binding, and the
+# Tauri Windows shell has no web site to embed because the static
+# web build refuses too. See docs/packaging-status.md. Not a release.
+# Every staged artifact passes scripts/verify-mvp-artifact.sh before
+# upload: real payloads must be present and non-trivial (a partial or
+# stub payload fails the job, nothing uploads), refusals are renamed
+# *-REFUSAL-NOT-A-BUILD-<sha> and carry NOT-A-BUILD.txt + MANIFEST.txt
+# + SHA256SUMS.txt, mirrored in the job summary.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [feat/integration-m5-m11]
+    paths:
+      - ".github/workflows/mvp-build.yml"
+      - "scripts/verify-mvp-artifact.sh"
+      - "packaging/windows/**"
+      - "docs/packaging-status.md"
+      - "apps/koko/**"
+      - "crates/**"
+      - "mvp/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - "docs/framework-pin.md"
+
+concurrency:
+  group: mvp-build-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos-app:
+    name: macOS .app (unsigned)
+    runs-on: macos-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Build macOS app (unsigned, capture result either way)
+        working-directory: apps/koko
+        run: |
+          set +e
+          exact build macos --unsigned --out "$RUNNER_TEMP/koko-macos" > "$RUNNER_TEMP/macos-build.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/macos-build.log"
+          echo "macos build exit: $code" >> "$RUNNER_TEMP/macos-build.log"
+          find "$RUNNER_TEMP/koko-macos" -maxdepth 3 2>/dev/null | head -50
+          exit 0
+      - name: Zip .app or record refusal
+        run: |
+          mkdir -p dist
+          cp "$RUNNER_TEMP/macos-build.log" dist/
+          app=$(find "$RUNNER_TEMP/koko-macos" -maxdepth 3 -name '*.app' 2>/dev/null | head -1)
+          if [ -n "$app" ]; then
+            ditto -c -k --keepParent "$app" "dist/Koko-macos-unsigned-${{ github.sha }}.zip"
+          else
+            echo "No .app produced: exact build macos refused (see macos-build.log)."
+            printf 'No macOS .app in this artifact.\nThe Exact macOS build refused; macos-build.log records the refusal verbatim.\nKnown blocker: rust.module binding needs host.macos.store with store.rs (docs/packaging-status.md).\nUnsigned dev MVP workflow; not a release.\n' > dist/README.txt
+          fi
+          ls -lh dist
+      - name: Verify artifact (real .app zip or labelled refusal)
+        id: verify
+        run: bash scripts/verify-mvp-artifact.sh macos dist koko-mvp-macos-unsigned
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 90
+
+  web:
+    name: Web build (static, record result)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Install exact-web-bake beside exact
+        run: |
+          if [ ! -x ~/.cargo/bin/exact-web-bake ]; then
+            if [ ! -d "$RUNNER_TEMP/exact" ]; then
+              git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+              git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+            fi
+            cargo install --locked --path "$RUNNER_TEMP/exact/toolchain/web-bake"
+          fi
+      - name: Build web (capture result either way)
+        working-directory: apps/koko
+        run: |
+          set +e
+          exact --static-web build . --out "$RUNNER_TEMP/koko-web" > "$RUNNER_TEMP/web-build.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/web-build.log"
+          echo "web build exit: $code" >> "$RUNNER_TEMP/web-build.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-web"
+          cp "$RUNNER_TEMP/web-build.log" "$GITHUB_WORKSPACE/dist-web/"
+          if [ "$code" = "0" ]; then cp -R "$RUNNER_TEMP/koko-web" "$GITHUB_WORKSPACE/dist-web/site"; fi
+          exit 0
+      - name: Verify artifact (real site or labelled refusal)
+        id: verify
+        run: bash scripts/verify-mvp-artifact.sh web dist-web koko-mvp-web
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist-web/
+          if-no-files-found: error
+          retention-days: 90
+
+  attempts:
+    name: Attempt ${{ matrix.host }} (record refusal)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows
+            os: windows-latest
+          - host: linux
+            os: ubuntu-24.04
+          - host: android
+            os: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+          targets: wasm32-unknown-unknown
+      - name: Read framework pin
+        id: pin
+        shell: bash
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - name: Cache exact CLI
+        id: exact-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/exact
+            ~/.cargo/bin/exact-web-bake
+          key: exact-cli-${{ steps.pin.outputs.pin }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install exact CLI at pin
+        if: steps.exact-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          git clone --filter=blob:none https://github.com/expo/exact.git "$RUNNER_TEMP/exact"
+          git -C "$RUNNER_TEMP/exact" checkout "${{ steps.pin.outputs.pin }}"
+          [ "$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)" = "${{ steps.pin.outputs.pin }}" ] || { echo "error: exact checkout is not at the framework pin" >&2; exit 1; }
+          cargo install --locked --path "$RUNNER_TEMP/exact/cli"
+      - name: Attempt exact build ${{ matrix.host }} --plan and build
+        shell: bash
+        working-directory: apps/koko
+        run: |
+          set +e
+          {
+            echo "=== exact build ${{ matrix.host }} --plan ==="
+            exact build ${{ matrix.host }} --plan
+            echo "plan exit: $?"
+            echo "=== exact build ${{ matrix.host }} ==="
+            exact build ${{ matrix.host }} --out "$RUNNER_TEMP/koko-${{ matrix.host }}"
+            echo "build exit: $?"
+            find "$RUNNER_TEMP/koko-${{ matrix.host }}" -maxdepth 3 2>/dev/null | head -50
+          } > "$RUNNER_TEMP/${{ matrix.host }}-build.log" 2>&1
+          cat "$RUNNER_TEMP/${{ matrix.host }}-build.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-${{ matrix.host }}"
+          cp "$RUNNER_TEMP/${{ matrix.host }}-build.log" "$GITHUB_WORKSPACE/dist-${{ matrix.host }}/"
+          if [ -d "$RUNNER_TEMP/koko-${{ matrix.host }}" ]; then
+            cp -R "$RUNNER_TEMP/koko-${{ matrix.host }}" "$GITHUB_WORKSPACE/dist-${{ matrix.host }}/output" || true
+          fi
+          exit 0
+      - name: Verify artifact (non-trivial output or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh attempt "dist-${{ matrix.host }}" "koko-mvp-${{ matrix.host }}-attempt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist-${{ matrix.host }}/
+          if-no-files-found: error
+          retention-days: 90
+
+  windows-exe:
+    name: Windows .exe (Tauri shell, unsigned dev MVP, fallback)
+    needs: web
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          # Real: koko-mvp-web-<sha>; refused:
+          # koko-mvp-web-REFUSAL-NOT-A-BUILD-<sha>. Match either.
+          pattern: koko-mvp-web-*${{ github.sha }}
+          path: web-artifact
+          merge-multiple: true
+      - name: Stage web output as Tauri frontend (or record refusal)
+        id: stage
+        shell: bash
+        run: |
+          ls -R web-artifact | head -40
+          if [ -d web-artifact/site ]; then
+            rm -rf mvp/tauri/dist
+            cp -R web-artifact/site mvp/tauri/dist
+            ls mvp/tauri/dist | head
+            echo "staged=true" >> "$GITHUB_OUTPUT"
+          else
+            # Static web build refused, so there is no site to embed.
+            # Record that honestly instead of shipping the placeholder
+            # page as a fake MVP exe.
+            echo "No web-artifact/site: static web build refused (see web-build.log)."
+            mkdir -p dist-win
+            cp web-artifact/web-build.log dist-win/ || true
+            printf 'No Windows .exe in this artifact.\r\nThe Tauri shell embeds the Exact static web build, which refused; web-build.log records the refusal verbatim.\r\nKnown blocker: static emitter cannot carry the live daemon link source (docs/packaging-status.md).\r\nUnsigned dev MVP workflow; not a release.\r\n' > dist-win/README.txt
+            ls -lh dist-win
+            echo "staged=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Build Tauri shell (release, unsigned)
+        if: steps.stage.outputs.staged == 'true'
+        working-directory: mvp/tauri/src-tauri
+        run: cargo build --release
+      - name: Package exe
+        if: steps.stage.outputs.staged == 'true'
+        shell: bash
+        run: |
+          mkdir -p dist-win
+          cp mvp/tauri/src-tauri/target/release/koko-mvp.exe "dist-win/Koko-MVP-windows-unsigned-${{ github.sha }}.exe"
+          ls -lh dist-win
+      - name: Verify artifact (real exe or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh windows-tauri dist-win koko-mvp-windows-exe-unsigned
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist-win/
+          if-no-files-found: error
+          retention-days: 90
+
+  windows-exact:
+    name: Windows Exact preview (exact-windows-form + app.plan)
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: 1.100.1
+      - name: Read framework pin
+        id: pin
+        shell: bash
+        run: |
+          pin=$(grep -oE '[0-9a-f]{40}' docs/framework-pin.md | head -1)
+          echo "$pin" | grep -qE '^[0-9a-f]{40}$' || { echo "error: no 40-hex framework pin in docs/framework-pin.md" >&2; exit 1; }
+          echo "pin=$pin" >> "$GITHUB_OUTPUT"
+      - name: Clone exact fork (koko-windows-host carrier slice)
+        id: fork
+        shell: bash
+        run: |
+          git clone --filter=blob:none --branch koko-windows-host https://github.com/efrizalde/exact.git "$RUNNER_TEMP/exact"
+          sha=$(git -C "$RUNNER_TEMP/exact" rev-parse HEAD)
+          echo "exact fork HEAD: $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      # Fork Actions are disabled repo-wide, so the fork slices'
+      # windows-latest proof rides this job: styled-field paint,
+      # the upload seam codec, and the carrier posting a staged
+      # file body to a local server.
+      - name: Fork slice tests (field paint, upload, editor, svg, markdown)
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/exact"
+          cargo test --locked --release -p exact-logic-abi a_body_from_a_file_crosses
+          cargo test --locked --release -p exact-windows --lib module::tests::later_upload_posts_the_staged_file_body
+          cargo test --locked --release -p exact-linux --test pixels a_styled_field_paints
+          cargo test --locked --release -p exact-windows --features directwrite --test labels
+          cargo test --locked --release -p exact-windows --features directwrite --lib labels::
+          cargo test --locked --release -p exact-linux --test pictures symbol
+          cargo test --locked --release -p exact-linux --test pictures current_color
+          cargo test --locked --release -p exact-windows --lib images::tests::an_http_image_fetches_then_caches
+          cargo test --locked --release -p exact-windows --lib redirect_targets_follow_the_policy
+          cargo test --locked --release -p exact-windows --lib an_http_image_follows_redirects_within_caps
+          cargo test --locked --release -p exact-linux --test pixels a_native_painter_is_offered
+          cargo test --locked --release -p exact-windows-editor authored_pitch
+          cargo test --locked --release -p exact-windows-editor caret_advance
+          cargo test --locked --release -p exact-linux --test pictures inline_svg
+          cargo test --locked --release -p exact-windows --lib inline_
+          cargo test --locked --release -p exact-windows --features directwrite --lib markdown_link
+          cargo test --locked --release -p exact-windows --lib links::
+      - name: Cache contract + exact-windows-form
+        id: win-cache
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cargo/bin/contract.exe
+            ~/exact-windows-form.exe
+            ~/exact-windows.exe
+          key: exact-windows-form-fork-dwrite1-${{ steps.fork.outputs.sha }}-${{ runner.os }}-${{ runner.arch }}
+      - name: Install contract CLI + combined Windows preview
+        if: steps.win-cache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          cargo install --locked --path "$RUNNER_TEMP/exact/contract/cli"
+          cd "$RUNNER_TEMP/exact"
+          cargo build --release -p exact-windows-form --features apps,exact-windows/directwrite
+          cp target/release/exact-windows-form.exe ~/exact-windows-form.exe
+          # The shipped host must carry the DirectWrite label path:
+          # without the feature it paints the bitmap strike at every
+          # size and the bundled Geist fonts are never loaded.
+          cargo build --release -p exact-windows --features directwrite
+          cp target/release/exact-windows.exe ~/exact-windows.exe
+      - name: Build app.plan for Windows (capture refusal verbatim)
+        shell: bash
+        working-directory: apps/koko
+        run: |
+          set +e
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build app.contract --target windows -o "$RUNNER_TEMP/app.plan" > "$RUNNER_TEMP/windows-plan.log" 2>&1
+          code=$?
+          cat "$RUNNER_TEMP/windows-plan.log"
+          echo "contract build exit: $code" >> "$RUNNER_TEMP/windows-plan.log"
+          mkdir -p "$GITHUB_WORKSPACE/dist-win-exact"
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/exact/apps/hello/app.contract" --target windows -o "$GITHUB_WORKSPACE/dist-win-exact/hello.plan" >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
+          cp "$RUNNER_TEMP/windows-plan.log" "$GITHUB_WORKSPACE/dist-win-exact/"
+          cp ~/exact-windows-form.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cp ~/exact-windows.exe "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          cargo build --release -p koko-logic >> "$RUNNER_TEMP/windows-plan.log" 2>&1 || true
+          cp ../../target/release/koko_logic.dll "$GITHUB_WORKSPACE/dist-win-exact/" || true
+          if [ -f "$RUNNER_TEMP/app.plan" ]; then cp "$RUNNER_TEMP/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/"; fi
+          # Geist faces beside the exes: the host loads plan fonts
+          # from a fonts/ directory next to the executable
+          # (EXACT_WINDOWS_FONTS overrides), so no tester setup.
+          # verify-mvp-artifact.sh requires them when app.plan is
+          # staged; a failed copy here fails that gate.
+          if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
+            mkdir -p "$GITHUB_WORKSPACE/dist-win-exact/fonts"
+            cp "$GITHUB_WORKSPACE"/apps/koko/assets/fonts/*.ttf "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
+            cp "$GITHUB_WORKSPACE/apps/koko/assets/fonts/OFL.txt" "$GITHUB_WORKSPACE/dist-win-exact/fonts/"
+          fi
+          printf 'efrizalde/exact branch koko-windows-host\nfork HEAD: ${{ steps.fork.outputs.sha }}\n' > "$GITHUB_WORKSPACE/dist-win-exact/FORK.txt"
+          if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
+            echo "=== check-plan (module set, no degrade flag exists) ===" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
+            EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" "$GITHUB_WORKSPACE/dist-win-exact/exact-windows.exe" --check-plan "$GITHUB_WORKSPACE/dist-win-exact/app.plan" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log" 2>&1; echo "check-plan exit: $?" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
+            # Single-file double-click build: plan + dll + fonts
+            # appended to the host. Prove the defaults resolve
+            # with no arguments beyond the headless check and no
+            # environment: extract, admit, module handshake.
+            python3 "$GITHUB_WORKSPACE/scripts/bundle-windows-exe.py" "$GITHUB_WORKSPACE/dist-win-exact/exact-windows.exe" "$GITHUB_WORKSPACE/dist-win-exact/app.plan" "$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" "$GITHUB_WORKSPACE/dist-win-exact/fonts" "$GITHUB_WORKSPACE/dist-win-exact/koko.exe" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log" 2>&1
+            echo "=== check-bundle (no env, double-click defaults) ===" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
+            env -u EXACT_WINDOWS_MODULE -u EXACT_WINDOWS_FONTS "$GITHUB_WORKSPACE/dist-win-exact/koko.exe" --check-bundle >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log" 2>&1; echo "check-bundle exit: $?" >> "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
+            cat "$GITHUB_WORKSPACE/dist-win-exact/windows-plan.log"
+          fi
+          if [ -f "$GITHUB_WORKSPACE/dist-win-exact/app.plan" ]; then
+            printf 'Koko for Windows (dev MVP, unsigned, not a release).\r\n\r\nDOUBLE-CLICK koko-setup.exe to install (per-user, no admin prompt): Koko lands in %%LOCALAPPDATA%%\\Programs\\Koko with a Start Menu shortcut and an uninstaller; the desktop shortcut is opt-in. Or DOUBLE-CLICK koko.exe to run it portable with no install. Either way plan, logic dll, and fonts are bundled inside koko.exe, no terminal, no environment variables, no other files needed. First launch extracts the dll/fonts to %%LOCALAPPDATA%%\\exact-windows; later launches reuse them.\r\n\r\nUnsigned: there is no code-signing certificate yet, so Windows SmartScreen will warn about an unknown publisher (More info > Run anyway). That warning is expected; verify the download against MANIFEST.txt / SHA256SUMS.txt instead.\r\n\r\nOne requirement: kokod must be running on this machine (the app finds it via its daemon token/port), or KOKO_URL+KOKO_TOKEN set for a remote daemon. Without a daemon the window opens but has no data.\r\n\r\nThe full artifact also carries the unbundled pieces (exact-windows.exe, app.plan, koko_logic.dll, fonts\\) for debugging; exact-windows.exe with no arguments also opens app.plan beside it. Storage lives under %%LOCALAPPDATA%%\\exact-windows. Daemon events refresh the UI live; images/inline svg render; text fields type; copyText, file picker, declared fetches, paste/pan/drop work, drag-over state lights up (device-untested); attachment uploads post the staged file body host-side under their 120s deadline (device-untested). Not yet a usable app (docs/packaging-status.md). Verify downloads: MANIFEST.txt lists sizes + SHA-256 per file.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          else
+            printf 'No app.plan in this artifact: contract build refused (see windows-plan.log).\r\nThe host exes alone are not Koko; do not try to run this as the app.\r\nUnsigned dev MVP workflow; not a release.\r\n' > "$GITHUB_WORKSPACE/dist-win-exact/README.txt"
+          fi
+          ls -lh "$GITHUB_WORKSPACE/dist-win-exact"
+          exit 0
+      - name: Require native module beside a real plan
+        shell: bash
+        run: |
+          # verify-mvp-artifact.sh does not require koko_logic.dll
+          # (scripts/ is owned elsewhere); the README tells the tester
+          # to load it, so a plan without the module must fail here
+          # instead of shipping as a real preview.
+          if [ -f dist-win-exact/app.plan ]; then
+            dll=dist-win-exact/koko_logic.dll
+            [ -f "$dll" ] || { echo "error: app.plan staged without koko_logic.dll" >&2; exit 1; }
+            size=$(wc -c < "$dll" | tr -d ' ')
+            [ "$size" -ge 102400 ] || { echo "error: koko_logic.dll trivial (${size}B)" >&2; exit 1; }
+            echo "koko_logic.dll present (${size}B)"
+          fi
+      - name: Require the real plan to admit without degrade
+        shell: bash
+        run: |
+          if [ -f dist-win-exact/app.plan ]; then
+            grep -q "check-plan exit: 0" dist-win-exact/windows-plan.log || { echo "error: --check-plan did not admit the real koko plan; see windows-plan.log" >&2; cat dist-win-exact/windows-plan.log; exit 1; }
+            grep -q "check-bundle exit: 0" dist-win-exact/windows-plan.log || { echo "error: koko.exe --check-bundle failed; double-click defaults broken; see windows-plan.log" >&2; cat dist-win-exact/windows-plan.log; exit 1; }
+            echo "real koko plan admitted; koko.exe bundle defaults verified"
+          fi
+      # Headless capture parity: render the real plan at 1280x820
+      # through the display host twice, bitmap labels (the old
+      # shipped path) and DirectWrite with the staged Geist fonts,
+      # and score both against the shell references. Boot shell
+      # only (no daemon in CI); numbers land in the job log and the
+      # captures upload as their own artifact. Not a parity claim.
+      - name: Capture boot shell (bitmap vs DirectWrite Geist)
+        if: hashFiles('dist-win-exact/app.plan') != ''
+        shell: bash
+        run: |
+          set -e
+          cp scripts/parity/capture_test.rs "$RUNNER_TEMP/exact/host/windows/tests/koko_capture.rs"
+          mkdir -p dist-captures
+          # Dark scratch plan: same contract, root pinned to the
+          # dark scheme (the CI runner's system scheme is light).
+          mkdir -p "$RUNNER_TEMP/dark-app"
+          cp apps/koko/app.forma "$RUNNER_TEMP/dark-app/"
+          cp -R apps/koko/assets "$RUNNER_TEMP/dark-app/"
+          sed 's/main testId="root"/main color-scheme="dark" testId="root"/' apps/koko/app.contract > "$RUNNER_TEMP/dark-app/app.contract"
+          grep -q 'color-scheme="dark" testId="root"' "$RUNNER_TEMP/dark-app/app.contract"
+          EXACT_ROOT="$RUNNER_TEMP/exact" contract build "$RUNNER_TEMP/dark-app/app.contract" --target windows -o "$RUNNER_TEMP/app-dark.plan"
+          cd "$RUNNER_TEMP/exact"
+          for mode in bitmap dwrite bitmap-dark dwrite-dark; do
+            dwrite=0; case "$mode" in dwrite*) dwrite=1;; esac
+            plan="$GITHUB_WORKSPACE/dist-win-exact/app.plan"
+            case "$mode" in *-dark) plan="$RUNNER_TEMP/app-dark.plan";; esac
+            KOKO_CAPTURE_PLAN="$plan" \
+            KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-captures/boot-$mode.ppm" \
+            KOKO_CAPTURE_DWRITE=$dwrite \
+            EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" \
+            EXACT_WINDOWS_FONTS="$GITHUB_WORKSPACE/dist-win-exact/fonts" \
+              cargo test --locked --release -p exact-windows --features directwrite --test koko_capture -- --nocapture
+            python3 "$GITHUB_WORKSPACE/scripts/parity/ppm_to_png.py" \
+              "$GITHUB_WORKSPACE/dist-captures/boot-$mode.ppm" \
+              "$GITHUB_WORKSPACE/dist-captures/boot-$mode.png"
+          done
+          cd "$GITHUB_WORKSPACE"
+          for mode in bitmap dwrite bitmap-dark dwrite-dark; do
+            theme=light; case "$mode" in *-dark) theme=dark;; esac
+            for ref in shell/reference/onboarding-$theme-1280x820 shell/reference/empty-$theme-1280x820 shell/reference/connecting-$theme-1280x820 shell/reference/disconnected-$theme-1280x820 sidebar/reference/selected-$theme-1280x820 transcript/reference/rich-bottom-$theme-1280x820 composer/reference/draft-$theme-1280x820; do
+              echo "=== $mode vs parity/$ref ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/$ref.png" "dist-captures/boot-$mode.png" || true
+            done
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: hashFiles('dist-captures/boot-dwrite.png') != ''
+        with:
+          name: koko-parity-captures-${{ github.sha }}
+          path: dist-captures/
+          if-no-files-found: error
+          retention-days: 90
+      # Unsigned per-user installer around the single-file
+      # koko.exe (packaging/windows/koko.iss): double-click,
+      # no admin, %LOCALAPPDATA%\Programs\Koko + Start Menu
+      # shortcut + uninstaller. Inno Setup 6 is preinstalled
+      # on windows-latest; choco is only a fallback if the
+      # image ever drops it. No signing: no certificate yet
+      # (Grope decision), so SmartScreen warns -- documented
+      # in the artifact README, never faked with self-signing.
+      - name: Build koko-setup.exe (Inno Setup, unsigned, per-user)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist-win-exact/app.plan)) {
+            Write-Host "no app.plan: refusal artifact, no installer"
+            exit 0
+          }
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
+          ) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "ISCC.exe not preinstalled; falling back to choco"
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "choco install innosetup failed: $LASTEXITCODE" }
+            $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          Write-Host "ISCC: $iscc"
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "([0-9]+\.[0-9]+\.[0-9]+)"').Matches[0].Groups[1].Value
+          if (-not $version) { throw "no workspace version in Cargo.toml" }
+          $kokoExe = (Resolve-Path dist-win-exact/koko.exe).Path
+          $outDir = (Resolve-Path dist-win-exact).Path
+          & $iscc "/DKokoExe=$kokoExe" "/DOutputDir=$outDir" "/DKokoVersion=$version" "/DKokoVersionInfo=$version.0" packaging/windows/koko.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed: $LASTEXITCODE" }
+          $setup = Get-Item dist-win-exact/koko-setup.exe
+          Write-Host "koko-setup.exe built: $($setup.Length) bytes (unsigned, per-user)"
+      # Prove the installer actually installs: silent install
+      # to the default per-user dir (no /DIR override, so the
+      # default itself is under test), installed koko.exe
+      # passes --check-bundle with the environment cleared,
+      # then silent uninstall removes it. Evidence lines go
+      # to installer-test.log inside the artifact.
+      - name: Silent install/uninstall test (koko-setup.exe)
+        shell: pwsh
+        run: |
+          if (-not (Test-Path dist-win-exact/app.plan)) {
+            Write-Host "no app.plan: refusal artifact, no installer test"
+            exit 0
+          }
+          $ErrorActionPreference = 'Stop'
+          $log = 'dist-win-exact/installer-test.log'
+          function Note($msg) { Write-Host $msg; Add-Content -Path $log -Value $msg }
+          $setup = (Resolve-Path dist-win-exact/koko-setup.exe).Path
+          $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Koko'
+          $installedExe = Join-Path $installDir 'koko.exe'
+          $uninstaller = Join-Path $installDir 'unins000.exe'
+          $shortcut = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Koko.lnk'
+          if (Test-Path $installDir) { Remove-Item $installDir -Recurse -Force }
+          $p = Start-Process $setup -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/SP-' -Wait -PassThru
+          Note "silent install exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "silent install failed: $($p.ExitCode)" }
+          if (-not (Test-Path $installedExe)) { throw "installed koko.exe missing: $installedExe" }
+          Note "installed koko.exe present: $installedExe ($((Get-Item $installedExe).Length) bytes)"
+          if (-not (Test-Path $shortcut)) { throw "Start Menu shortcut missing: $shortcut" }
+          Note "Start Menu shortcut present: $shortcut"
+          if (-not (Test-Path $uninstaller)) { throw "uninstaller missing: $uninstaller" }
+          Note "uninstaller present: $uninstaller"
+          Remove-Item Env:EXACT_WINDOWS_MODULE -ErrorAction SilentlyContinue
+          Remove-Item Env:EXACT_WINDOWS_FONTS -ErrorAction SilentlyContinue
+          $checkLog = Join-Path $env:RUNNER_TEMP 'installed-check-bundle.log'
+          $p = Start-Process $installedExe -ArgumentList '--check-bundle' -Wait -PassThru -RedirectStandardOutput $checkLog -RedirectStandardError "$checkLog.err"
+          Note "installed koko.exe --check-bundle exit: $($p.ExitCode)"
+          if (Test-Path $checkLog) { Get-Content $checkLog | ForEach-Object { Note "check-bundle: $_" } }
+          if ($p.ExitCode -ne 0) { throw "installed --check-bundle failed: $($p.ExitCode)" }
+          $p = Start-Process $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -Wait -PassThru
+          Note "silent uninstall exit: $($p.ExitCode)"
+          if ($p.ExitCode -ne 0) { throw "silent uninstall failed: $($p.ExitCode)" }
+          # The uninstaller relaunches itself from %TEMP%, so
+          # removal can finish after the first process exits.
+          $deadline = (Get-Date).AddSeconds(60)
+          while ((Test-Path $installedExe) -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+          }
+          if (Test-Path $installedExe) { throw "installed koko.exe still present after uninstall" }
+          Note "installed koko.exe removed after silent uninstall"
+          if (Test-Path $shortcut) { throw "Start Menu shortcut still present after uninstall" }
+          Note "Start Menu shortcut removed after silent uninstall"
+      - name: Verify artifact (real preview or labelled refusal)
+        id: verify
+        shell: bash
+        run: bash scripts/verify-mvp-artifact.sh windows-exact dist-win-exact koko-mvp-windows-exact-preview
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ steps.verify.outputs.artifact_name }}
+          path: dist-win-exact/
+          if-no-files-found: error
+          retention-days: 90
+      # Seeded Geist/DirectWrite capture: the local bitmap harness
+      # (fakedaemon seed + clicks) ported to windows-latest so the
+      # sidebar/transcript/composer scenes render with real Geist
+      # through DirectWrite, light and dark, scored against the
+      # parity/ references. Runs after the artifact uploads above
+      # so a seeded-capture failure fails the job visibly without
+      # taking the verified artifacts down with it. Each scene
+      # boots fresh with its own data dir against the fakedaemon
+      # profile matching its reference era (the references were
+      # captured per milestone against a changing seed; see
+      # scripts/parity/fakedaemon.py): full on 44173 for the
+      # transcript, sidebar on 44174 (M2 seed, Recents on screen),
+      # composer on 44175 (M4 Alpha order, seeded catalog). The
+      # composer scenes click New chat first because the draft
+      # reference is a free chat while boot defaults to the first
+      # project. Numbers are measurements, not a parity claim.
+      - name: Capture seeded scenes (DirectWrite Geist, fakedaemon)
+        if: hashFiles('dist-win-exact/app.plan') != ''
+        shell: bash
+        run: |
+          set -e
+          mkdir -p dist-seeded-captures
+          fake_pids=""
+          for spec in "44173 full" "44174 sidebar" "44175 composer"; do
+            set -- $spec
+            python3 scripts/parity/fakedaemon.py "$1" "$2" > "dist-seeded-captures/fakedaemon-$2.log" 2>&1 &
+            fake_pids="$fake_pids $!"
+          done
+          trap 'kill $fake_pids 2>/dev/null || true; for f in "$GITHUB_WORKSPACE"/dist-seeded-captures/fakedaemon-*.log; do echo "=== $f ==="; cat "$f"; done' EXIT
+          for port in 44173 44174 44175; do
+            for i in $(seq 1 50); do
+              python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 1)" 2>/dev/null && break
+              sleep 0.2
+            done
+            python3 -c "import socket; socket.create_connection(('127.0.0.1', $port), 2)"
+          done
+          cd "$RUNNER_TEMP/exact"
+          for theme in light dark; do
+            plan="$GITHUB_WORKSPACE/dist-win-exact/app.plan"
+            if [ "$theme" = dark ]; then plan="$RUNNER_TEMP/app-dark.plan"; fi
+            for scene in "composer-draft:44175:110,140" "sidebar-selected:44174:180,374" "transcript-rich-bottom:44173:180,462" "composer-model-picker:44175:110,140;1040,420"; do
+              name=${scene%%:*}
+              rest=${scene#*:}
+              port=${rest%%:*}
+              clicks=${rest#*:}
+              echo "=== seeded $name-$theme (port $port, clicks: ${clicks:-none}) ==="
+              # The M4 composer references carry stored client
+              # defaults (Codex/GPT-6.1-Sol/Low); seed the same
+              # composer.json or the picker renders the fresh
+              # Claude Code/Default state instead.
+              case "$name" in
+                composer-*)
+                  python3 "$GITHUB_WORKSPACE/scripts/parity/seed_composer_state.py" "$RUNNER_TEMP/seeded-data-$name-$theme"
+                  ;;
+              esac
+              KOKO_CAPTURE_PLAN="$plan" \
+              KOKO_CAPTURE_OUT="$GITHUB_WORKSPACE/dist-seeded-captures/seeded-$name-$theme.ppm" \
+              KOKO_CAPTURE_DWRITE=1 \
+              KOKO_CAPTURE_SETTLE_TICKS=80 \
+              KOKO_CAPTURE_CLICKS="$clicks" \
+              KOKO_URL="http://127.0.0.1:$port" \
+              KOKO_TOKEN=parity \
+              EXACT_WINDOWS_MODULE="$GITHUB_WORKSPACE/dist-win-exact/koko_logic.dll" \
+              EXACT_WINDOWS_FONTS="$GITHUB_WORKSPACE/dist-win-exact/fonts" \
+              EXACT_WINDOWS_DATA_DIR="$RUNNER_TEMP/seeded-data-$name-$theme" \
+                cargo test --locked --release -p exact-windows --features directwrite --test koko_capture -- --nocapture
+              python3 "$GITHUB_WORKSPACE/scripts/parity/ppm_to_png.py" \
+                "$GITHUB_WORKSPACE/dist-seeded-captures/seeded-$name-$theme.ppm" \
+                "$GITHUB_WORKSPACE/dist-seeded-captures/seeded-$name-$theme.png"
+            done
+          done
+          cd "$GITHUB_WORKSPACE"
+          # A capture that never reached the seed is a boot shell
+          # wearing a seeded name; fail instead of scoring it.
+          for profile in full sidebar composer; do
+            grep -q "profile=$profile" "dist-seeded-captures/fakedaemon-$profile.log" || { echo "error: fakedaemon $profile profile never started" >&2; exit 1; }
+            grep -q "rpc threads.list" "dist-seeded-captures/fakedaemon-$profile.log" || { echo "error: app never asked the $profile fakedaemon for threads.list; seeded capture did not connect" >&2; exit 1; }
+          done
+          grep -q "rpc threads.get" dist-seeded-captures/fakedaemon-full.log || { echo "error: no threads.get; transcript click never opened a thread" >&2; exit 1; }
+          grep -q "rpc providers.accounts.catalog" dist-seeded-captures/fakedaemon-composer.log || { echo "error: no catalog request; model-picker scene never reached the seeded catalog" >&2; exit 1; }
+          {
+            for theme in light dark; do
+              echo "=== seeded sidebar-selected-$theme vs parity/sidebar/reference/selected-$theme-1280x820 ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/sidebar/reference/selected-$theme-1280x820.png" "dist-seeded-captures/seeded-sidebar-selected-$theme.png"
+              echo "=== seeded transcript-rich-bottom-$theme vs parity/transcript/reference/rich-bottom-$theme-1280x820 ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/transcript/reference/rich-bottom-$theme-1280x820.png" "dist-seeded-captures/seeded-transcript-rich-bottom-$theme.png"
+              echo "=== seeded composer-draft-$theme vs parity/composer/reference/draft-$theme-1280x820 ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/composer/reference/draft-$theme-1280x820.png" "dist-seeded-captures/seeded-composer-draft-$theme.png"
+              echo "=== seeded composer-model-picker-$theme vs parity/composer/reference/model-picker-$theme-1280x820 ==="
+              python3 scripts/parity/compare.py --min-similarity 0 pair "parity/composer/reference/model-picker-$theme-1280x820.png" "dist-seeded-captures/seeded-composer-model-picker-$theme.png"
+            done
+          } | tee dist-seeded-captures/scores.txt
+          {
+            echo "## Seeded Geist/DirectWrite capture (fakedaemon, 1280x820)"
+            echo '```'
+            cat dist-seeded-captures/scores.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && hashFiles('dist-seeded-captures/seeded-composer-draft-light.png') != ''
+        with:
+          name: koko-parity-seeded-captures-${{ github.sha }}
+          path: dist-seeded-captures/
+          if-no-files-found: error
+          retention-days: 90

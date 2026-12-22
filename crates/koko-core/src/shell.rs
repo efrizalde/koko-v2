@@ -71,11 +71,18 @@ pub const SPINNER_DELAY_MS: u64 = 400;
 
 /// Derives the content phase from connection + shell inputs.
 pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
+    // A blank selection names no thread: it must not open
+    // a nameless thread phase or suppress welcome-empty.
+    let selected = inputs
+        .selected_thread
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     match connection {
         ConnectionState::Ready => {
-            if let Some(id) = &inputs.selected_thread {
+            if let Some(id) = selected {
                 ShellPhase::ThreadOpen {
-                    thread_id: id.clone(),
+                    thread_id: id.to_string(),
                 }
             } else if inputs.lists_loaded
                 && inputs.project_count == 0
@@ -95,9 +102,9 @@ pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
             if inputs.ever_connected {
                 // We had a session; keep showing the last content phase
                 // under the banner rather than blanking the shell.
-                match &inputs.selected_thread {
+                match selected {
                     Some(id) => ShellPhase::ThreadOpen {
-                        thread_id: id.clone(),
+                        thread_id: id.to_string(),
                     },
                     None => ShellPhase::Draft,
                 }
@@ -119,14 +126,18 @@ pub fn phase(connection: &ConnectionState, inputs: &ShellInputs) -> ShellPhase {
 pub fn banner(connection: &ConnectionState, inputs: &ShellInputs, failure: Option<&str>) -> Banner {
     if let Some(message) = failure {
         return Banner::Failed {
-            message: message.to_string(),
+            // Padding around a failure line is not copy.
+            message: message.trim().to_string(),
         };
     }
     if !inputs.ever_connected {
         return Banner::Hidden;
     }
     match connection {
-        ConnectionState::Ready => Banner::Hidden,
+        // Pairing owns the shell (Unavailable phase); a
+        // "Reconnecting" pill over it would promise a retry
+        // that cannot succeed until the user pairs.
+        ConnectionState::Ready | ConnectionState::NeedsPairing => Banner::Hidden,
         _ => Banner::Reconnecting,
     }
 }
@@ -213,6 +224,210 @@ mod tests {
             banner(&conn, &i, Some("The daemon stopped responding.")),
             Banner::Failed {
                 message: "The daemon stopped responding.".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn needs_pairing_is_unavailable_even_after_a_session() {
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t1".to_string());
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+        i.ever_connected = false;
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+    }
+
+    #[test]
+    fn ready_selected_thread_and_unloaded_lists_skip_welcome() {
+        // A selected thread wins over the welcome-empty conditions.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t9".to_string()
+            }
+        );
+        // Lists not loaded yet: never flash the welcome empty state.
+        let mut i = ready_inputs();
+        i.lists_loaded = false;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // Any project or thread also skips welcome.
+        let mut i = ready_inputs();
+        i.thread_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+    }
+
+    #[test]
+    fn banner_failure_wins_and_ready_hides() {
+        let i = ready_inputs();
+        assert_eq!(banner(&ConnectionState::Ready, &i, None), Banner::Hidden);
+        assert_eq!(
+            banner(&ConnectionState::Ready, &i, Some("Pair it again.")),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
+            }
+        );
+        // Before any session, in-flight states show no banner.
+        let mut fresh = ready_inputs();
+        fresh.ever_connected = false;
+        assert_eq!(
+            banner(&ConnectionState::Connecting, &fresh, None),
+            Banner::Hidden
+        );
+        assert_eq!(
+            banner(&ConnectionState::Authenticating, &fresh, None),
+            Banner::Hidden
+        );
+    }
+
+    #[test]
+    fn phase_precedence_selected_and_pairing() {
+        // A selected thread beats the welcome-empty state.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t9".to_string()
+            }
+        );
+        // Lists not loaded yet: never welcome-empty on a guess.
+        let mut i = ready_inputs();
+        i.lists_loaded = false;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // Any content at all also leaves welcome-empty.
+        let mut i = ready_inputs();
+        i.thread_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // NeedsPairing is unavailable even mid-session: the
+        // pairing flow owns the shell.
+        let mut i = ready_inputs();
+        i.selected_thread = Some("t9".to_string());
+        assert_eq!(
+            phase(&ConnectionState::NeedsPairing, &i),
+            ShellPhase::Unavailable
+        );
+    }
+
+    #[test]
+    fn reconnect_states_keep_content_only_after_a_session() {
+        // Every in-flight state behaves the same: before any
+        // session it is Connecting (spinner past the delay),
+        // after one it keeps the last content under the
+        // Reconnecting banner instead of blanking the shell.
+        for conn in [
+            ConnectionState::Disconnected,
+            ConnectionState::Connecting,
+            ConnectionState::Authenticating,
+        ] {
+            let mut fresh = ready_inputs();
+            fresh.ever_connected = false;
+            fresh.connecting_for_ms = u64::MAX;
+            assert_eq!(
+                phase(&conn, &fresh),
+                ShellPhase::Connecting { show_spinner: true },
+                "{conn:?}"
+            );
+            assert_eq!(banner(&conn, &fresh, None), Banner::Hidden);
+
+            let mut i = ready_inputs();
+            i.selected_thread = Some("t1".to_string());
+            assert_eq!(
+                phase(&conn, &i),
+                ShellPhase::ThreadOpen {
+                    thread_id: "t1".to_string()
+                },
+                "{conn:?}"
+            );
+            assert_eq!(banner(&conn, &i, None), Banner::Reconnecting);
+            // No selection after a session: draft, never welcome,
+            // even though the lists are empty and onboarding is
+            // unfinished in these inputs.
+            i.selected_thread = None;
+            assert_eq!(phase(&conn, &i), ShellPhase::Draft, "{conn:?}");
+        }
+        // Welcome-empty needs both counts at zero: projects
+        // alone (no threads yet) is already past welcome.
+        let mut i = ready_inputs();
+        i.project_count = 1;
+        assert_eq!(phase(&ConnectionState::Ready, &i), ShellPhase::Draft);
+        // An empty failure line is still a recorded failure:
+        // it wins over the reconnecting pill.
+        assert_eq!(
+            banner(&ConnectionState::Connecting, &ready_inputs(), Some("")),
+            Banner::Failed {
+                message: String::new()
+            }
+        );
+    }
+
+    #[test]
+    fn blank_selected_thread_opens_nothing() {
+        // A blank selection is no selection: welcome-empty
+        // still shows when ready, draft while reconnecting,
+        // never a nameless ThreadOpen.
+        for blank in ["", "   "] {
+            let mut i = ready_inputs();
+            i.selected_thread = Some(blank.to_string());
+            assert_eq!(
+                phase(&ConnectionState::Ready, &i),
+                ShellPhase::WelcomeEmpty,
+                "{blank:?}"
+            );
+            assert_eq!(
+                phase(&ConnectionState::Backoff { delay_ms: 500 }, &i),
+                ShellPhase::Draft,
+                "{blank:?}"
+            );
+        }
+        // Padding is not part of a real selection.
+        let mut i = ready_inputs();
+        i.selected_thread = Some(" t1 ".to_string());
+        assert_eq!(
+            phase(&ConnectionState::Ready, &i),
+            ShellPhase::ThreadOpen {
+                thread_id: "t1".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn needs_pairing_shows_no_reconnecting_banner() {
+        // Pairing owns the shell; a Reconnecting pill would
+        // promise a retry that cannot succeed until paired.
+        // A recorded failure still shows over it.
+        let i = ready_inputs();
+        assert_eq!(
+            banner(&ConnectionState::NeedsPairing, &i, None),
+            Banner::Hidden
+        );
+        assert_eq!(
+            banner(&ConnectionState::NeedsPairing, &i, Some("Pair it again.")),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
+            }
+        );
+    }
+
+    #[test]
+    fn banner_failure_message_is_trimmed() {
+        // Padding around a recorded failure line is not
+        // copy the pill should render.
+        assert_eq!(
+            banner(
+                &ConnectionState::Connecting,
+                &ready_inputs(),
+                Some("  Pair it again.\n")
+            ),
+            Banner::Failed {
+                message: "Pair it again.".to_string()
             }
         );
     }

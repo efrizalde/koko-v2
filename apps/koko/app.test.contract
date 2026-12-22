@@ -33,9 +33,11 @@ test "the sidebar toggle collapses and restores the sidebar"
 
 test "rail selection moves the active page"
   tap "rail-tasks"
-  expect state railPage == "tasks"
+  clock data
+  expect tree has "page-tasks"
   tap "rail-home"
-  expect state railPage == "home"
+  clock data
+  expect tree has "sidebar"
 
 test "typing in the composer updates draft state"
   clock data
@@ -237,6 +239,9 @@ test "the model and permission pickers open"
   clock +1500 real
   clock data
   expect tree has "model-search"
+  expect layout "model-picker" top >= 0
+  expect layout "model-picker" height == 404
+  expect layout "model-picker" bottom >= 400
   tap "composer-approval"
   clock +800 real
   clock data
@@ -275,3 +280,93 @@ test "a failed send offers retry and edit"
   clock +3000 real
   clock data
   expect tree has "failure-card"
+
+test "rail settings opens settings with privacy and icon rows"
+  tap "rail-settings"
+  clock data
+  expect tree has "page-settings"
+  tap "settings-tab-appearance"
+  clock data
+  expect tree has "privacy-mask-toggle"
+  expect tree has "icon-packs-title"
+  tap "settings-back"
+  clock data
+  tap "rail-usage"
+  clock data
+  expect tree has "usage-title"
+  tap "rail-home"
+  clock data
+  expect tree has "sidebar"
+test "m8 rail pages render schedules notes and tasks"
+  clock data
+  clock +2000 real
+  clock data
+  tap "rail-schedules"
+  clock data
+  expect tree has "page-schedules"
+  tap "rail-notes"
+  clock data
+  expect tree has "page-notes"
+  tap "rail-tasks"
+  clock data
+  expect tree has "page-tasks"
+  tap "rail-home"
+  clock data
+  expect tree has "sidebar"
+
+test "activity view groups threads and back"
+  clock data
+  clock +2000 real
+  clock data
+  tap "view-toggle"
+  clock data
+  expect state sidebarView == "activity"
+  expect tree has "thread-01a2583e-0000-7000-8000-000000000001"
+  tap "view-toggle"
+  clock data
+  expect state sidebarView == "projects"
+  expect tree has "projects-label"
+
+test "search palette tabs switch"
+  clock data
+  clock +2000 real
+  clock data
+  tap "sidebar-search"
+  expect tree has "search-tabs"
+  tap "search-tab-archived"
+  clock data
+  expect state searchTab == "archived"
+  tap "search-tab-active"
+  clock data
+  expect state searchTab == "active"
+  tap "search-close"
+
+test "dock changes panel mounts the M7 working tree section"
+  clock data
+  clock +2000 real
+  clock data
+  tap "panel-toggle"
+  clock data
+  expect tree has "dock"
+  tap "dock-add"
+  tap "dock-add-changes"
+  clock data
+  expect tree has "m7-changes"
+  expect tree has "m7-refresh"
+  expect tree has "m7-commit-draft"
+
+test "dock explorer mounts files and pulls sections render"
+  clock data
+  clock +2000 real
+  clock data
+  tap "panel-toggle"
+  clock data
+  tap "dock-add"
+  tap "dock-add-explorer"
+  clock data
+  expect tree has "m7-files"
+  tap "dock-add"
+  tap "dock-add-changes"
+  clock data
+  expect tree has "m7-pulls-title"
+  expect tree has "m7-previews-title"

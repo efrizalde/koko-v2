@@ -11,3 +11,7 @@ parity/**/diffs/
 .DS_Store
 .idea/
 .vscode/
+.ohmyrust/
+
+# Headless parity recapture scratch (recipe in parity-new/README.md)
+/parity-new/

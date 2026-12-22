@@ -1,6 +1,18 @@
 # ADR 0003: Daemon transport inside the Exact shell
 
-Status: accepted (M1)
+Status: accepted (M1); mechanics partly superseded by Exact 3
+
+> Re-audit note (2026-12-20, HEAD `822eaf4`): the decision
+> (host-mediated socket, ticket exchange, pure protocol/client
+> logic) stands, but Exact 3 changed the mechanics — there is
+> no kept `store.socket()` handle or `changed.topic(...)`;
+> frames stage via `Store::stage_socket` and announcements via
+> `native.changed(topic)`, which on the Windows fork rev
+> refresh resources live (`docs/exact3-data-layer.md`,
+> `docs/exact-fork-plan.md`). The web consequence below did not
+> hold: the static web emitter cannot carry the live daemon
+> link source at all (`docs/web-mvp.md`), so there is no web
+> build today. Pairing UI has since landed with settings (M6).
 
 ## Context
 

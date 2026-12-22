@@ -1,6 +1,6 @@
 [package]
 name = "koko-core"
-version = "0.1.0"
+version.workspace = true
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -12,4 +12,5 @@ workspace = true
 [dependencies]
 koko-client = { path = "../koko-client" }
 koko-protocol = { path = "../koko-protocol" }
+serde = "1"
 serde_json = "1"

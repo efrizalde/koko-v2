@@ -13,6 +13,7 @@
 pub mod backoff;
 pub mod connection;
 pub mod discovery;
+pub mod dock;
 pub mod error;
 pub mod link;
 #[cfg(feature = "transport")]

@@ -1,0 +1,97 @@
+# Parity recapture manifest. One row per scene; compare.py expects
+#   parity/<surface>/reference/<state>-<theme>-<size>.png
+#   parity/<surface>/new/<state>-<theme>-<size>.png
+# for every theme listed. Derived from docs/parity-recapture-plan.md
+# (recapture list, both themes, 1280x820 unless noted). Existing
+# M1-M4 state names are kept so old captures pair by name; they are
+# stale and must be re-shot, not trusted. Columns:
+# surface <TAB> state <TAB> themes <TAB> size <TAB> notes
+shell	empty	dark,light	1280x820	re-shoot: contract changed
+shell	onboarding	dark,light	1280x820	re-shoot
+shell	connecting	dark,light	1280x820	re-shoot
+shell	disconnected	dark,light	1280x820	re-shoot
+shell	banner-reconnecting	dark,light	1280x820	re-shoot: contract changed
+shell	network-intro	dark,light	1280x820	re-shoot; new side never captured
+shell	dock-files	dark,light	1280x820	new: dock open, files tab
+shell	dock-editor	dark,light	1280x820	new: dock open, editor tab
+shell	dock-changes	dark,light	1280x820	new: dock open, changes tab
+shell	dock-history	dark,light	1280x820	new: dock open, history tab
+shell	dock-pulls	dark,light	1280x820	new: dock open, pulls tab
+shell	dock-preview	dark,light	1280x820	new: dock open, preview tab
+shell	settings-open	dark,light	1280x820	new
+shell	search-palette	dark,light	1280x820	new
+sidebar	populated	dark,light	1280x820	re-shoot
+sidebar	selected	dark,light	1280x820	re-shoot
+sidebar	failed	dark,light	1280x820	re-shoot
+sidebar	search	dark,light	1280x820	re-shoot: search paging added
+sidebar	search-empty	dark,light	1280x820	re-shoot
+sidebar	project-collapsed	dark,light	1280x820	re-shoot
+sidebar	sidebar-min	dark,light	1280x820	re-shoot: min width 208
+sidebar	sidebar-max	dark,light	1280x820	re-shoot: max width 480
+sidebar	hover	dark,light	1280x820	snooze/promote/reopen/settle/wake; real host only, driver has no hover op
+sidebar	toggle-activity	dark,light	1280x820	new: Activity vs Projects toggle
+sidebar	toggle-projects	dark,light	1280x820	new: Activity vs Projects toggle
+sidebar	archived	dark,light	1280x820	new: archived tab
+sidebar	search-load-more	dark,light	1280x820	new: search Load-more page
+transcript	empty	dark,light	1280x820	re-shoot
+transcript	failed	dark,light	1280x820	re-shoot
+transcript	rich-top	dark,light	1280x820	re-shoot
+transcript	rich-mid	dark,light	1280x820	re-shoot
+transcript	rich-bottom	dark,light	1280x820	re-shoot
+transcript	work-expanded	dark,light	1280x820	re-shoot
+transcript	streaming	dark,light	1280x820	re-shoot
+transcript	approval	dark,light	1280x820	re-shoot
+transcript	export	dark,light	1280x820	new: export affordance
+transcript	find-segments	dark,light	1280x820	new: find-in-thread segments
+transcript	compact-chips	dark,light	1280x820	new: compact attachment chips
+transcript	lightbox	dark,light	1280x820	new
+transcript	queue-tray	dark,light	1280x820	new
+composer	draft	dark,light	1280x820	re-shoot: Exact 3 migration
+composer	mention-files	dark,light	1280x820	re-shoot
+composer	mention-filtered	dark,light	1280x820	re-shoot
+composer	mention-token	dark,light	1280x820	re-shoot
+composer	skills	dark,light	1280x820	re-shoot
+composer	commands	dark,light	1280x820	re-shoot
+composer	model-picker	dark,light	1280x820	re-shoot
+composer	model-filtered	dark,light	1280x820	re-shoot
+composer	permission-picker	dark,light	1280x820	re-shoot
+composer	effort	dark,light	1280x820	re-shoot
+composer	add-menu	dark,light	1280x820	re-shoot
+composer	thread-idle	dark,light	1280x820	re-shoot
+composer	thread-typed	dark,light	1280x820	re-shoot
+composer	thread-running	dark,light	1280x820	re-shoot
+composer	queue-tray	dark,light	1280x820	re-shoot
+composer	compact-chips-pasted-text	dark,light	1280x820	new: compact pasted-text chip
+composer	compact-chips-image	dark,light	1280x820	new: compact image chip
+composer	compact-chips-file	dark,light	1280x820	new: compact file chip
+composer	chip-wrap-narrow	dark,light	1280x820	new: narrow-width chip wrap
+composer	diff-comments-queued	dark,light	1280x820	new: diff comments queued
+settings	panel	dark,light	1280x820	first capture: each tab in turn, same state name per tab is not enough - add rows per tab when shooting
+settings	search-hit	dark,light	1280x820	first capture: search hits landing on control
+settings	privacy-on	dark,light	1280x820	first capture: masked accounts
+settings	usage-accounts	dark,light	1280x820	first capture
+settings	icon-picker	dark,light	1280x820	first capture
+dock	files	dark,light	1280x820	first capture: files list
+dock	editor-clean	dark,light	1280x820	first capture
+dock	editor-dirty	dark,light	1280x820	first capture
+dock	changes	dark,light	1280x820	first capture: staged and unstaged
+dock	stash	dark,light	1280x820	first capture
+dock	commit-draft	dark,light	1280x820	first capture
+dock	history	dark,light	1280x820	first capture: masked commands, paging footer
+dock	pulls	dark,light	1280x820	first capture: pulls list
+dock	preview	dark,light	1280x820	first capture: preview tab
+dock	terminal	dark,light	1280x820	first capture
+projects	list	dark,light	1280x820	first capture: projects list
+projects	schedules	dark,light	1280x820	first capture: list, runs
+projects	notes	dark,light	1280x820	first capture: list, search, tidy offer
+projects	tasks	dark,light	1280x820	first capture: list
+projects	editor	dark,light	1280x820	first capture: schedule/note/task editor
+projects	preview	dark,light	1280x820	first capture
+projects	commit-graph	dark,light	1280x820	first capture
+projects	roots	dark,light	1280x820	first capture: roots browse/scan
+projects	group-scan	dark,light	1280x820	first capture: group-from-scan, add-project group step
+projects	members-map	dark,light	1280x820	first capture: members/map panels
+requests	approval-card	dark,light	1280x820	first capture
+requests	question-card	dark,light	1280x820	first capture
+requests	accounts-masked	dark,light	1280x820	first capture
+requests	accounts-unmasked	dark,light	1280x820	first capture
