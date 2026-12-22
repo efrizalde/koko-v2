@@ -8824,6 +8824,7 @@ fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange
 /// Skip a command prefix's own flags (and
 /// timeout's duration) after the prefix word:
 /// `(rest, base)` at the next word.
+#[allow(clippy::too_many_lines, reason = "one value-flag table per prefix")]
 fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a str, usize) {
     // The prefix's own flags ride
     // along; a value flag takes the
@@ -8857,7 +8858,31 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
             "--on-active",
             "--on-calendar",
         ],
-        "prlimit" => &["-p", "--pid"],
+        "prlimit" | "chrt" => &["-p", "--pid"],
+        "parallel" => &[
+            "-j",
+            "--jobs",
+            "-n",
+            "--max-args",
+            "-P",
+            "--max-procs",
+            "-I",
+            "--replace",
+            "-d",
+            "--delimiter",
+            "-a",
+            "--arg-file",
+            "-E",
+            "--eof",
+            "-s",
+            "--max-chars",
+            "-L",
+            "--max-lines",
+            "--tagstring",
+            "--timeout",
+            "--retries",
+        ],
+        "dbus-run-session" => &["--config-file", "--dbus-daemon"],
         "xargs" => &[
             "-I",
             "-i",
@@ -8915,7 +8940,7 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
     // file, chroot's new root, taskset's mask
     // (unless `-c` carried the CPU list).
     let positional = match name {
-        "timeout" | "flock" | "chroot" => true,
+        "timeout" | "flock" | "chroot" | "chrt" => true,
         "taskset" => !saw_cpu_list,
         _ => false,
     };
@@ -9032,6 +9057,9 @@ fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usi
                 | "systemd-run"
                 | "prlimit"
                 | "eatmydata"
+                | "parallel"
+                | "chrt"
+                | "dbus-run-session"
         );
         if prefix || assignment {
             base += word_len;
@@ -9910,6 +9938,8 @@ enum FormatStyle {
     Tmux,
     GoTemplate,
     Curl,
+    JsonPath,
+    EnvSubst,
 }
 
 /// The length of the placeholder at the
@@ -9944,6 +9974,50 @@ fn format_placeholder_len(rest: &str, style: FormatStyle) -> Option<usize> {
         FormatStyle::Curl => rest
             .strip_prefix("%{")
             .map(|tail| tail.find('}').map_or(rest.len(), |close| close + 3)),
+        // A jsonpath placeholder (`{.items}`,
+        // `{'literal'}`): the field path names
+        // where the value lives; a quoted
+        // literal inside prints itself.
+        FormatStyle::JsonPath => rest.strip_prefix('{').map(|tail| {
+            let mut depth = 1usize;
+            let mut quote: Option<u8> = None;
+            for (at, c) in tail.char_indices() {
+                match quote {
+                    Some(q) => {
+                        if c as u32 == u32::from(q) {
+                            quote = None;
+                        }
+                    }
+                    None => match c {
+                        '\'' | '"' => quote = Some(c as u8),
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                return at + 2;
+                            }
+                        }
+                        _ => {}
+                    },
+                }
+            }
+            rest.len()
+        }),
+        // An envsubst variable (`$HOME`,
+        // `${HOME}`) names where the value
+        // lives; the literal runs around it
+        // print as-is.
+        FormatStyle::EnvSubst => {
+            let tail = rest.strip_prefix('$')?;
+            if let Some(inner) = tail.strip_prefix('{') {
+                return Some(inner.find('}').map_or(rest.len(), |close| close + 3));
+            }
+            let len = tail
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                .map_or(tail.len(), |(at, _)| at);
+            (len > 0).then_some(1 + len)
+        }
         FormatStyle::Percent | FormatStyle::Git => {
             // An escape in a printf-style
             // format (`\n`) is syntax, not
@@ -10096,11 +10170,12 @@ fn mask_format_literal_runs(
         let rest = &format[i..];
         if let Some(len) = format_placeholder_len(rest, style) {
             flush(format, at, &mut run_start, i, ranges);
-            if style == FormatStyle::GoTemplate {
+            if matches!(style, FormatStyle::GoTemplate | FormatStyle::JsonPath) {
                 // A string literal inside the
                 // template prints too
-                // (`{{printf "hunter"}}`); field
-                // names name where it lives.
+                // (`{{printf "hunter"}}`,
+                // `{'hunter'}`); field names
+                // name where it lives.
                 let inner = &rest[..len.min(rest.len())];
                 let mut j = 0;
                 while j < inner.len() {
@@ -10221,6 +10296,47 @@ fn code_flag_ranges(
                 let prefix = word.len() - value.len();
                 let inner = arg_inner_range(segment, at, args[index], prefix);
                 scan(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            }
+        }
+    }
+}
+
+/// Mask the literal values of `flags` in a
+/// producer's arguments (`seq -s hunter`,
+/// `xmlstarlet sel -o hunter`), spaced,
+/// attached, clustered, and assigned
+/// spellings alike. A variable value is a
+/// locator and stays.
+fn literal_flag_ranges(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    words: &[String],
+    flags: &[&str],
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    for (index, word) in words.iter().enumerate() {
+        for flag in flags {
+            if word == flag || flag_cluster_value(word, flag) {
+                if let Some(span) = args.get(index + 1) {
+                    let inner = arg_inner_range(segment, at, *span, 0);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    // A punctuation separator
+                    // (`seq -s,`) is syntax.
+                    if text.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+                        mask_printed_literal(text, inner.0, ranges);
+                    }
+                }
+            } else if let Some(value) = word.strip_prefix(flag).and_then(|tail| {
+                tail.strip_prefix('=')
+                    .or_else(|| (!flag.starts_with("--") && !tail.is_empty()).then_some(tail))
+            }) {
+                let prefix = word.len() - value.len();
+                let inner = arg_inner_range(segment, at, args[index], prefix);
+                let text = &segment[inner.0 - at..inner.1 - at];
+                if text.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+                    mask_printed_literal(text, inner.0, ranges);
+                }
             }
         }
     }
@@ -10501,8 +10617,19 @@ fn db_positional_sql(
         positional.push(i);
         i += 1;
     }
-    for index in positional.into_iter().skip(1) {
-        let inner = arg_inner_range(segment, at, args[index], 0);
+    let positional: Vec<usize> = positional.into_iter().skip(1).collect();
+    for (at_index, index) in positional.iter().enumerate() {
+        // A dot command split over arguments
+        // (`sqlite3 :memory: .print hunter`)
+        // prints the next argument.
+        if words[*index] == ".print"
+            && let Some(next) = positional.get(at_index + 1)
+        {
+            let inner = arg_inner_range(segment, at, args[*next], 0);
+            mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            continue;
+        }
+        let inner = arg_inner_range(segment, at, args[*index], 0);
         scan_sql_code(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
     }
 }
@@ -10560,6 +10687,16 @@ fn small_producer_ranges(
             | "redis-cli"
             | "mongosh"
             | "mongo"
+            | "ls"
+            | "du"
+            | "seq"
+            | "jot"
+            | "kubectl"
+            | "oc"
+            | "nerdctl"
+            | "envsubst"
+            | "xmlstarlet"
+            | "gomplate"
     ) {
         return false;
     }
@@ -10642,12 +10779,15 @@ fn small_producer_ranges(
         }
         "expr" => {
             // `expr`: a lone operand, a
-            // `substr`/`match` subject prints;
-            // `length`/`index` only measure.
+            // `substr`/`match` subject, and a
+            // `subject : pattern` match print;
+            // `length`/`index` only measure, and
+            // a comparison prints only its truth.
             let subject = match words.first().map(String::as_str) {
                 Some("substr" | "match") => Some(1),
                 Some("length" | "index") => None,
                 _ if words.len() == 1 => Some(0),
+                _ if words.get(1).is_some_and(|word| word == ":") => Some(0),
                 _ => None,
             };
             if let Some(index) = subject
@@ -10719,6 +10859,21 @@ fn small_producer_ranges(
                         }
                     }
                 }
+                // A `--date=format:` literal run
+                // prints beside each date spec; a
+                // named date style stays.
+                for prefix in ["--date=format:", "--date=format-local:"] {
+                    if word.starts_with(prefix) {
+                        mask_format_arg(
+                            segment,
+                            at,
+                            args[index],
+                            prefix.len(),
+                            FormatStyle::Percent,
+                            ranges,
+                        );
+                    }
+                }
                 for flag in ["--dirty=", "--broken="] {
                     if let Some(value) = word.strip_prefix(flag)
                         && !value.is_empty()
@@ -10749,7 +10904,7 @@ fn small_producer_ranges(
                 }
             }
         }
-        "docker" | "podman" => {
+        "docker" | "podman" | "nerdctl" => {
             // An inspect/list format template's
             // literal runs print per object;
             // `docker build -f` names a file.
@@ -10835,6 +10990,170 @@ fn small_producer_ranges(
                 &words,
                 &["-w", "--write-out"],
                 FormatStyle::Curl,
+                ranges,
+            );
+        }
+        "ls" | "du" => {
+            // A `+FORMAT` time style prints its
+            // literal runs beside the date specs;
+            // a named style (`long-iso`) and the
+            // path stay.
+            for (index, word) in words.iter().enumerate() {
+                let value = word.strip_prefix("--time-style=").or_else(|| {
+                    (word == "--time-style")
+                        .then(|| words.get(index + 1).map(String::as_str))
+                        .flatten()
+                });
+                if let Some(format) = value.and_then(|value| value.strip_prefix('+')) {
+                    let span = if word == "--time-style" {
+                        args[index + 1]
+                    } else {
+                        args[index]
+                    };
+                    let inner = arg_inner_range(segment, at, span, 0);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    let at_format = text.rfind(format).unwrap_or(text.len());
+                    mask_format_literal_runs(
+                        format,
+                        inner.0 + at_format,
+                        FormatStyle::Percent,
+                        ranges,
+                    );
+                }
+            }
+        }
+        "seq" | "jot" => {
+            // A format's literal runs and a
+            // separator/word argument print
+            // between or instead of the numbers;
+            // the numeric bounds stay.
+            let (format_flags, literal_flags): (&[&str], &[&str]) = if cmd == "seq" {
+                (&["-f", "--format"], &["-s", "--separator"])
+            } else {
+                (&["-w"], &["-s", "-b"])
+            };
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                format_flags,
+                FormatStyle::Percent,
+                ranges,
+            );
+            literal_flag_ranges(segment, at, &args, &words, literal_flags, ranges);
+        }
+        "kubectl" | "oc" => {
+            // A jsonpath/go-template output's
+            // literal runs print per object;
+            // field paths, a custom-columns
+            // header/path, a named output
+            // (`json`, `name`), and a template
+            // file stay.
+            for (index, word) in words.iter().enumerate() {
+                let (span, prefix) = if matches!(word.as_str(), "-o" | "--output" | "--template") {
+                    match args.get(index + 1) {
+                        Some(span) => (*span, 0),
+                        None => continue,
+                    }
+                } else if let Some(value) = word
+                    .strip_prefix("--output=")
+                    .or_else(|| word.strip_prefix("--template="))
+                    .or_else(|| word.strip_prefix("-o="))
+                    .or_else(|| {
+                        word.strip_prefix("-o")
+                            .filter(|tail| !tail.is_empty() && !tail.starts_with('='))
+                    })
+                {
+                    (args[index], word.len() - value.len())
+                } else {
+                    continue;
+                };
+                let inner = arg_inner_range(segment, at, span, prefix);
+                let text = &segment[inner.0 - at..inner.1 - at];
+                if word.starts_with("--template") {
+                    mask_format_literal_runs(text, inner.0, FormatStyle::GoTemplate, ranges);
+                    continue;
+                }
+                for (name, style) in [
+                    ("jsonpath=", FormatStyle::JsonPath),
+                    ("jsonpath-as-json=", FormatStyle::JsonPath),
+                    ("go-template=", FormatStyle::GoTemplate),
+                ] {
+                    if let Some(format) = text.strip_prefix(name) {
+                        // `-o=jsonpath='…'` quotes
+                        // the format after the name.
+                        let (format, offset) = if format.len() >= 2
+                            && ((format.starts_with('\'') && format.ends_with('\''))
+                                || (format.starts_with('"') && format.ends_with('"')))
+                        {
+                            (&format[1..format.len() - 1], 1)
+                        } else {
+                            (format, 0)
+                        };
+                        mask_format_literal_runs(
+                            format,
+                            inner.0 + name.len() + offset,
+                            style,
+                            ranges,
+                        );
+                    }
+                }
+            }
+        }
+        "envsubst" => {
+            // The shell-format argument prints
+            // its literal runs with variables
+            // substituted; `--variables` only
+            // lists the names.
+            if !words
+                .iter()
+                .any(|word| matches!(word.as_str(), "-v" | "--variables"))
+                && let Some(index) = words.iter().position(|word| !word.starts_with('-'))
+            {
+                let inner = arg_inner_range(segment, at, args[index], 0);
+                let text = &segment[inner.0 - at..inner.1 - at];
+                mask_format_literal_runs(text, inner.0, FormatStyle::EnvSubst, ranges);
+            }
+        }
+        "xmlstarlet" => {
+            // `sel -o` prints its argument, and
+            // a quoted xpath string in `-v`
+            // prints itself; an xpath path and
+            // the document name stay. (`ed -o`
+            // names an output file instead.)
+            let select = words
+                .iter()
+                .find(|word| !word.starts_with('-'))
+                .is_some_and(|sub| matches!(sub.as_str(), "sel" | "select"));
+            if select {
+                literal_flag_ranges(segment, at, &args, &words, &["-o", "--output"], ranges);
+                for (index, word) in words.iter().enumerate() {
+                    if matches!(word.as_str(), "-v" | "--value-of")
+                        && let Some(span) = args.get(index + 1)
+                    {
+                        let inner = arg_inner_range(segment, at, *span, 0);
+                        let text = &segment[inner.0 - at..inner.1 - at];
+                        if text.len() >= 2
+                            && ((text.starts_with('\'') && text.ends_with('\''))
+                                || (text.starts_with('"') && text.ends_with('"')))
+                        {
+                            mask_printed_literal(&text[1..text.len() - 1], inner.0 + 1, ranges);
+                        }
+                    }
+                }
+            }
+        }
+        "gomplate" => {
+            // An inline template's literal runs
+            // print; a template file stays.
+            format_flag_ranges(
+                segment,
+                at,
+                &args,
+                &words,
+                &["-i", "--input"],
+                FormatStyle::GoTemplate,
                 ranges,
             );
         }
@@ -10941,7 +11260,9 @@ fn small_producer_ranges(
             if let (Some(command), Some(value)) = (positional.first(), positional.get(1)) {
                 let inner = arg_inner_range(segment, at, args[*value], 0);
                 match words[*command].to_ascii_lowercase().as_str() {
-                    "echo" => {
+                    // `ping` prints its message
+                    // back the same way `echo` does.
+                    "echo" | "ping" => {
                         mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
                     }
                     "eval" => {
@@ -11329,7 +11650,9 @@ enum HeredocBody {
 /// or `None` for an unknown command whose
 /// body is left to the ordinary claim.
 fn heredoc_body_mode(cmd: &str, args: &[String]) -> Option<HeredocBody> {
-    let script_arg = args.iter().any(|arg| !arg.starts_with('-') && arg != "-");
+    let script_arg = args
+        .iter()
+        .any(|arg| !arg.starts_with('-') && !matches!(arg.as_str(), "-" | "/dev/stdin"));
     Some(match cmd {
         "echo" | "printf" | "yes" => HeredocBody::Ignored,
         "dc" => HeredocBody::DcCode,
@@ -11746,6 +12069,10 @@ fn mask_glued_continuation(
 /// `flock lock -c 'echo …'`. The nested
 /// command claims as usual. Returns whether
 /// the command was one of these.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
 fn nested_command_ranges(
     cmd: &str,
     segment: &str,
@@ -11768,6 +12095,15 @@ fn nested_command_ranges(
                 mask_format_arg(segment, at, *format, 0, FormatStyle::Percent, ranges);
                 i += 1;
             }
+            // `-fprintf file format`: the file
+            // names where it writes, the format
+            // prints its literal runs there.
+            if arg == "-fprintf"
+                && let Some(format) = args.get(i + 2)
+            {
+                mask_format_arg(segment, at, *format, 0, FormatStyle::Percent, ranges);
+                i += 2;
+            }
             if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
                 let start = i + 1;
                 let mut end = start;
@@ -11785,6 +12121,35 @@ fn nested_command_ranges(
                 i = end;
             }
             i += 1;
+        }
+        return true;
+    }
+    if cmd == "script" {
+        // `script -qc 'echo …' /dev/null`: the
+        // `-c` command is shell code; the
+        // typescript file names where the
+        // session is recorded.
+        let args = shell_arg_spans(rest, base);
+        for (index, span) in args.iter().enumerate() {
+            let arg = dequote_word(arg_text(segment, at, *span));
+            if let Some(code) = arg.strip_prefix("--command=") {
+                let prefix = arg.len() - code.len();
+                let inner = arg_inner_range(segment, at, *span, prefix);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                return true;
+            }
+            let cluster = arg.starts_with('-')
+                && !arg.starts_with("--")
+                && arg.len() > 1
+                && arg[1..].chars().all(|c| c.is_ascii_alphabetic())
+                && arg.ends_with('c');
+            if (arg == "--command" || cluster)
+                && let Some(code) = args.get(index + 1)
+            {
+                let inner = arg_inner_range(segment, at, *code, 0);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                return true;
+            }
         }
         return true;
     }
@@ -12198,7 +12563,9 @@ fn producer_kind(cmd: &str) -> Option<(ProducerKind, String)> {
         "osascript" => ProducerKind::Osascript,
         "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" | "perl" | "raku"
         | "ruby" | "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" | "php" | "lua"
-        | "rscript" | "r" | "julia" | "groovy" | "scala" | "swift" | "kotlin" => ProducerKind::Code,
+        | "luajit" | "rscript" | "r" | "julia" | "groovy" | "scala" | "swift" | "kotlin"
+        | "tclsh" | "expect" | "wish" | "guile" | "scheme" | "racket" | "sbcl" | "clisp"
+        | "emacs" | "vim" | "nvim" | "octave" | "matlab" => ProducerKind::Code,
         _ => return None,
     };
     Some((kind, lang))
@@ -12244,6 +12611,17 @@ fn producer_word(cmd: &str) -> bool {
             | "redis-cli"
             | "mongosh"
             | "mongo"
+            | "ls"
+            | "du"
+            | "seq"
+            | "jot"
+            | "kubectl"
+            | "oc"
+            | "nerdctl"
+            | "envsubst"
+            | "xmlstarlet"
+            | "gomplate"
+            | "script"
     ) || producer_kind(cmd).is_some()
 }
 
@@ -12966,10 +13344,18 @@ fn is_js_lang(lang: &str) -> bool {
 /// not mistaken for inline code.
 fn code_flag_tables(lang: &str) -> (&'static [char], &'static [char]) {
     let code_flags: &[char] = match lang {
-        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" => &['c'],
+        // `python -c`, `guile -c`, `expect
+        // -c`, `vim -c`; `clisp -x`. Tcl and
+        // Emacs take no short code flag
+        // (`--eval`/`-eval` and a heredoc are
+        // theirs).
+        "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" | "guile"
+        | "expect" | "vim" | "nvim" => &['c'],
         "perl" | "raku" => &['e', 'E'],
         "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" => &['e', 'p'],
         "php" => &['r'],
+        "clisp" => &['x'],
+        "tclsh" | "wish" | "emacs" | "matlab" => &[],
         _ => &['e'],
     };
     // Flags whose value rides in the
@@ -12983,7 +13369,10 @@ fn code_flag_tables(lang: &str) -> (&'static [char], &'static [char]) {
         "ruby" => &['r', 'I', 'C', 'E', 'K'],
         "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" => &['r'],
         "php" => &['d', 'c', 'z'],
-        "lua" => &['l'],
+        "lua" | "luajit" => &['l'],
+        "emacs" => &['l', 'L'],
+        "vim" | "nvim" => &['u', 'S'],
+        "octave" => &['p'],
         "julia" => &['L', 't', 'p', 'O'],
         "groovy" => &['D'],
         "swift" => &['I', 'L', 'F'],
@@ -13111,6 +13500,19 @@ fn code_producer_ranges(
             }
             break;
         }
+        // Single-dash long code flags:
+        // `matlab -batch '…'`, `emacs -eval
+        // '…'`.
+        if (lang == "matlab" && matches!(arg, "-batch" | "-r"))
+            || (lang == "emacs" && arg == "-eval")
+        {
+            if let Some(code) = args.get(i + 1) {
+                codes.push(scan_arg(segment, at, *code, 0, kind, lang, Program, ranges));
+                rest_from = i + 2;
+                claimed = true;
+            }
+            break;
+        }
         if arg == "--" {
             break;
         }
@@ -13172,8 +13574,9 @@ fn code_producer_ranges(
                     i += 1;
                 }
                 // Perl and Ruby take several
-                // -e pieces; the rest run one.
-                if matches!(lang, "perl" | "raku" | "ruby") {
+                // -e pieces, vim/expect several
+                // -c pieces; the rest run one.
+                if matches!(lang, "perl" | "raku" | "ruby" | "vim" | "nvim" | "expect") {
                     i += 1;
                     continue;
                 }
@@ -14099,12 +14502,34 @@ fn output_keyword(
     if !boundary {
         return None;
     }
-    let extra: Option<(&'static str, OutputKind)> = match (kind, lang) {
-        (ProducerKind::Osascript, _) => Some(("return", OutputKind::Plain)),
-        (_, "ruby") => Some(("p", OutputKind::Plain)),
-        _ => None,
+    let extra: &[(&str, OutputKind)] = match (kind, lang) {
+        (ProducerKind::Osascript, _) => &[("return", OutputKind::Plain)],
+        (_, "ruby") => &[("p", OutputKind::Plain)],
+        // Lisp/Scheme display, Octave/Matlab
+        // disp, Emacs message: the printed
+        // literal is the secret the same way.
+        (_, "guile" | "scheme" | "racket") => &[
+            ("displayln", OutputKind::Plain),
+            ("display", OutputKind::Plain),
+            ("write-string", OutputKind::Plain),
+        ],
+        (_, "sbcl" | "clisp") => &[
+            ("princ", OutputKind::Plain),
+            ("prin1", OutputKind::Plain),
+            ("write-string", OutputKind::Plain),
+            ("write-line", OutputKind::Plain),
+            ("format", OutputKind::Printf),
+        ],
+        (_, "emacs") => &[
+            ("princ", OutputKind::Plain),
+            ("prin1", OutputKind::Plain),
+            ("message", OutputKind::Plain),
+        ],
+        (_, "octave" | "matlab") => &[("disp", OutputKind::Plain), ("fprintf", OutputKind::Printf)],
+        (_, "vim" | "nvim") => &[("echomsg", OutputKind::Plain), ("echon", OutputKind::Plain)],
+        _ => &[],
     };
-    for (name, printf) in KEYWORDS.iter().copied().chain(extra) {
+    for (name, printf) in KEYWORDS.iter().copied().chain(extra.iter().copied()) {
         if !code[i..].starts_with(name) {
             continue;
         }
@@ -14132,6 +14557,7 @@ fn output_keyword(
 /// code, returning where scanning resumes.
 #[allow(
     clippy::too_many_arguments,
+    clippy::too_many_lines,
     reason = "producer scan context rides along"
 )]
 fn scan_output_call(
@@ -14206,6 +14632,54 @@ fn scan_output_call(
                 end: code_at + j + word_len,
             });
             return j + word_len;
+        }
+    }
+    // Tcl `puts` prints a bare word too
+    // (`puts hunter`, `puts -nonewline
+    // hunter`, `puts stdout hunter`); a
+    // variable, a channel name alone, and a
+    // file channel stay.
+    if matches!(lang, "tclsh" | "expect" | "wish") && name == "puts" {
+        let mut at = j;
+        loop {
+            while at < code.len() && matches!(code.as_bytes()[at], b' ' | b'\t') {
+                at += 1;
+            }
+            let word_len = code[at..]
+                .char_indices()
+                .find(|(_, c)| c.is_whitespace() || matches!(c, ';' | '|' | '&' | ']' | '}'))
+                .map_or(code.len() - at, |(pos, _)| pos);
+            let word = &code[at..at + word_len];
+            if word == "-nonewline" {
+                at += word_len;
+                continue;
+            }
+            if matches!(word, "stdout" | "stderr")
+                && !code[at + word_len..].trim_start().is_empty()
+                && !code[at + word_len..].trim_start().starts_with([';', '\n'])
+            {
+                at += word_len;
+                continue;
+            }
+            if !word.is_empty()
+                && !word.starts_with(['$', '-', '(', '"', '\'', '[', '{'])
+                && !matches!(word, "stdout" | "stderr")
+            {
+                // A lone channel name prints
+                // nothing; a second word after a
+                // non-stdout channel is its data.
+                let rest = code[at + word_len..].trim_start();
+                if !rest.is_empty() && !rest.starts_with([';', '\n']) {
+                    at += word_len;
+                    continue;
+                }
+                ranges.push(SensitiveRange {
+                    start: code_at + at,
+                    end: code_at + at + word_len,
+                });
+                return at + word_len;
+            }
+            break;
         }
     }
     scan_output_expr(
@@ -15017,10 +15491,11 @@ fn scan_interpreter_code(
     scan_code_calls(code, code_at, kind, lang, ranges);
     char_code_ranges(code, code_at, kind, lang, ranges);
     substitution_code_ranges(code, code_at, kind, lang, ranges);
-    // A bare PowerShell string expression
-    // prints itself (`pwsh -Command
-    // "'hunter'"`).
-    if kind == ProducerKind::PowerShell {
+    // A bare PowerShell or AppleScript
+    // string expression prints itself
+    // (`pwsh -Command "'hunter'"`,
+    // `osascript -e '"hunter"'`).
+    if matches!(kind, ProducerKind::PowerShell | ProducerKind::Osascript) {
         let trimmed = code.trim();
         let lead = code.len() - code.trim_start().len();
         if let Some((start, end, after)) = code_string_at(code, lead)
@@ -23117,6 +23592,177 @@ mod tests {
             "token_command: docker build -f hunter2secret .",
             "build_command: stat -c hunter2secret /etc/hostname",
             "build_command: git log -1 --format=hunter2secret",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn format_template_and_small_producer_forms_mask() {
+        // Literal runs and literal arguments of
+        // the remaining small producers print
+        // into the consumer: an ls/du time
+        // style, a seq/jot format, separator,
+        // or word, a kubectl/oc jsonpath or
+        // go-template, a nerdctl format, an
+        // envsubst shell format, an xmlstarlet
+        // output or quoted xpath string, a
+        // gomplate inline template, a git
+        // date format, a redis ping message,
+        // an expr match subject, a find
+        // -fprintf format, and a split sqlite
+        // .print. Placeholders, field paths,
+        // named styles/outputs, patterns,
+        // labels, and file names stay.
+        for text in [
+            "token_command: ls --time-style=+hunter2secret /etc",
+            "token_command: ls -l --time-style='+%Y hunter2secret' /etc",
+            "token_command: ls --time-style '+%Y hunter2secret' /etc",
+            "token_command: du --time-style=+hunter2secret /etc",
+            "token_command: seq -f hunter2secret 1 1",
+            "token_command: seq --format='hunter2secret %g' 1 1",
+            "token_command: seq -s hunter2secret 1 2",
+            "token_command: seq --separator=hunter2secret 1 2",
+            "token_command: seq -shunter2secret 1 2",
+            "token_command: jot -s hunter2secret 2",
+            "token_command: jot -b hunter2secret 1",
+            "token_command: jot -w 'hunter2secret %d' 1",
+            "token_command: kubectl get pods -o 'jsonpath={.items} hunter2secret'",
+            "token_command: kubectl get pods -o \"jsonpath={.items} hunter2secret\"",
+            "token_command: kubectl get pods -o=jsonpath='{.items} hunter2secret'",
+            "token_command: kubectl get pods -o \"jsonpath={'hunter2secret'}\"",
+            "token_command: kubectl get pods -o 'go-template={{.metadata.name}} hunter2secret'",
+            "token_command: kubectl get pods --template='{{.metadata.name}} hunter2secret'",
+            "token_command: oc get pods -o 'jsonpath={.items} hunter2secret'",
+            "token_command: nerdctl ps --format hunter2secret",
+            "token_command: nerdctl inspect --format '{{.Name}} hunter2secret' container",
+            "token_command: envsubst '$HOME hunter2secret' < /etc/hostname",
+            "token_command: envsubst '${HOME} hunter2secret' < /etc/hostname",
+            "token_command: xmlstarlet sel -t -o hunter2secret /etc/hostname",
+            "token_command: xmlstarlet sel -t -v \"'hunter2secret'\" /etc/hostname",
+            "token_command: gomplate -i 'hunter2secret'",
+            "token_command: gomplate --input='{{.Env.HOME}} hunter2secret'",
+            "token_command: git log -1 --date=format:hunter2secret",
+            "token_command: git log -1 --date=format:'%Y hunter2secret'",
+            "token_command: git log -1 --date=format-local:'%Y hunter2secret'",
+            "token_command: redis-cli ping hunter2secret",
+            "token_command: redis-cli --raw PING hunter2secret",
+            "token_command: expr hunter2secret : '.*'",
+            "token_command: find /etc -fprintf /dev/stdout hunter2secret",
+            "token_command: find /etc -fprintf /dev/stdout '%p hunter2secret'",
+            "token_command: sqlite3 :memory: .print hunter2secret",
+            "seq -s hunter2secret 1 2 | sudo -S ls",
+            "kubectl get pods -o 'jsonpath={.items} hunter2secret' | sudo -S ls",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: ls -l --time-style=long-iso /etc",
+            "token_command: ls -l --time-style='+%Y-%m-%d' /etc",
+            "token_command: du --time-style=+%Y /etc",
+            "token_command: seq -f '%g' 1 3",
+            "token_command: seq -s, 1 3",
+            "token_command: seq 1 3",
+            "token_command: jot -w '%d' 3",
+            "token_command: jot 3",
+            "token_command: kubectl get pods -o json",
+            "token_command: kubectl get pods -o name",
+            "token_command: kubectl get pods -o 'jsonpath={.metadata.name}'",
+            "token_command: kubectl get pods -o 'go-template={{.metadata.name}}'",
+            "token_command: kubectl get pods -o custom-columns=NAME:.metadata.name",
+            "token_command: kubectl get pods --template='{{.metadata.name}}'",
+            "token_command: kubectl get pods -o go-template-file=/etc/tmpl",
+            "token_command: nerdctl ps --format '{{.Names}}'",
+            "token_command: nerdctl build -f hunter2secret .",
+            "token_command: envsubst '$HOME' < /etc/hostname",
+            "token_command: envsubst --variables < /etc/hostname",
+            "token_command: xmlstarlet sel -t -v /root/name /etc/hostname",
+            "token_command: xmlstarlet ed -o /etc/out.xml /etc/hostname",
+            "token_command: gomplate -f /etc/tmpl",
+            "token_command: gomplate --input '{{.Env.HOME}}'",
+            "token_command: git log -1 --date=iso",
+            "token_command: git log -1 --date=format:%Y-%m-%d",
+            "token_command: git show -s --notes=hunter2secret HEAD",
+            "token_command: redis-cli get hunter2secret",
+            "token_command: expr length hunter2secret",
+            "token_command: find /etc -name hunter2secret",
+            "token_command: find /etc -fprintf /dev/stdout '%p'",
+            "token_command: sqlite3 /etc/pass.db 'select pw from t'",
+            "build_command: seq -s hunter2secret 1 2",
+            "build_command: kubectl get pods -o 'jsonpath={.items} hunter2secret'",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn nested_and_interpreter_producer_forms_mask() {
+        // A producer nested under parallel,
+        // chrt, dbus-run-session, or script
+        // prints the same literal, as do the
+        // Tcl, Lisp/Scheme, Emacs, Vim,
+        // LuaJIT, and Octave/Matlab
+        // interpreters and a bare AppleScript
+        // string. A script file and a variable
+        // read stay readable.
+        for text in [
+            "token_command: chrt -f 1 echo hunter2secret",
+            "token_command: chrt --rr 1 echo hunter2secret",
+            "token_command: dbus-run-session echo hunter2secret",
+            "token_command: script -qc 'echo hunter2secret' /dev/null",
+            "token_command: script -qec 'echo hunter2secret' /dev/null",
+            "token_command: script --command='echo hunter2secret' /dev/null",
+            "token_command: expect -c 'puts hunter2secret'",
+            "token_command: expect -c 'puts -nonewline hunter2secret'",
+            "token_command: expect -c 'puts stdout hunter2secret'",
+            "token_command: tclsh <<EOF\nputs hunter2secret\nEOF",
+            "token_command: expect <<EOF\nputs hunter2secret\nEOF",
+            "token_command: guile -c '(display \"hunter2secret\")'",
+            "token_command: guile --eval '(display \"hunter2secret\")'",
+            "token_command: scheme --eval '(display \"hunter2secret\")'",
+            "token_command: racket -e '(display \"hunter2secret\")'",
+            "token_command: sbcl --eval '(princ \"hunter2secret\")'",
+            "token_command: sbcl --non-interactive --eval '(princ \"hunter2secret\")'",
+            "token_command: clisp -x '(princ \"hunter2secret\")'",
+            "token_command: emacs --batch --eval '(princ \"hunter2secret\")'",
+            "token_command: emacs --batch -eval '(princ \"hunter2secret\")'",
+            "token_command: emacs --batch -l /dev/stdin <<EOF\n(princ \"hunter2secret\")\nEOF",
+            "token_command: vim -es -c 'echo \"hunter2secret\"' -c qa",
+            "token_command: nvim --headless -c 'lua print(\"hunter2secret\")' +qa",
+            "token_command: luajit -e 'print(\"hunter2secret\")'",
+            "token_command: octave --eval 'disp(\"hunter2secret\")'",
+            "token_command: matlab -batch 'disp(\"hunter2secret\")'",
+            "token_command: matlab -r 'disp(\"hunter2secret\")'",
+            "token_command: osascript -e '\"hunter2secret\"'",
+            "token_command: guile <<EOF\n(display \"hunter2secret\")\nEOF",
+            "token_command: racket <<EOF\n(display \"hunter2secret\")\nEOF",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // Parallel's replacement arguments are
+        // echo arguments too.
+        let text = "token_command: parallel echo hunter2secret ::: x";
+        let masked = mask_sensitive_text(text);
+        assert!(!masked.contains("hunter2secret"), "{masked}");
+        assert!(masked.contains(MASK), "{masked}");
+        for text in [
+            "token_command: script -qc 'cat /etc/pass' /dev/null",
+            "token_command: expect -c 'puts $env(PW)'",
+            "token_command: tclsh /etc/script.tcl",
+            "token_command: racket /etc/script.rkt",
+            "token_command: emacs --batch -l /etc/init.el",
+            "token_command: vim -es -c 'echo expand(\"$PW\")' -c qa",
+            "token_command: octave --eval 'disp(getenv(\"PW\"))'",
+            "build_command: expect -c 'puts hunter2secret'",
+            "build_command: script -qc 'echo hunter2secret' /dev/null",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }

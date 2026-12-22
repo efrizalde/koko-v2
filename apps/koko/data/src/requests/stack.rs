@@ -139,6 +139,11 @@ pub struct RequestsUi {
     pub secret_file: String,
     /// Secret-catch target check outcome.
     pub secret_check: Option<SecretTargetCheck>,
+    /// A `secrets.store` call is in flight: a second
+    /// confirm must not store the same secret again
+    /// behind it (its failure would paint over the
+    /// first store's success).
+    pub secret_storing: bool,
     /// Manual add-secret strip is open (palette entry).
     pub manual_secret: bool,
     /// Manual secret value draft (never logged).

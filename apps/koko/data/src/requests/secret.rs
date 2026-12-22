@@ -42,8 +42,17 @@ impl Koko {
         } else {
             serde_json::json!({ "secret": value })
         };
-        self.requests.secret_value.clear();
-        self.respond(&request.id, ApprovalDecision::Submit { response })
+        let frames = self.respond(&request.id, ApprovalDecision::Submit { response });
+        // The draft clears only once a frame actually
+        // issued: the answer floor, an answer already
+        // sending, or a dropped offline frame refuses
+        // the submit, and clearing first lost the typed
+        // secret with nothing sent. On settle the card
+        // fold clears it either way.
+        if !frames.is_empty() {
+            self.requests.secret_value.clear();
+        }
+        frames
     }
 
     /// Composer text changed: scan for a caught secret.
@@ -79,6 +88,7 @@ impl Koko {
         self.requests.secret_check = None;
         self.invalidate_surface("secrets.target");
         self.invalidate_surface("secrets.store");
+        self.requests.secret_storing = false;
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }
@@ -95,6 +105,7 @@ impl Koko {
     pub fn secret_manual_cancel(&mut self) {
         self.invalidate_surface("secrets.target");
         self.invalidate_surface("secrets.store");
+        self.requests.secret_storing = false;
         self.requests.manual_secret = false;
         self.requests.manual_value.clear();
         self.requests.secret_check = None;
@@ -109,6 +120,7 @@ impl Koko {
         self.requests.secret_check = None;
         self.invalidate_surface("secrets.target");
         self.invalidate_surface("secrets.store");
+        self.requests.secret_storing = false;
         if self.requests.secret_file.is_empty() {
             self.requests.secret_file = ".env.local".to_string();
         }
@@ -187,6 +199,13 @@ impl Koko {
     /// carries the outcome; see `requests_on_surface`).
     pub fn secret_confirm(&mut self, store: &Store) -> Vec<String> {
         let _ = store;
+        // A second confirm while the first store is in
+        // flight would write the same secret again; the
+        // strip stays live until its answer folds, so
+        // the guard lives here, not only in can_store.
+        if self.requests.secret_storing {
+            return Vec::new();
+        }
         if self.requests.secret_check.is_some_and(|c| c.blocked()) {
             return Vec::new();
         }
@@ -221,7 +240,8 @@ impl Koko {
         self.requests.secret_name = name.clone();
         self.requests.secret_file = file.clone();
         let tag = self.tagged_surface("secrets.store");
-        self.link
+        let frames = self
+            .link
             .surface_call(
                 &tag,
                 "secrets.store",
@@ -232,6 +252,11 @@ impl Koko {
                     "value": value,
                 }),
             )
-            .send
+            .send;
+        // Hold the guard only when a frame actually
+        // issued: an offline confirm drops unsent and
+        // must not wedge the strip until reconnect.
+        self.requests.secret_storing = !frames.is_empty();
+        frames
     }
 }

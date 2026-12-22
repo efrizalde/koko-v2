@@ -298,9 +298,12 @@ def _decode_png(path):
                                % (path, ctype.decode("latin-1")))
             if palette is not None and ctype in (
                     b"gAMA", b"cHRM", b"sRGB", b"iCCP", b"sBIT",
-                    b"sTER"):
+                    b"sTER", b"cICP", b"mDCv", b"cLLi"):
                 # Colour chunks precede PLTE; after it they
-                # are not the rendering the file claims.
+                # are not the rendering the file claims. The
+                # CICP/HDR chunks were missing from this list,
+                # so a suggested-palette file could carry its
+                # colour description after the palette.
                 raise PngError("%s: %s chunk after PLTE"
                                % (path, ctype.decode("latin-1")))
             # Fixed-length rendering chunks with a wrong length
@@ -510,6 +513,15 @@ def _decode_png(path):
                 first_ifd = struct.unpack(
                     endian + "I", chunk[4:8])[0]
                 seen_ifds = set()
+                # A value offset (or a sub/next IFD) landing
+                # inside an IFD entry table reads the table
+                # itself as its data: in-bounds and even, so
+                # the bounds checks above passed it, but no
+                # reader renders the orientation it claims.
+                # IFD spans and external value ranges must not
+                # overlap each other.
+                ifd_spans = []
+                value_spans = []
                 ifd_queue = [first_ifd] if first_ifd else []
                 while ifd_queue:
                     ifd = ifd_queue.pop(0)
@@ -524,6 +536,13 @@ def _decode_png(path):
                     if ifd + 2 + entries * 12 + 4 > length:
                         raise PngError(
                             "%s: eXIf IFD truncated" % path)
+                    span = (ifd, ifd + 2 + entries * 12 + 4)
+                    if any(span[0] < b and a < span[1]
+                           for a, b in ifd_spans + value_spans):
+                        raise PngError(
+                            "%s: eXIf IFD overlaps entry data"
+                            % path)
+                    ifd_spans.append(span)
                     prev_tag = -1
                     for i in range(entries):
                         at = ifd + 2 + i * 12
@@ -540,10 +559,15 @@ def _decode_png(path):
                             value_at = struct.unpack_from(
                                 endian + "I", chunk, at + 8)[0]
                             if value_at < 8 or value_at % 2 \
-                                    or value_at + size > length:
+                                    or value_at + size > length \
+                                    or any(value_at < b
+                                           and a < value_at + size
+                                           for a, b in ifd_spans):
                                 raise PngError(
                                     "%s: eXIf value outside chunk"
                                     % path)
+                            value_spans.append(
+                                (value_at, value_at + size))
                         if tag in (0x8769, 0x8825, 0xA005):
                             # Sub-IFD pointers store their target
                             # inline, so the size check above
@@ -649,6 +673,8 @@ def _decode_png(path):
                             or tag_off % 4 or tag_size < 8 \
                             or tag_off < 132 + 12 * tag_count \
                             or tag_off + tag_size > len(profile) \
+                            or any(profile[
+                                       tag_off + 4:tag_off + 8]) \
                             or any(not 32 <= b <= 126
                                    for b in profile[
                                        tag_off:tag_off + 4]):
@@ -737,17 +763,29 @@ def _decode_png(path):
                 raise PngError("%s: malformed %s keyword"
                                % (path, ctype.decode("latin-1")))
             rest = chunk[nul + 1:]
+
+            def bad_text(raw):
+                # Text is printable Latin-1 / UTF-8 with LF
+                # newlines: NUL and the other C0 controls (and
+                # DEL) are not text a reader shows, in tEXt
+                # directly or hidden inside a zTXt/iTXt stream
+                # whose decompressed bytes were never looked at.
+                return any((b < 32 and b != 10) or b == 127
+                           for b in raw)
+
             if ctype == b"tEXt":
-                if b"\x00" in rest:
-                    raise PngError("%s: NUL in tEXt text" % path)
+                if bad_text(rest):
+                    raise PngError(
+                        "%s: control byte in tEXt text" % path)
             elif ctype == b"zTXt":
                 if len(rest) < 2 or rest[0] != 0:
                     raise PngError("%s: malformed zTXt header" % path)
                 try:
                     decomp = zlib.decompressobj()
-                    decomp.decompress(rest[1:], 16_777_217)
+                    text = decomp.decompress(rest[1:], 16_777_217)
                     if not decomp.eof or decomp.unused_data \
-                            or decomp.unconsumed_tail:
+                            or decomp.unconsumed_tail \
+                            or bad_text(text):
                         raise PngError(
                             "%s: malformed zTXt stream" % path)
                 except zlib.error:
@@ -759,12 +797,19 @@ def _decode_png(path):
                         or rest[1] != 0:
                     raise PngError("%s: malformed iTXt header" % path)
                 fields = rest[2:].split(b"\x00", 2)
+                # Language tag subtags are alphanumeric joined
+                # by single hyphens (es-419 is a tag; -en, en-
+                # and en--419 are not).
                 if len(fields) != 3 or any(
                         not (65 <= b <= 90 or 97 <= b <= 122
-                             or b == 45) for b in fields[0]):
+                             or 48 <= b <= 57 or b == 45)
+                        for b in fields[0]) \
+                        or fields[0][:1] == b"-" \
+                        or fields[0][-1:] == b"-" \
+                        or b"--" in fields[0]:
                     raise PngError("%s: malformed iTXt fields" % path)
                 try:
-                    fields[1].decode("utf-8")
+                    translated = fields[1].decode("utf-8")
                     text = fields[2]
                     if rest[0] == 1:
                         decomp = zlib.decompressobj()
@@ -773,7 +818,13 @@ def _decode_png(path):
                                 or decomp.unconsumed_tail:
                             raise PngError(
                                 "%s: malformed iTXt stream" % path)
-                    text.decode("utf-8")
+                    decoded = text.decode("utf-8")
+                    if bad_text(text) or any(
+                            (ord(c) < 32 and c != "\n")
+                            or 127 <= ord(c) <= 159
+                            for c in translated + decoded):
+                        raise PngError(
+                            "%s: malformed iTXt text" % path)
                 except (UnicodeDecodeError, zlib.error):
                     raise PngError("%s: malformed iTXt text" % path)
         elif ctype == b"tIME":

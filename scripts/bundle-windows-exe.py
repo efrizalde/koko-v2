@@ -579,7 +579,21 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
         # nothing. Simple outlines must parse to their last
         # coordinate inside the span and agree with the bbox;
         # composites must name real components and at least
-        # one component that itself renders.
+        # one component that itself renders. A contour of
+        # fewer than three points, or with every point on one
+        # line, encloses no area however wide its bbox spans
+        # on the diagonal, so a glyph whose every contour is
+        # like that renders nothing (one such contour beside
+        # real ones is legitimate and occurs in real fonts);
+        # a composite scaled by zero (or by
+        # a singular matrix, or with several scale spellings
+        # at once) collapses its component the same way; and
+        # bytes past the last coordinate/component are only
+        # the zero padding to a 4-byte boundary, never data
+        # no reader parses. The hmtx left side bearing is
+        # the glyph xMin by definition, so a bearing that
+        # disagrees shifts the outline from its metrics.
+        hmtx = table(b"hmtx")
         components = {}
         outlined_ids = set()
         for i in range(num_glyphs):
@@ -594,6 +608,13 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             if contours == 0 or bbox[0] > bbox[2] \
                     or bbox[1] > bbox[3]:
                 return 'glyph outline header unusable'
+            if i < num_hmetrics:
+                lsb = i16(hmtx, 4 * i + 2)
+            else:
+                lsb = i16(hmtx, 4 * num_hmetrics
+                          + 2 * (i - num_hmetrics))
+            if lsb != bbox[0]:
+                return 'glyph lsb disagrees with xMin'
             if contours > 0:
                 if bbox[0] >= bbox[2] or bbox[1] >= bbox[3] \
                         or end - start < 12 + 2 * contours:
@@ -649,6 +670,24 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                 if (min(coords[0]), min(coords[1]),
                         max(coords[0]), max(coords[1])) != bbox:
                     return 'glyph bbox disagrees with points'
+                pts = list(zip(coords[0], coords[1]))
+                first = 0
+                renders_area = False
+                for last in end_pts:
+                    contour_pts = list(dict.fromkeys(
+                        pts[first:last + 1]))
+                    first = last + 1
+                    if len(contour_pts) < 3:
+                        continue
+                    (x0, y0), (x1, y1) = contour_pts[:2]
+                    if not all((x - x0) * (y1 - y0)
+                               == (y - y0) * (x1 - x0)
+                               for x, y in contour_pts):
+                        renders_area = True
+                if not renders_area:
+                    return 'glyph contour degenerate'
+                if end - pos > 3 or any(glyf[pos:end]):
+                    return 'glyph trailing bytes bad'
                 outlined_ids.add(i)
             else:
                 pos = start + 10
@@ -665,11 +704,27 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                         return 'composite component bad'
                     comps.append(comp)
                     pos += 4 if comp_flags & 0x0001 else 2
+                    if comp_flags & 0x00C8 not in (
+                            0, 0x0008, 0x0040, 0x0080):
+                        return 'composite scale flags bad'
                     if comp_flags & 0x0008:
+                        if pos + 2 > end or i16(glyf, pos) == 0:
+                            return 'composite scale zero'
                         pos += 2
                     elif comp_flags & 0x0040:
+                        if pos + 4 > end \
+                                or i16(glyf, pos) == 0 \
+                                or i16(glyf, pos + 2) == 0:
+                            return 'composite scale zero'
                         pos += 4
                     elif comp_flags & 0x0080:
+                        if pos + 8 > end:
+                            return 'composite glyph truncated'
+                        matrix = [i16(glyf, pos + 2 * k)
+                                  for k in range(4)]
+                        if matrix[0] * matrix[3] \
+                                - matrix[1] * matrix[2] == 0:
+                            return 'composite scale zero'
                         pos += 8
                     if pos > end:
                         return 'composite glyph truncated'
@@ -679,6 +734,9 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                     if pos + 2 > end \
                             or pos + 2 + u16(glyf, pos) > end:
                         return 'composite instructions bad'
+                    pos += 2 + u16(glyf, pos)
+                if end - pos > 3 or any(glyf[pos:end]):
+                    return 'composite trailing bytes bad'
                 components[i] = comps
 
         def renders(gid, seen):
