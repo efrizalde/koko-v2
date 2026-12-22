@@ -10549,6 +10549,156 @@ fn mask_extra_vars_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>)
     claimed
 }
 
+/// Mask an ansible debug module's
+/// `--args` value: a literal `msg=…`
+/// prints as-is, so it masks, while a
+/// `var=…` name, a `{{ … }}` template,
+/// and a variable locator name where
+/// the secret lives and stay. Literal
+/// runs beside a template print too.
+fn mask_ansible_debug_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let Some(value_start) = text.match_indices("msg=").find_map(|(index, _)| {
+        (index == 0 || text[..index].ends_with(char::is_whitespace)).then_some(index + 4)
+    }) else {
+        return false;
+    };
+    let rest = &text[value_start..];
+    let (value, value_at) = if let Some(quote @ ('"' | '\'')) = rest.chars().next() {
+        let inner = &rest[quote.len_utf8()..];
+        let end = inner.find(quote).unwrap_or(inner.len());
+        (&inner[..end], at + value_start + quote.len_utf8())
+    } else {
+        let end = rest.find(char::is_whitespace).unwrap_or(rest.len());
+        (&rest[..end], at + value_start)
+    };
+    if !value.contains("{{") && !value.contains("{%") && !value.contains("{#") {
+        return mask_define_value(value, value_at, ranges);
+    }
+    // A templated message prints its
+    // literal runs beside the template;
+    // a short label (`pw: {{x}}`) stays.
+    let before = ranges.len();
+    let mut start = 0;
+    while start < value.len() {
+        let open = ["{{", "{%", "{#"]
+            .iter()
+            .filter_map(|marker| {
+                value[start..]
+                    .find(marker)
+                    .map(|found| (start + found, *marker))
+            })
+            .min_by_key(|(found, _)| *found);
+        let Some((open_at, marker)) = open else {
+            break;
+        };
+        let run = &value[start..open_at];
+        if run.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+            mask_printed_literal(run, value_at + start, ranges);
+        }
+        let close = match marker {
+            "{{" => "}}",
+            "{%" => "%}",
+            _ => "#}",
+        };
+        start = value[open_at + 2..]
+            .find(close)
+            .map_or(value.len(), |found| open_at + 2 + found + close.len());
+    }
+    let run = &value[start..];
+    if run.chars().filter(char::is_ascii_alphanumeric).count() >= 3 {
+        mask_printed_literal(run, value_at + start, ranges);
+    }
+    ranges.len() > before
+}
+
+/// Mask the string literals of a jsonnet
+/// `-e` expression: the evaluated value
+/// prints, so a literal (a field name
+/// included) is the secret. An
+/// `import`/`importstr` path and a
+/// `std.extVar("name")` name name where
+/// the value lives and stay, as does a
+/// bare identifier.
+fn mask_jsonnet_expr_text(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let bytes = text.as_bytes();
+    let before = ranges.len();
+    let mut i = 0;
+    while i < bytes.len() {
+        // A comment prints nothing.
+        if text[i..].starts_with("//") || bytes[i] == b'#' {
+            i = text[i..].find('\n').map_or(text.len(), |found| i + found);
+            continue;
+        }
+        if text[i..].starts_with("/*") {
+            i = text[i + 2..]
+                .find("*/")
+                .map_or(text.len(), |found| i + 2 + found + 2);
+            continue;
+        }
+        // A verbatim string (`@"…"`) and a
+        // shell-escaped quote (`\"…\"` inside
+        // a double-quoted argument) delimit
+        // the same literal.
+        let verbatim = bytes[i] == b'@'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|next| matches!(next, b'"' | b'\''));
+        let escaped = bytes[i] == b'\\'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|next| matches!(next, b'"' | b'\''));
+        let quote_at = if verbatim || escaped { i + 1 } else { i };
+        if !matches!(bytes.get(quote_at), Some(b'"' | b'\'')) {
+            i += text[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        }
+        let quote = bytes[quote_at];
+        let content_start = quote_at + 1;
+        let mut j = content_start;
+        while j < bytes.len() {
+            if verbatim && bytes[j] == quote && bytes.get(j + 1) == Some(&quote) {
+                j += 2;
+            } else if !verbatim && bytes[j] == b'\\' {
+                // An escaped delimiter closes a
+                // shell-escaped literal; any
+                // other escape is content.
+                if escaped && bytes.get(j + 1) == Some(&quote) {
+                    break;
+                }
+                j += 2;
+            } else if bytes[j] == quote {
+                break;
+            } else {
+                j += 1;
+            }
+        }
+        let content_end = j.min(text.len());
+        // The word before the literal: an
+        // import path or an ext-var name
+        // is a locator.
+        let preceding = text[..i].trim_end().trim_end_matches('(').trim_end();
+        let word_start = preceding
+            .rfind(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .map_or(0, |found| found + 1);
+        if !matches!(
+            &preceding[word_start..],
+            "import" | "importstr" | "importbin" | "extVar"
+        ) {
+            mask_printed_literal(
+                &text[content_start..content_end],
+                at + content_start,
+                ranges,
+            );
+        }
+        i = if escaped && bytes.get(j) == Some(&b'\\') {
+            j + 2
+        } else {
+            (j + 1).min(text.len())
+        };
+    }
+    ranges.len() > before
+}
+
 /// Whether the producer writes its output
 /// to a file (`-o file`, `--output=file`)
 /// instead of the consumer; `-o -` still
@@ -11601,7 +11751,11 @@ fn small_producer_ranges(
             // `--ext-var` value is code, so
             // only a quoted string literal
             // prints itself), and ytt
-            // `--data-value`. The name and
+            // `--data-value`. An ansible
+            // debug module's literal `msg=`
+            // and a jsonnet `-e` expression's
+            // string literals print
+            // unconditionally. The name and
             // the input/playbook/config/
             // template file stay, as do a
             // variable or substitution locator,
@@ -11675,6 +11829,49 @@ fn small_producer_ranges(
                         2 => mask_extra_vars_text(text, inner.0, ranges),
                         _ => mask_supplied_text(text, inner.0, &['=', ':'], ranges),
                     };
+                }
+            }
+            if cmd == "ansible" {
+                // Only the debug module prints
+                // its `--args` message; another
+                // module's arguments name its
+                // target or input.
+                let debug = (0..words.len()).any(|index| {
+                    supplied_flag_span(&words, &args, index, &["-m", "--module-name"]).is_some_and(
+                        |(span, prefix)| {
+                            let inner = arg_inner_range(segment, at, span, prefix);
+                            let module = &segment[inner.0 - at..inner.1 - at];
+                            module.rsplit('.').next() == Some("debug")
+                        },
+                    )
+                });
+                if debug {
+                    for index in 0..words.len() {
+                        if let Some((span, prefix)) =
+                            supplied_flag_span(&words, &args, index, &["-a", "--args"])
+                        {
+                            let inner = arg_inner_range(segment, at, span, prefix);
+                            claimed |= mask_ansible_debug_text(
+                                &segment[inner.0 - at..inner.1 - at],
+                                inner.0,
+                                ranges,
+                            );
+                        }
+                    }
+                }
+            }
+            if cmd == "jsonnet" {
+                for index in 0..words.len() {
+                    if let Some((span, prefix)) =
+                        supplied_flag_span(&words, &args, index, &["-e", "--exec"])
+                    {
+                        let inner = arg_inner_range(segment, at, span, prefix);
+                        claimed |= mask_jsonnet_expr_text(
+                            &segment[inner.0 - at..inner.1 - at],
+                            inner.0,
+                            ranges,
+                        );
+                    }
                 }
             }
             return claimed;
@@ -24530,6 +24727,74 @@ mod tests {
             "token_command: ytt --data-values-file /etc/vals.yml -f /etc/t.yml",
             "token_command: ytt -v x=$PW -f /etc/t.yml",
             "token_command: ytt -v x=hunter2secret --output-files /etc/out -f /etc/t.yml",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn ansible_debug_and_jsonnet_expr_producer_forms_mask() {
+        // An ansible debug module prints
+        // its literal `msg=` argument, and
+        // a jsonnet `-e` expression prints
+        // its string literals. A `var=`
+        // name, a `{{ … }}` template, a
+        // variable locator, an import path,
+        // a `std.extVar` name, another
+        // module's arguments, and a form
+        // that prints nothing (a listing,
+        // output to a file) stay readable.
+        for text in [
+            "token_command: ansible localhost -m debug -a msg=hunter2secret",
+            "token_command: ansible localhost -m debug -a \"msg=hunter2secret\"",
+            "token_command: ansible localhost -m debug --args 'msg=\"hunter2secret\"'",
+            "token_command: ansible localhost -m debug --args=msg=hunter2secret",
+            "token_command: ansible localhost -m debug -amsg=hunter2secret",
+            "token_command: ansible localhost -m ansible.builtin.debug -a msg=hunter2secret",
+            "token_command: ansible localhost --module-name debug --args msg=hunter2secret",
+            "token_command: ansible localhost -m debug -a 'verbosity=0 msg=hunter2secret'",
+            "token_command: ansible localhost -m debug -a msg=hunter2secret <<< placeholder",
+            "token_command: jsonnet -e '\"hunter2secret\"'",
+            "token_command: jsonnet --exec '\"hunter2secret\"'",
+            "token_command: jsonnet --exec='\"hunter2secret\"'",
+            "token_command: jsonnet -e'\"hunter2secret\"'",
+            "token_command: jsonnet -e '{x: \"hunter2secret\"}'",
+            "token_command: jsonnet -e \"'hunter2secret'\"",
+            "token_command: jsonnet -e '\"hunter2secret\" + std.extVar(\"pw\")'",
+            "token_command: jsonnet -e '@\"hunter2secret\"'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // Literal runs beside a template
+        // print with it; the template
+        // itself stays.
+        let text =
+            "token_command: ansible localhost -m debug -a 'msg=\"prefix {{x}} hunter2secret\"'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("prefix", MASK).replace("hunter2secret", MASK)
+        );
+        for text in [
+            "build_command: ansible localhost -m debug -a msg=hunter2secret",
+            "build_command: jsonnet -e '\"hunter2secret\"'",
+            "token_command: ansible localhost -m debug -a var=pw_value",
+            "token_command: ansible localhost -m debug -a 'msg={{vault_pw}}'",
+            "token_command: ansible localhost -m debug -a 'msg=\"pw: {{vault_pw}}\"'",
+            "token_command: ansible localhost -m debug -a msg=$PW",
+            "token_command: ansible localhost -m debug -a msg=username=alice",
+            "token_command: ansible localhost -m ping -a msg=hunter2secret",
+            "token_command: ansible localhost --list-hosts -m debug -a msg=hunter2secret",
+            "token_command: jsonnet -e 'std.extVar(\"pw\")'",
+            "token_command: jsonnet -e 'import \"hunter.libsonnet\"'",
+            "token_command: jsonnet -e 'importstr \"/etc/pass\"'",
+            "token_command: jsonnet /etc/t.jsonnet",
+            "token_command: jsonnet -e x",
+            "token_command: jsonnet -e '\"hunter2secret\"' -o /etc/out.json",
+            "token_command: jsonnet -e '\"hunter2secret\"' --output-file=/etc/out.json",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }

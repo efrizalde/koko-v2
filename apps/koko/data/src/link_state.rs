@@ -797,10 +797,14 @@ impl Koko {
         page.daemon_update_running = false;
         page.doctor_busy = false;
         page.integrations_busy.clear();
+        page.integrations_login_busy.clear();
+        page.tokens_revoke_all_busy = false;
+        page.machine_join_busy = false;
         page.notification_busy = false;
         page.app_update_busy = false;
         page.cli_busy = false;
         page.harness_busy.clear();
+        page.harness_update_all_busy = false;
         page.pairing.creating = false;
         if matches!(
             page.storage_phase,

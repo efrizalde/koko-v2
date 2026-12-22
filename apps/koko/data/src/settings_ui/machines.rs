@@ -280,7 +280,7 @@ impl SettingsUi {
                 .fires("machineJoinField", "address");
         address_field.value = self.join_address.clone();
         code_rows.push(address_field);
-        code_rows.push(button_row(
+        let mut add = button_row(
             "machines-add",
             "machines-add",
             "Add a machine",
@@ -288,7 +288,9 @@ impl SettingsUi {
             "Add",
             "machineJoin",
             "",
-        ));
+        );
+        add.disabled = self.machine_join_busy;
+        code_rows.push(add);
         code_rows.push(button_row(
             "machines-add-ssh",
             "machines-add-ssh",
@@ -426,7 +428,7 @@ impl SettingsUi {
                     "",
                 ));
             } else {
-                token_rows.push(button_row(
+                let mut revoke_all = button_row(
                     "revoke-all",
                     "revoke-all",
                     "Revoke all",
@@ -434,7 +436,9 @@ impl SettingsUi {
                     "Revoke all",
                     "tokenRevokeAll",
                     "",
-                ));
+                );
+                revoke_all.disabled = self.tokens_revoke_all_busy;
+                token_rows.push(revoke_all);
             }
             for token in visible {
                 let label = if token.label.is_empty() {
