@@ -691,7 +691,15 @@ impl Koko {
                 session_id,
                 project_id,
             } => {
-                self.shell.sessions.dialog.opening = true;
+                // A second resume while the first is in
+                // flight would resume the session twice;
+                // the dialog stays live until its answer
+                // folds. An offline resume drops unsent
+                // and holds no guard.
+                if self.shell.sessions.dialog.opening {
+                    return frames;
+                }
+                self.shell.sessions.dialog.opening = self.link.is_live();
                 self.shell.sessions.error.clear();
                 let mut params = json!({ "provider": provider, "session_id": session_id });
                 if let Some(project_id) = project_id {

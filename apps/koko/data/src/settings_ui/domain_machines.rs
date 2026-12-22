@@ -65,21 +65,28 @@ impl Koko {
                 self.announce();
             }
             "pairingCreate" => {
-                let pairing = self.settings_page.pairing.clone();
-                let mut params = json!({
-                    "role": pairing.role,
-                    "allow_elevated": pairing.allow_elevated,
-                });
-                if pairing.expiry_secs > 0 {
-                    params["expires_in_secs"] = json!(pairing.expiry_secs);
+                // A second create while the first is in
+                // flight would mint a second invitation;
+                // the button stays live until its answer
+                // folds. An offline create drops unsent
+                // and holds no guard.
+                if !self.settings_page.pairing.creating {
+                    let pairing = self.settings_page.pairing.clone();
+                    let mut params = json!({
+                        "role": pairing.role,
+                        "allow_elevated": pairing.allow_elevated,
+                    });
+                    if pairing.expiry_secs > 0 {
+                        params["expires_in_secs"] = json!(pairing.expiry_secs);
+                    }
+                    self.settings_page.pairing.creating = self.link.is_live();
+                    self.surface_call_tagged(
+                        store,
+                        "settings.pairing.create",
+                        methods::access::PAIRING_CREATE,
+                        params,
+                    );
                 }
-                self.settings_page.pairing.creating = true;
-                self.surface_call_tagged(
-                    store,
-                    "settings.pairing.create",
-                    methods::access::PAIRING_CREATE,
-                    params,
-                );
                 self.announce();
             }
             "pairingCopy" => {

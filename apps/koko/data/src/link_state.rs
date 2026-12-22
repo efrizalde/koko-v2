@@ -865,6 +865,9 @@ impl Koko {
         // reconnect, and terminal installs are local, so
         // those stay.
         self.onboarding.add_project.loading = false;
+        // An add in flight died too; its guard must not
+        // block the retry after reconnect.
+        self.onboarding.add_project.adding = false;
         if self.onboarding.add_project.scan_loading {
             self.onboarding.add_project.scan_loading = false;
             self.onboarding.add_project.step_scan = false;

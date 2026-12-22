@@ -251,6 +251,14 @@ impl Koko {
         target_kind: &str,
     ) -> Vec<String> {
         let mut frames = Vec::new();
+        // A hand-off already in flight owns the pending
+        // slot: a second start would create a second
+        // thread and overwrite the slot, orphaning the
+        // first. It settles on its thread event, its
+        // failure, or the disconnect unwedge.
+        if self.shell.pending_handoff_thread.is_some() {
+            return frames;
+        }
         let Some(thread) = self.shell_thread(thread_id).cloned() else {
             return frames;
         };
@@ -314,6 +322,18 @@ impl Koko {
             base_branches: None,
         };
         frames.extend(self.link.create_thread(&params).send);
+        if frames.is_empty() {
+            // Offline the create drops unsent: holding
+            // the pending slot would block every later
+            // start until reconnect and wedge the dialog
+            // sending over a thread that was never asked
+            // for. Name it, as the unwedge does.
+            if let Some(handoff) = &mut self.shell.handoff {
+                handoff.sending = false;
+                handoff.error = "Connection lost. Try again.".to_string();
+            }
+            return frames;
+        }
         self.shell.pending_handoff_thread = Some(new_thread_id);
         if let Some(handoff) = &mut self.shell.handoff {
             handoff.sending = true;

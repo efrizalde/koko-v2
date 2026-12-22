@@ -135,14 +135,22 @@ fn stale_codes_doctor_and_harness_answers_drop() {
     let mut store = Store::default();
     // Pairing: a re-asked code supersedes the first ask,
     // whose late answer would hand out the older code.
-    settings(&mut koko, &mut store, "pairingCreate", &[]);
+    // (A second press while creating sends nothing, so
+    // the first ask settles before the re-ask.)
     settings(&mut koko, &mut store, "pairingCreate", &[]);
     koko.settings_surface_event(
         &mut store,
         "settings.pairing.create#1",
         &json!({"code": "OLD", "expires_at": "t1", "endpoints": ["a"]}),
     );
-    assert!(koko.settings_page.pairing.code.is_empty());
+    assert_eq!(koko.settings_page.pairing.code, "OLD");
+    settings(&mut koko, &mut store, "pairingCreate", &[]);
+    koko.settings_surface_event(
+        &mut store,
+        "settings.pairing.create#1",
+        &json!({"code": "STALE", "expires_at": "t1", "endpoints": ["a"]}),
+    );
+    assert_eq!(koko.settings_page.pairing.code, "OLD");
     assert!(koko.settings_page.pairing.creating);
     koko.settings_surface_failed(&mut store, "settings.pairing.create#1", "boom");
     assert!(koko.settings_page.pairing.problem.is_empty());

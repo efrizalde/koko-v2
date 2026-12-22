@@ -236,6 +236,7 @@ impl Koko {
                 // selection over an add nothing confirms.
                 // Settle like the failure fold instead;
                 // padded folds canonical.
+                self.onboarding.add_project.adding = false;
                 if let Some(id) = crate::canonical_id(&json_str(result, "id")) {
                     self.onboarding.add_project.open = false;
                     self.onboarding.add_project.step_scan = false;
@@ -288,6 +289,7 @@ impl Koko {
                 }
             }
             "onboarding.projects.add" => {
+                self.onboarding.add_project.adding = false;
                 self.onboarding.add_project.problem =
                     "Koko couldn\u{2019}t add that folder.".to_string();
             }
