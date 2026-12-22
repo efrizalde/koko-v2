@@ -95,11 +95,28 @@ impl Koko {
                             } else {
                                 send.thread_id.trim().to_string()
                             };
-                            self.composer.queue.upsert(QueuedMessage {
+                            let row = QueuedMessage {
                                 id: message_id,
                                 thread_id,
                                 message: UserMessage { parts: send.parts },
-                            });
+                            };
+                            if self
+                                .selected_id
+                                .as_deref()
+                                .is_some_and(|id| same_id(id, &row.thread_id))
+                            {
+                                self.composer.queue.upsert(row);
+                            } else {
+                                // The tray belongs to the open
+                                // thread: upserting a fallback
+                                // that landed while away put
+                                // this thread's row in another
+                                // thread's tray. Record it as
+                                // a pending add instead, so it
+                                // overlays the list on return
+                                // until a list/event settles it.
+                                self.record_queue_pending(QueuePendingKind::Add, row, None, 0);
+                            }
                         }
                     } else {
                         self.pending_sends.accept(&message_id, self.last_now_ms);
@@ -168,15 +185,24 @@ impl Koko {
                 thread_id,
                 messages,
             } => {
-                if self
-                    .selected_id
-                    .as_deref()
-                    .is_some_and(|id| same_id(id, thread_id))
-                {
-                    let thread_id = thread_id.trim().to_string();
+                // A list answer landing after a switch
+                // away still settles the ops it reflects
+                // for its own thread (the tray is the
+                // open thread's and stays untouched);
+                // dropping it left a delivered add to
+                // ghost on return.
+                if let Some(thread_id) = canonical_id(thread_id) {
                     let messages = canonical_queue(messages.clone(), &thread_id);
-                    self.fold_queue_list(&thread_id, messages);
-                    self.announce();
+                    if self
+                        .selected_id
+                        .as_deref()
+                        .is_some_and(|id| same_id(id, &thread_id))
+                    {
+                        self.fold_queue_list(&thread_id, messages);
+                        self.announce();
+                    } else {
+                        self.settle_queue_pending_list(&thread_id, &messages);
+                    }
                 }
             }
             LinkEvent::QueueCallFailed {
@@ -496,28 +522,43 @@ impl Koko {
         let Some(thread_id) = event.thread_id.as_deref().and_then(canonical_id) else {
             return;
         };
-        if !self
+        // Queue settling runs for any thread: an add
+        // delivered (or removed, or queued) while its
+        // thread is not open must settle its pending
+        // op there, or the op overlays the empty list
+        // on return as a ghost. Only the tray, usage,
+        // and commands belong to the open thread.
+        let open = self
             .selected_id
             .as_deref()
-            .is_some_and(|id| same_id(id, &thread_id))
-        {
-            return;
-        }
+            .is_some_and(|id| same_id(id, &thread_id));
         let decoded = koko_protocol::transcript::decode_event(&event.body);
         use koko_protocol::transcript::TranscriptEvent;
         match decoded {
             TranscriptEvent::TurnStarted { message_id, .. }
             | TranscriptEvent::MessageSteered { message_id, .. } => {
                 if let Some(message_id) = canonical_id(&message_id) {
-                    self.pending_sends.remove(&message_id);
-                    self.composer.queue.remove(&message_id);
+                    // The bubble is keyed by its own
+                    // thread: another thread's delivery
+                    // naming a reused id settles nothing
+                    // here.
+                    if self
+                        .pending_sends
+                        .get(&message_id)
+                        .is_some_and(|send| same_id(&send.thread_id, &thread_id))
+                    {
+                        self.pending_sends.remove(&message_id);
+                    }
+                    if open {
+                        self.composer.queue.remove(&message_id);
+                    }
                     // Delivered: any pending op for it
                     // settles here. An add delivered
                     // before any list or queue event was
                     // seen otherwise stayed recorded and
                     // overlaid the next (empty) list as
                     // a ghost row.
-                    self.clear_queue_pending(&message_id);
+                    self.clear_queue_pending_for(&thread_id, &message_id);
                 }
             }
             TranscriptEvent::MessageQueued { message }
@@ -530,46 +571,50 @@ impl Koko {
                 {
                     message.thread_id = thread_id.clone();
                     self.settle_queue_pending_event(&message);
-                    // A steered row stays suppressed while
-                    // its bubble stands (sending, or
-                    // failed): upserting the daemon row
-                    // here returned it beside the bubble
-                    // the list overlay keeps hidden.
-                    if !self.queue_steer_suppressed(&message.id) {
-                        self.composer.queue.upsert(message);
+                    if open {
+                        // A steered row stays suppressed while
+                        // its bubble stands (sending, or
+                        // failed): upserting the daemon row
+                        // here returned it beside the bubble
+                        // the list overlay keeps hidden.
+                        if !self.queue_steer_suppressed(&message.id) {
+                            self.composer.queue.upsert(message);
+                        }
+                        self.announce();
                     }
-                    self.announce();
                 }
             }
             TranscriptEvent::MessageRemoved { message_id } => {
                 if let Some(message_id) = canonical_id(&message_id) {
-                    self.composer.queue.remove(&message_id);
+                    if open {
+                        self.composer.queue.remove(&message_id);
+                        self.announce();
+                    }
                     // Gone daemon-side: a pending add for
                     // it must not overlay the next list
                     // back as a ghost.
-                    self.clear_queue_pending(&message_id);
-                    self.announce();
+                    self.clear_queue_pending_for(&thread_id, &message_id);
                 }
             }
-            TranscriptEvent::ProviderCommandsUpdated { commands } => {
+            TranscriptEvent::ProviderCommandsUpdated { commands } if open => {
                 self.composer.provider_commands = canonical_commands(commands);
                 self.announce();
             }
-            TranscriptEvent::ProviderUsageUpdated { usage } => {
+            TranscriptEvent::ProviderUsageUpdated { usage } if open => {
                 self.composer.usage.merge(&usage);
                 self.announce();
             }
-            TranscriptEvent::SessionTransitioned { .. } => {
+            TranscriptEvent::SessionTransitioned { .. } if open => {
                 self.composer.usage.reset();
                 self.announce();
             }
-            TranscriptEvent::ContextRotated { session_kept } => {
+            TranscriptEvent::ContextRotated { session_kept } if open => {
                 if !session_kept {
                     self.composer.usage.clear_context();
                 }
                 self.announce();
             }
-            TranscriptEvent::SessionCleared => {
+            TranscriptEvent::SessionCleared if open => {
                 self.composer.usage.clear_context();
                 self.announce();
             }

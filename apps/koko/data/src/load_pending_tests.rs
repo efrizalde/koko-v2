@@ -788,3 +788,193 @@ fn unwedge_keeps_standing_steer_suppression_only() {
     );
     assert!(queue_ids(&koko).is_empty(), "no row beside failed bubble");
 }
+
+fn raw_event_on(
+    thread_id: &str,
+    kind: &str,
+    body: serde_json::Value,
+) -> koko_protocol::model::RawEvent {
+    koko_protocol::model::RawEvent {
+        seq: 1,
+        thread_id: Some(thread_id.to_string()),
+        at: None,
+        kind: Some(kind.to_string()),
+        body,
+    }
+}
+
+#[test]
+fn queue_add_delivered_while_away_leaves_no_ghost() {
+    let mut koko = Koko {
+        selected_id: Some("t2".to_string()),
+        ..Koko::default()
+    };
+    koko.composer.queue.items = vec![queued("qx", "t2", "open thread")];
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q1", "t1", "one"), None, 0);
+    // Delivered while its thread is not open: the
+    // delivery event still settles the add, and the
+    // open tray is untouched.
+    koko.fold_composer_event(&raw_event_on(
+        "t1",
+        "turn_started",
+        json!({"kind": "turn_started", "message_id": "q1"}),
+    ));
+    assert!(koko.composer.queue_pending.is_empty(), "delivery settles");
+    assert_eq!(queue_ids(&koko), ["qx"], "open tray untouched");
+    // On return the empty list shows no ghost.
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items.clear();
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: Vec::new(),
+        },
+    );
+    assert!(queue_ids(&koko).is_empty(), "no ghost overlay");
+
+    // Removed daemon-side while away: same.
+    koko.selected_id = Some("t2".to_string());
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q2", "t1", "two"), None, 0);
+    koko.fold_composer_event(&raw_event_on(
+        "t1",
+        "message_removed",
+        json!({"kind": "message_removed", "message_id": "q2"}),
+    ));
+    assert!(koko.composer.queue_pending.is_empty(), "removal settles");
+
+    // Queued event while away settles the add too,
+    // without painting the row into the open tray.
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q3", "t1", "three"), None, 0);
+    koko.fold_composer_event(&raw_event_on(
+        "t1",
+        "message_queued",
+        json!({"kind": "message_queued", "message": {
+            "id": "q3", "thread_id": "t1",
+            "message": {"parts": [{"type": "text", "text": "three"}]}
+        }}),
+    ));
+    assert!(koko.composer.queue_pending.is_empty(), "queued settles");
+    assert!(queue_ids(&koko).is_empty(), "open tray untouched");
+
+    // Another thread's event naming a reused id
+    // settles nothing.
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q4", "t1", "four"), None, 0);
+    koko.fold_composer_event(&raw_event_on(
+        "t9",
+        "turn_started",
+        json!({"kind": "turn_started", "message_id": "q4"}),
+    ));
+    assert_eq!(koko.composer.queue_pending.len(), 1, "bogus thread ignored");
+}
+
+#[test]
+fn queue_list_while_away_settles_reflected_ops_only() {
+    let mut koko = Koko {
+        selected_id: Some("t2".to_string()),
+        ..Koko::default()
+    };
+    koko.composer.queue.items = vec![queued("qx", "t2", "open thread")];
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q1", "t1", "one"), None, 0);
+    koko.record_queue_pending(QueuePendingKind::Remove, queued("q2", "t1", "two"), None, 1);
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q3", "t1", "three"), None, 2);
+    // A list answer landing after the switch away:
+    // q1 listed and q2 gone reflect their ops; q3
+    // absent may predate its add, so it stays.
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: vec![queued("q1", "t1", "one")],
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["qx"], "open tray untouched");
+    assert_eq!(koko.composer.queue_pending.len(), 1);
+    assert_eq!(koko.composer.queue_pending[0].row.id, "q3");
+
+    // A remove behind its own unsettled add never
+    // settles first on an away list either.
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q4", "t1", "four"), None, 0);
+    koko.record_queue_pending(
+        QueuePendingKind::Remove,
+        queued("q4", "t1", "four"),
+        None,
+        0,
+    );
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: Vec::new(),
+        },
+    );
+    assert_eq!(
+        koko.composer.queue_pending.len(),
+        3,
+        "add and its remove both stay recorded"
+    );
+}
+
+#[test]
+fn steer_fallback_while_away_records_overlay_not_tray() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    assert!(!koko.queue_steer(&Store::default(), "q1").is_empty());
+    // Switch away; the open tray now shows t2's row.
+    koko.selected_id = Some("t2".to_string());
+    koko.composer.queue.items = vec![queued("qx", "t2", "open thread")];
+    // The steer fell back to the queue while away:
+    // the row must not land in t2's tray.
+    fold_one(
+        &mut koko,
+        LinkEvent::SendAccepted {
+            thread_id: "t1".to_string(),
+            message_id: "q1".to_string(),
+            turn_id: String::new(),
+            queued: true,
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["qx"], "open tray untouched");
+    assert_eq!(koko.composer.queue_pending.len(), 1, "fallback recorded");
+    assert_eq!(koko.composer.queue_pending[0].kind, QueuePendingKind::Add);
+    // On return a stale empty list still shows the
+    // row, and the real list settles the record.
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items.clear();
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: Vec::new(),
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["q1"], "overlay shows fallback row");
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueChanged {
+            thread_id: "t1".to_string(),
+            messages: vec![queued("q1", "t1", "one")],
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["q1"]);
+    assert!(koko.composer.queue_pending.is_empty(), "reflected settles");
+}
+
+#[test]
+fn steer_delivered_while_away_settles_bubble_and_overlay() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    assert!(!koko.queue_steer(&Store::default(), "q1").is_empty());
+    koko.selected_id = Some("t2".to_string());
+    koko.composer.queue.items = vec![queued("qx", "t2", "open thread")];
+    koko.fold_composer_event(&raw_event_on(
+        "t1",
+        "message_steered",
+        json!({"kind": "message_steered", "message_id": "q1"}),
+    ));
+    assert!(koko.pending_sends.get("q1").is_none(), "bubble settled");
+    assert!(koko.composer.queue_pending.is_empty(), "overlay settled");
+    assert_eq!(queue_ids(&koko), ["qx"], "open tray untouched");
+}

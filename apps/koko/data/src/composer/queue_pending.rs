@@ -42,6 +42,19 @@ impl Koko {
             .retain(|op| !same_id(&op.row.id, message_id));
     }
 
+    /// Drops every pending op for one message on one
+    /// thread: a delivery/removal event for a thread
+    /// that is not open still settles its ops (left
+    /// recorded, an add delivered while away overlaid
+    /// the empty list on return as a ghost), but an
+    /// event naming another thread must not settle
+    /// this thread's op over a reused id.
+    pub(crate) fn clear_queue_pending_for(&mut self, thread_id: &str, message_id: &str) {
+        self.composer.queue_pending.retain(|op| {
+            !(same_id(&op.row.thread_id, thread_id) && same_id(&op.row.id, message_id))
+        });
+    }
+
     /// Drops only the steer record for one message
     /// (its failed bubble was resolved into the draft,
     /// so the daemon row may return on the next list).
@@ -90,30 +103,8 @@ impl Koko {
         let editing = self.composer.queue.editing.clone();
         self.composer.queue.replace(messages);
         let listed = self.composer.queue.items.clone();
-        let mut blocked: Vec<String> = Vec::new();
-        let mut pending = std::mem::take(&mut self.composer.queue_pending);
-        pending.retain(|op| {
-            if !same_id(&op.row.thread_id, thread_id) {
-                return true;
-            }
-            let in_list = listed.iter().find(|row| same_id(&row.id, &op.row.id));
-            let reflected = match op.kind {
-                // Present at all: the daemon has the row;
-                // its content is the truth from here.
-                QueuePendingKind::Add => in_list.is_some(),
-                // Edited content listed, or the row is
-                // gone entirely (delivered/removed
-                // elsewhere — the edit's failure, if any,
-                // still rolls the text into the draft).
-                QueuePendingKind::Update => in_list.is_none_or(|row| same_parts(row, &op.row)),
-                QueuePendingKind::Remove | QueuePendingKind::Steer => in_list.is_none(),
-            };
-            if reflected && !blocked.iter().any(|id| same_id(id, &op.row.id)) {
-                return false;
-            }
-            blocked.push(op.row.id.clone());
-            true
-        });
+        self.settle_queue_pending_list(thread_id, &listed);
+        let pending = self.composer.queue_pending.clone();
         for op in &pending {
             if !same_id(&op.row.thread_id, thread_id) {
                 continue;
@@ -149,7 +140,6 @@ impl Koko {
                 }
             }
         }
-        self.composer.queue_pending = pending;
         // The replace clears an edit whose row the list
         // predates; the overlay just put that row back,
         // so the edit is still live.
@@ -166,13 +156,52 @@ impl Koko {
         }
     }
 
+    /// Settles the ops one authoritative list already
+    /// reflects, without touching the tray: a list
+    /// answer landing after the person switched away
+    /// still proves its thread's mutations landed, and
+    /// dropping it left an add to overlay the empty
+    /// list on return once the row had delivered.
+    /// Unreflected ops stay recorded (a list predating
+    /// a mutation proves nothing about it), and an op
+    /// behind an unsettled op for the same message
+    /// never settles first.
+    pub(crate) fn settle_queue_pending_list(&mut self, thread_id: &str, listed: &[QueuedMessage]) {
+        let mut blocked: Vec<String> = Vec::new();
+        self.composer.queue_pending.retain(|op| {
+            if !same_id(&op.row.thread_id, thread_id) {
+                return true;
+            }
+            let in_list = listed.iter().find(|row| same_id(&row.id, &op.row.id));
+            let reflected = match op.kind {
+                // Present at all: the daemon has the row;
+                // its content is the truth from here.
+                QueuePendingKind::Add => in_list.is_some(),
+                // Edited content listed, or the row is
+                // gone entirely (delivered/removed
+                // elsewhere — the edit's failure, if any,
+                // still rolls the text into the draft).
+                QueuePendingKind::Update => in_list.is_none_or(|row| same_parts(row, &op.row)),
+                QueuePendingKind::Remove | QueuePendingKind::Steer => in_list.is_none(),
+            };
+            if reflected && !blocked.iter().any(|id| same_id(id, &op.row.id)) {
+                return false;
+            }
+            blocked.push(op.row.id.clone());
+            true
+        });
+    }
+
     /// A `message_queued`/`message_queue_updated` event
     /// shows the daemon's row: the oldest pending
     /// add/update for it settles when the content
-    /// matches what was sent.
+    /// matches what was sent. The row's own thread
+    /// must match too, so another thread's event
+    /// cannot settle this thread's op over a reused id.
     pub(crate) fn settle_queue_pending_event(&mut self, row: &QueuedMessage) {
         if let Some(pos) = self.composer.queue_pending.iter().position(|op| {
-            same_id(&op.row.id, &row.id)
+            same_id(&op.row.thread_id, &row.thread_id)
+                && same_id(&op.row.id, &row.id)
                 && matches!(op.kind, QueuePendingKind::Add | QueuePendingKind::Update)
                 && same_parts(&op.row, row)
         }) {

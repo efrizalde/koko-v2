@@ -401,15 +401,30 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
     tables a text face cannot render without must be present,
     and every table checksum (plus the whole-font checksum
     for a standalone face) must match, which is exactly the
-    evidence a truncation or bit flip destroys.
+    evidence a truncation or bit flip destroys. Structure
+    alone still counted a face with one empty glyph, a cmap
+    subtable of four zero bytes, zeroed hhea/OS/2 metrics and
+    a version-0 OS/2 of version-4 length as the shipped
+    Geist: identity (name + weight) was right and every
+    checksum matched, but no codepoint mapped to a glyph
+    with an outline, so DirectWrite fell back for all text.
+    The tables must also agree with each other (glyph count
+    vs loca/hmtx/post, a Unicode cmap mapping to real
+    glyphs, metrics a layout engine can use).
     """
     if len(data) < base + 12:
         return "truncated offset table"
-    sfnt, num_tables = struct.unpack_from(">IH", data, base)
+    sfnt, num_tables, search_range, entry_selector, \
+        range_shift = struct.unpack_from(">IHHHH", data, base)
     if sfnt not in (0x00010000, 0x74727565, 0x4F54544F):
         return "bad sfnt version"
     if not 1 <= num_tables <= 256:
         return "bad table count"
+    want_selector = num_tables.bit_length() - 1
+    if entry_selector != want_selector \
+            or search_range != 16 * (1 << want_selector) \
+            or range_shift != 16 * num_tables - search_range:
+        return "bad offset-table search fields"
     dir_end = base + 12 + 16 * num_tables
     if dir_end > len(data):
         return "table directory outside file"
@@ -444,14 +459,250 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             raw = raw[:8] + b"\0\0\0\0" + raw[12:]
         if _font_checksum(raw) != checksum:
             return f"table {tag!r} checksum mismatch"
-    _, maxp_off, maxp_len = tables[b"maxp"]
-    if maxp_len < 6 or struct.unpack_from(
-            ">H", data, maxp_off + 4)[0] == 0:
-        return "maxp declares no glyphs"
-    _, cmap_off, cmap_len = tables[b"cmap"]
-    if cmap_len < 4 or struct.unpack_from(
-            ">H", data, cmap_off + 2)[0] == 0:
-        return "cmap declares no subtables"
+    # One table's bytes are not another's: overlapping ranges
+    # make two tags claim the same evidence.
+    spans = sorted((offset, offset + length)
+                   for _sum, offset, length in tables.values()
+                   if length)
+    if any(spans[i][1] > spans[i + 1][0]
+           for i in range(len(spans) - 1)):
+        return "overlapping tables"
+
+    def table(tag):
+        _sum, offset, length = tables[tag]
+        return data[offset:offset + length]
+
+    def u16(raw, at):
+        return struct.unpack_from(">H", raw, at)[0]
+
+    def i16(raw, at):
+        return struct.unpack_from(">h", raw, at)[0]
+
+    def u32(raw, at):
+        return struct.unpack_from(">I", raw, at)[0]
+
+    head = table(b"head")
+    if not 16 <= u16(head, 18) <= 16384:
+        return "head unitsPerEm out of range"
+    if i16(head, 36) > i16(head, 40) \
+            or i16(head, 38) > i16(head, 42):
+        return "head bounding box inverted"
+    if u16(head, 44) & ~0x7F:
+        return "head macStyle reserved bits set"
+    loc_format = i16(head, 50)
+    if loc_format not in (0, 1) or i16(head, 52) != 0:
+        return "bad head loca/glyph format"
+    maxp = table(b"maxp")
+    if len(maxp) < 6:
+        return "short maxp table"
+    num_glyphs = u16(maxp, 4)
+    if b"glyf" in tables:
+        if u32(maxp, 0) != 0x00010000 or len(maxp) < 32:
+            return "maxp is not version 1.0 for glyf outlines"
+    elif u32(maxp, 0) != 0x00005000:
+        return "maxp is not version 0.5 for CFF outlines"
+    if num_glyphs < 2:
+        return "maxp declares no glyphs past .notdef"
+    hhea = table(b"hhea")
+    if len(hhea) < 36 or u32(hhea, 0) != 0x00010000:
+        return "bad hhea table"
+    if i16(hhea, 4) <= i16(hhea, 6) or u16(hhea, 10) == 0 \
+            or i16(hhea, 32) != 0:
+        return "hhea metrics unusable"
+    num_hmetrics = u16(hhea, 34)
+    if not 1 <= num_hmetrics <= num_glyphs:
+        return "hhea numberOfHMetrics outside glyph count"
+    if len(table(b"hmtx")) < 4 * num_hmetrics \
+            + 2 * (num_glyphs - num_hmetrics):
+        return "hmtx too short for glyph count"
+    os2 = table(b"OS/2")
+    os2_version = u16(os2, 0) if len(os2) >= 2 else 99
+    os2_len = {0: 68, 1: 78, 2: 96, 3: 96, 4: 96, 5: 100}
+    if os2_version not in os2_len \
+            or len(os2) != os2_len[os2_version]:
+        return "OS/2 version/length disagree"
+    fs_selection = u16(os2, 62)
+    if fs_selection & ~0x3FF \
+            or fs_selection & 0x20 and fs_selection & 0x40:
+        return "OS/2 fsSelection contradictory"
+    if os2_version >= 1 and (i16(os2, 68) <= i16(os2, 70)
+                             or u16(os2, 74) + u16(os2, 76) == 0):
+        return "OS/2 typo/win metrics unusable"
+    post = table(b"post")
+    if len(post) < 32 or u32(post, 0) not in (
+            0x00010000, 0x00020000, 0x00025000, 0x00030000,
+            0x00040000):
+        return "bad post table"
+    if u32(post, 0) == 0x00020000 and (
+            len(post) < 34 + 2 * num_glyphs
+            or u16(post, 32) != num_glyphs):
+        return "post glyph count disagrees with maxp"
+    name = table(b"name")
+    if len(name) < 6 or u16(name, 0) not in (0, 1):
+        return "bad name table"
+    name_count, name_storage = u16(name, 2), u16(name, 4)
+    records_end = 6 + 12 * name_count
+    if u16(name, 0) == 1:
+        if records_end + 2 > len(name):
+            return "name langTag records outside table"
+        records_end += 2 + 4 * u16(name, records_end)
+    if records_end > len(name) \
+            or not records_end <= name_storage <= len(name):
+        return "name records outside table"
+    for i in range(name_count):
+        str_len = u16(name, 6 + 12 * i + 8)
+        str_off = u16(name, 6 + 12 * i + 10)
+        if name_storage + str_off + str_len > len(name):
+            return "name string outside table"
+    if b"glyf" in tables:
+        glyf = table(b"glyf")
+        loca = table(b"loca")
+        entry = 2 if loc_format == 0 else 4
+        if len(loca) != entry * (num_glyphs + 1):
+            return "loca length disagrees with glyph count"
+        if loc_format == 0:
+            offsets = [2 * v for v in struct.unpack(
+                ">%dH" % (num_glyphs + 1), loca)]
+        else:
+            offsets = list(struct.unpack(
+                ">%dI" % (num_glyphs + 1), loca))
+        if any(a > b for a, b in zip(offsets, offsets[1:])) \
+                or offsets[-1] > len(glyf):
+            return "loca offsets outside glyf"
+        nonempty = 0
+        for i in range(num_glyphs):
+            start, end = offsets[i], offsets[i + 1]
+            if start == end:
+                continue
+            if end - start < 10:
+                return "glyph outline truncated"
+            contours = i16(glyf, start)
+            if contours == 0 \
+                    or i16(glyf, start + 2) > i16(glyf, start + 6) \
+                    or i16(glyf, start + 4) > i16(glyf, start + 8):
+                return "glyph outline header unusable"
+            if i >= 1:
+                nonempty += 1
+        if not nonempty:
+            return "no glyph past .notdef has an outline"
+    elif len(table(b"CFF " if b"CFF " in tables else b"CFF2")) < 4:
+        return "CFF table truncated"
+    cmap = table(b"cmap")
+    if len(cmap) < 4 or u16(cmap, 0) != 0:
+        return "bad cmap table"
+    num_subtables = u16(cmap, 2)
+    if num_subtables == 0 or 4 + 8 * num_subtables > len(cmap):
+        return "cmap encoding records outside table"
+    mapped = False
+    for i in range(num_subtables):
+        platform, encoding, sub_off = struct.unpack_from(
+            ">HHI", cmap, 4 + 8 * i)
+        if sub_off + 2 > len(cmap):
+            return "cmap subtable outside table"
+        fmt = u16(cmap, sub_off)
+        if fmt not in (0, 2, 4, 6, 8, 10, 12, 13, 14):
+            return "unknown cmap subtable format"
+        if fmt in (8, 10, 12, 13, 14):
+            if sub_off + 8 > len(cmap):
+                return "cmap subtable truncated"
+            sub_len = u32(cmap, sub_off + 4)
+        else:
+            if sub_off + 4 > len(cmap):
+                return "cmap subtable truncated"
+            sub_len = u16(cmap, sub_off + 2)
+        if sub_len < 4 or sub_off + sub_len > len(cmap):
+            return "cmap subtable length outside table"
+        unicode_sub = platform == 0 or (
+            platform == 3 and encoding in (1, 10))
+        if not unicode_sub:
+            continue
+        sub = cmap[sub_off:sub_off + sub_len]
+        glyphs = []
+        if fmt == 4:
+            if sub_len < 16 or u16(sub, 6) % 2:
+                return "bad cmap format 4"
+            seg_count = u16(sub, 6) // 2
+            if seg_count == 0 or seg_count > 4096 \
+                    or sub_len < 16 + 8 * seg_count:
+                return "bad cmap format 4 segments"
+            ends = struct.unpack_from(
+                ">%dH" % seg_count, sub, 14)
+            starts = struct.unpack_from(
+                ">%dH" % seg_count, sub, 16 + 2 * seg_count)
+            deltas = struct.unpack_from(
+                ">%dh" % seg_count, sub, 16 + 4 * seg_count)
+            range_off_at = 16 + 6 * seg_count
+            range_offs = struct.unpack_from(
+                ">%dH" % seg_count, sub, range_off_at)
+            if ends[-1] != 0xFFFF or any(
+                    s > e for s, e in zip(starts, ends)):
+                return "bad cmap format 4 segment bounds"
+            total_codes = 0
+            for seg in range(seg_count - 1):
+                total_codes += ends[seg] - starts[seg] + 1
+                if total_codes > 1048576:
+                    return "bad cmap format 4 segments"
+                if range_offs[seg]:
+                    for code in range(starts[seg],
+                                      ends[seg] + 1):
+                        at = range_off_at + 2 * seg \
+                            + range_offs[seg] \
+                            + 2 * (code - starts[seg])
+                        if at + 2 > sub_len:
+                            return "cmap glyph array outside"
+                        glyph = u16(sub, at)
+                        if glyph:
+                            glyphs.append(
+                                (glyph + deltas[seg]) % 65536)
+                else:
+                    # The segment maps an interval of glyph
+                    # ids (wrapping at 65536): glyph 0 alone
+                    # is .notdef, not a mapping, and any id
+                    # past the glyph count is out of range.
+                    lo = (starts[seg] + deltas[seg]) % 65536
+                    span = ends[seg] - starts[seg]
+                    if lo + span >= 65536:
+                        intervals = [(lo, 65535),
+                                     (0, lo + span - 65536)]
+                    else:
+                        intervals = [(lo, lo + span)]
+                    for a, b in intervals:
+                        if b >= num_glyphs:
+                            glyphs.append(b)
+                        elif b >= 1:
+                            glyphs.append(max(a, 1))
+        elif fmt == 6:
+            if sub_len < 10:
+                return "bad cmap format 6"
+            count = u16(sub, 8)
+            if sub_len < 10 + 2 * count:
+                return "cmap format 6 entries outside"
+            glyphs = [g for g in struct.unpack_from(
+                ">%dH" % count, sub, 10) if g]
+        elif fmt in (12, 13):
+            if sub_len < 16:
+                return "bad cmap format 12/13"
+            groups = u32(sub, 12)
+            if sub_len < 16 + 12 * groups:
+                return "cmap groups outside subtable"
+            prev_end = -1
+            for g in range(groups):
+                first, last, glyph = struct.unpack_from(
+                    ">III", sub, 16 + 12 * g)
+                if first > last or last > 0x10FFFF \
+                        or first <= prev_end:
+                    return "bad cmap group bounds"
+                prev_end = last
+                if glyph:
+                    glyphs.append(glyph)
+                    if fmt == 12:
+                        glyphs.append(glyph + last - first)
+        if any(g >= num_glyphs for g in glyphs):
+            return "cmap maps past glyph count"
+        if glyphs:
+            mapped = True
+    if not mapped:
+        return "no Unicode cmap maps to a glyph"
     if base == 0 and _font_checksum(data) != 0xB1B0AFBA:
         return "whole-font checksum mismatch"
     return None
@@ -513,6 +764,25 @@ def font_identity_problem(data: bytes, filename: str) -> str | None:
     weight = struct.unpack_from(">H", data, os2_off + 4)[0]
     if weight != want_weight:
         return f"OS/2 weight {weight}, want {want_weight}"
+    # The style bits are the other identity DirectWrite
+    # selects by: a regular face with its PostScript name and
+    # weight class edited to Bold still carries regular
+    # fsSelection/macStyle, and the loader's bold synthesis
+    # decision reads those, not the filename.
+    if os2_len < 64:
+        return "OS/2 table too short for fsSelection"
+    fs_selection = struct.unpack_from(">H", data, os2_off + 62)[0]
+    head = tables.get(b"head")
+    if head is None or head[1] < 46 \
+            or head[0] + head[1] > len(data):
+        return "missing head table for macStyle"
+    mac_style = struct.unpack_from(">H", data, head[0] + 44)[0]
+    if want_weight >= 700:
+        if not fs_selection & 0x20 or fs_selection & 0x40 \
+                or not mac_style & 1:
+            return "bold weight without bold style bits"
+    elif fs_selection & 0x20 or mac_style & 1:
+        return "non-bold weight with bold style bits"
     name_off, name_len = tables[b"name"]
     if name_len < 6 or name_off + name_len > len(data):
         return "name table outside file"

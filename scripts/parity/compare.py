@@ -406,6 +406,79 @@ def _decode_png(path):
                         "%s: bKGD sample out of range" % path)
             if ctype == b"cICP" and (chunk[2] != 0 or chunk[3] > 1):
                 raise PngError("%s: bad cICP matrix/range" % path)
+            if ctype == b"cICP" and (
+                    chunk[0] not in (0, 1, 4, 5, 6, 7, 8, 9, 10,
+                                     11, 12, 22)
+                    or chunk[1] not in (0, 1, 4, 5, 6, 7, 8, 9,
+                                        10, 11, 12, 13, 14, 15,
+                                        16, 17, 18)):
+                # Primaries/transfer are H.273 code points, not
+                # free bytes: 255/255 and the reserved 3/3 name
+                # no colour space a reader can apply, however
+                # identical both copies are.
+                raise PngError(
+                    "%s: bad cICP primaries/transfer %d/%d"
+                    % (path, chunk[0], chunk[1]))
+            # One colour description, not several: cICP excludes
+            # iCCP/sRGB/gAMA/cHRM, iCCP excludes sRGB, and an
+            # sRGB chunk beside gAMA/cHRM pins their values to
+            # the sRGB ones. A file carrying two descriptions
+            # renders by whichever the reader honours first;
+            # identical copies compared as one rendering.
+            if ctype == b"cICP" and meta.keys() & {
+                    b"iCCP", b"sRGB", b"gAMA", b"cHRM"}:
+                raise PngError(
+                    "%s: cICP beside iCCP/sRGB/gAMA/cHRM" % path)
+            if ctype in (b"iCCP", b"sRGB", b"gAMA", b"cHRM") \
+                    and b"cICP" in meta:
+                raise PngError(
+                    "%s: %s chunk beside cICP"
+                    % (path, ctype.decode("latin-1")))
+            if (ctype == b"iCCP" and b"sRGB" in meta) or (
+                    ctype == b"sRGB" and b"iCCP" in meta):
+                raise PngError("%s: iCCP beside sRGB" % path)
+            srgb_chrm = struct.pack(
+                ">8I", 31270, 32900, 64000, 33000, 30000, 60000,
+                15000, 6000)
+            if (ctype == b"gAMA" and b"sRGB" in meta
+                    and struct.unpack(">I", chunk)[0] != 45455) or (
+                    ctype == b"sRGB" and b"gAMA" in meta
+                    and struct.unpack(">I", meta[b"gAMA"])[0]
+                    != 45455):
+                raise PngError(
+                    "%s: gAMA beside sRGB is not the sRGB gamma"
+                    % path)
+            if (ctype == b"cHRM" and b"sRGB" in meta
+                    and chunk != srgb_chrm) or (
+                    ctype == b"sRGB" and b"cHRM" in meta
+                    and meta[b"cHRM"] != srgb_chrm):
+                raise PngError(
+                    "%s: cHRM beside sRGB is not sRGB primaries"
+                    % path)
+            if ctype == b"mDCv":
+                coords = struct.unpack(">8H", chunk[:16])
+                max_lum, min_lum = struct.unpack(
+                    ">II", chunk[16:24])
+                if any(v > 50000 for v in coords) or any(
+                        coords[i] + coords[i + 1] > 50000
+                        for i in (0, 2, 4, 6)) \
+                        or max_lum == 0 or min_lum >= max_lum:
+                    # Primaries/white are chromaticities x50000
+                    # (x + y <= 1); an all-zero mDCv, a
+                    # coordinate past 1.0, or a minimum
+                    # luminance at/above the maximum is a
+                    # mastering volume no reader can apply.
+                    raise PngError(
+                        "%s: bad mDCv mastering volume" % path)
+            if ctype == b"cLLi":
+                max_cll, max_fall = struct.unpack(">II", chunk)
+                if 0 < max_cll < max_fall:
+                    # Frame-average light level cannot exceed
+                    # the maximum content light level (zero is
+                    # the unknown value and stays allowed).
+                    raise PngError(
+                        "%s: cLLi frame average above content max"
+                        % path)
             if ctype == b"eXIf":
                 if chunk[:4] not in (b"MM\x00*", b"II*\x00"):
                     raise PngError(
@@ -416,16 +489,73 @@ def _decode_png(path):
                 endian = ">" if chunk[:2] == b"MM" else "<"
                 if length < 8:
                     raise PngError("%s: truncated eXIf" % path)
+                # Walk the IFD chain, not just its first table:
+                # entries with an unknown type, a value offset
+                # outside the chunk, tags out of order, an
+                # orientation outside 1-8, or a next-IFD pointer
+                # into nowhere (or back into itself) carry no
+                # orientation a reader can apply, however
+                # identical both copies are.
+                type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1,
+                              7: 1, 8: 2, 9: 4, 10: 8, 11: 4,
+                              12: 8, 13: 4}
                 ifd = struct.unpack(
                     endian + "I", chunk[4:8])[0]
-                if ifd < 8 or ifd + 2 > length:
-                    raise PngError("%s: eXIf IFD outside chunk"
-                                   % path)
-                entries = struct.unpack(
-                    endian + "H", chunk[ifd:ifd + 2])[0]
-                if ifd + 2 + entries * 12 + 4 > length:
-                    raise PngError("%s: eXIf IFD truncated"
-                                   % path)
+                seen_ifds = set()
+                while ifd:
+                    if ifd < 8 or ifd % 2 or ifd + 2 > length \
+                            or ifd in seen_ifds \
+                            or len(seen_ifds) >= 16:
+                        raise PngError(
+                            "%s: eXIf IFD outside chunk" % path)
+                    seen_ifds.add(ifd)
+                    entries = struct.unpack(
+                        endian + "H", chunk[ifd:ifd + 2])[0]
+                    if ifd + 2 + entries * 12 + 4 > length:
+                        raise PngError(
+                            "%s: eXIf IFD truncated" % path)
+                    prev_tag = -1
+                    for i in range(entries):
+                        at = ifd + 2 + i * 12
+                        tag, typ, count = struct.unpack_from(
+                            endian + "HHI", chunk, at)
+                        if tag <= prev_tag \
+                                or typ not in type_sizes \
+                                or count == 0:
+                            raise PngError(
+                                "%s: bad eXIf entry" % path)
+                        prev_tag = tag
+                        size = count * type_sizes[typ]
+                        if size > 4:
+                            value_at = struct.unpack_from(
+                                endian + "I", chunk, at + 8)[0]
+                            if value_at % 2 \
+                                    or value_at + size > length:
+                                raise PngError(
+                                    "%s: eXIf value outside chunk"
+                                    % path)
+                        if tag in (0x8769, 0x8825, 0xA005):
+                            # Sub-IFD pointers store their target
+                            # inline, so the size check above
+                            # never bounds it.
+                            target = struct.unpack_from(
+                                endian + "I", chunk, at + 8)[0]
+                            if typ != 4 or count != 1 \
+                                    or target < 8 or target % 2 \
+                                    or target + 2 > length:
+                                raise PngError(
+                                    "%s: eXIf sub-IFD outside "
+                                    "chunk" % path)
+                        if tag == 0x0112 and (
+                                typ != 3 or count != 1 or not 1
+                                <= struct.unpack_from(
+                                    endian + "H", chunk,
+                                    at + 8)[0] <= 8):
+                            raise PngError(
+                                "%s: bad eXIf orientation" % path)
+                    ifd = struct.unpack_from(
+                        endian + "I", chunk,
+                        ifd + 2 + entries * 12)[0]
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
                 if nul <= 0 or nul + 1 >= length \
