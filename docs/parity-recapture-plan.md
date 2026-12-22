@@ -1061,7 +1061,28 @@ pre-`7732338`; pad-7 light 90.64 in MVP
 light / 91.64 dark pre-picker-parity; device test
 still zero, unsigned exe/installer device-untested,
 not release-ready; honest estimate ~89-91%, not
-verified 90++)
+verified 90++), and again at
+`e294de8` (round 116 merged at HEAD `e294de8` —
+docs88 `0bafe80`; tests100 `fad010c` request-card
+submit double-press guarded, data 992->999;
+testscore90 `911d052` mask template, small, nested,
+and lisp producers in secret commands, core
+694->696; quality58 `34fd1d1` degenerate glyph and
+png metadata silent passes closed, test-scripts
+1647 checks; seeded transcript recapture still
+owed after `241620e`, picker recapture still owed
+after picker-parity `d56d58e`; CI on `e294de8`
+pending at audit time, result not claimed; prior CI
+run 50948288605 at `9aaa79a` 9/10 jobs pass,
+macos-latest never acquired a runner (capacity),
+not a code failure; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

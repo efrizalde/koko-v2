@@ -284,9 +284,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-88 audit at
-integration `9aaa79a` (CI on `9aaa79a` pending
+fork-tests wired `5dfaffa`; round-89 audit at
+integration `e294de8` (CI on `e294de8` pending
 at audit time, result not claimed;
+CI run 50948288605 at `9aaa79a` 9/10 jobs pass,
+macos-latest never acquired a runner (capacity));
+earlier
+round-88 audit at `9aaa79a` (CI on `9aaa79a`
+pending at that audit, since 9/10 pass as above;
 CI run 50938394496 success all 10 jobs at
 `702101e`; MVP build 50931866960 success); earlier
 round-87 audit at `702101e` (CI on `702101e`
@@ -343,6 +348,25 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 116 merged at HEAD `e294de8` — docs88 `0bafe80`,
+tests100 `fad010c` (request-card submit double-press
+guarded; data 992->999 tests), testscore90 `911d052`
+(mask template, small, nested, and lisp producers in
+secret commands; core 694->696 tests), quality58
+`34fd1d1` (degenerate glyph and png metadata silent
+passes closed; test-scripts 1647 checks);
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `e294de8` pending at audit
+time, result not claimed; prior CI run 50948288605
+at `9aaa79a` 9/10 jobs pass, macos-latest never
+acquired a runner (capacity), not a code failure
+(superseding its pending note);
+honest estimate ~89-91%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 115 merged at HEAD `9aaa79a` — docs87 `7452bef`,
 tests99 `59beb0d` (dialog confirm double-press creates
 guarded; data 985->992 tests), testscore89 `3f465e3`
