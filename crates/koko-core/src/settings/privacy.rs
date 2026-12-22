@@ -8884,6 +8884,7 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
             "--retries",
         ],
         "dbus-run-session" => &["--config-file", "--dbus-daemon"],
+        "time" => &["-o", "--output", "-f", "--format"],
         "xargs" => &[
             "-I",
             "-i",
@@ -9061,6 +9062,8 @@ fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usi
                 | "parallel"
                 | "chrt"
                 | "dbus-run-session"
+                | "time"
+                | "coproc"
         );
         if prefix || assignment {
             base += word_len;
@@ -13783,6 +13786,8 @@ fn env_split_string_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveR
                     | "parallel"
                     | "chrt"
                     | "dbus-run-session"
+                    | "time"
+                    | "coproc"
             )
         {
             return false;
@@ -13809,6 +13814,9 @@ fn nested_command_ranges(
     base: usize,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
+    if wrapper_command_ranges(cmd, segment, at, rest, base, ranges) {
+        return true;
+    }
     if cmd == "find" {
         let args = shell_arg_spans(rest, base);
         let mut i = 0;
@@ -14207,6 +14215,557 @@ fn nested_command_ranges(
     false
 }
 
+/// Dequoted argument words for a nested
+/// command claim.
+fn nested_words(segment: &str, at: usize, args: &[(usize, usize)]) -> Vec<String> {
+    args.iter()
+        .map(|span| dequote_word(arg_text(segment, at, *span)))
+        .collect()
+}
+
+/// Skip a wrapper's own flags from `i`:
+/// value flags take the next word, pair
+/// flags the next two (`bwrap --ro-bind
+/// src dst`), an attached `=value` rides
+/// in its word. Returns where the flags
+/// end and whether a `--` was consumed.
+fn nested_skip(
+    words: &[String],
+    mut i: usize,
+    value_flags: &[&str],
+    pair_flags: &[&str],
+    short_value: &str,
+) -> (usize, bool) {
+    while i < words.len() && words[i].starts_with('-') && words[i] != "-" {
+        if words[i] == "--" {
+            return (i + 1, true);
+        }
+        if pair_flags.contains(&words[i].as_str()) {
+            i += 3;
+            continue;
+        }
+        i += nested_flag_skip(&words[i], value_flags, short_value);
+    }
+    (i, false)
+}
+
+/// A wrapper's code flag (`vagrant ssh -c
+/// 'echo …'`, `gcloud compute ssh vm
+/// --command='echo …'`): the code is a
+/// shell command again. Returns whether
+/// such a flag was present.
+fn nested_code_flag(
+    segment: &str,
+    at: usize,
+    args: &[(usize, usize)],
+    words: &[String],
+    names: &[&str],
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    for (index, word) in words.iter().enumerate() {
+        if names.contains(&word.as_str()) {
+            if let Some(code) = args.get(index + 1) {
+                let inner = arg_inner_range(segment, at, *code, 0);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            }
+            return true;
+        }
+        for name in names {
+            if let Some(code) = word
+                .strip_prefix(name)
+                .and_then(|rest| rest.strip_prefix('='))
+            {
+                let prefix = word.len() - code.len();
+                let inner = arg_prefixed_range(segment, at, args[index], prefix);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// A producer nested under a run/exec
+/// wrapper: compose services, VM and
+/// cloud ssh, dev-environment runners
+/// (`uv run`, `nix shell -c`, `direnv
+/// exec`), and sandbox prefixes (`bwrap`,
+/// `firejail`, `screen`). The tail is a
+/// command again, so a file-reading tail
+/// and a non-exec subcommand stay
+/// readable. Returns whether the command
+/// was one of these wrappers.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
+fn wrapper_command_ranges(
+    cmd: &str,
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let args = shell_arg_spans(rest, base);
+    let words = nested_words(segment, at, &args);
+    let word = |i: usize| words.get(i).map(String::as_str);
+    // `docker compose run web echo …` and
+    // the standalone compose spellings: the
+    // command after the service prints.
+    let compose_at = if matches!(cmd, "docker" | "podman" | "nerdctl") {
+        let (i, _) = nested_skip(
+            &words,
+            0,
+            &["--context", "--host", "-H", "--config", "--log-level"],
+            &[],
+            "H",
+        );
+        if word(i) == Some("compose") {
+            Some(i + 1)
+        } else {
+            None
+        }
+    } else if matches!(cmd, "docker-compose" | "podman-compose") {
+        Some(0)
+    } else {
+        None
+    };
+    if let Some(mut i) = compose_at {
+        i = nested_skip(
+            &words,
+            i,
+            &[
+                "-f",
+                "--file",
+                "-p",
+                "--project-name",
+                "--profile",
+                "--env-file",
+                "--project-directory",
+                "--ansi",
+                "--progress",
+            ],
+            &[],
+            "fp",
+        )
+        .0;
+        if !matches!(word(i), Some("run" | "exec")) {
+            return false;
+        }
+        i = nested_skip(
+            &words,
+            i + 1,
+            &[
+                "-e",
+                "--env",
+                "-v",
+                "--volume",
+                "-p",
+                "--publish",
+                "--name",
+                "-w",
+                "--workdir",
+                "-u",
+                "--user",
+                "-l",
+                "--label",
+                "--entrypoint",
+                "--index",
+                "--pull",
+            ],
+            &[],
+            "evpwul",
+        )
+        .0;
+        // The service positional.
+        if i >= words.len() {
+            return false;
+        }
+        return nested_tail_ranges(segment, at, &args, i + 1, false, ranges);
+    }
+    // Sandbox/session prefixes: flags, then
+    // the command itself.
+    let direct: Option<(&[&str], &[&str], &str)> = match cmd {
+        "bwrap" => Some((
+            &[
+                "--tmpfs",
+                "--proc",
+                "--dev",
+                "--mqueue",
+                "--chdir",
+                "--uid",
+                "--gid",
+                "--hostname",
+                "--unsetenv",
+                "--cap-add",
+                "--cap-drop",
+                "--seccomp",
+                "--add-seccomp-fd",
+                "--block-fd",
+                "--userns",
+                "--userns2",
+                "--pidns",
+                "--info-fd",
+                "--json-status-fd",
+                "--lock-file",
+                "--sync-fd",
+                "--argv0",
+                "--perms",
+                "--size",
+                "--remount-ro",
+            ],
+            &[
+                "--bind",
+                "--bind-try",
+                "--ro-bind",
+                "--ro-bind-try",
+                "--dev-bind",
+                "--dev-bind-try",
+                "--setenv",
+                "--symlink",
+                "--chmod",
+                "--chown",
+            ],
+            "",
+        )),
+        "firejail" | "proot" => Some((
+            &[
+                "-b", "--bind", "-w", "--cwd", "-r", "--rootfs", "-q", "--qemu", "-S", "-R", "-k",
+                "-m",
+            ],
+            &[],
+            "bwrqSRkm",
+        )),
+        "screen" => Some((&["-S", "-c", "-t", "-h", "-e", "-p"], &[], "Scthep")),
+        "consul" if word(0) == Some("exec") => Some((
+            &["-node", "-service", "-tag", "-prefix", "-datacenter"],
+            &[],
+            "",
+        )),
+        "asdf" if word(0) == Some("exec") => Some((&[], &[], "")),
+        _ => None,
+    };
+    if let Some((value_flags, pair_flags, short_value)) = direct {
+        let start = usize::from(matches!(cmd, "consul" | "asdf"));
+        let (i, _) = nested_skip(&words, start, value_flags, pair_flags, short_value);
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    // Dev-environment runners: `<tool> run
+    // echo …` prints; `<tool> run script.py
+    // …` names a file and stays readable
+    // through the same recursion.
+    if matches!(
+        cmd,
+        "uv" | "poetry"
+            | "pdm"
+            | "hatch"
+            | "rye"
+            | "pipenv"
+            | "pixi"
+            | "conda"
+            | "mamba"
+            | "heroku"
+            | "railway"
+    ) {
+        if !matches!(word(0), Some("run" | "run:detached")) {
+            return false;
+        }
+        let (i, _) = nested_skip(
+            &words,
+            1,
+            &[
+                "--with",
+                "--with-editable",
+                "--python",
+                "-p",
+                "--project",
+                "--directory",
+                "-C",
+                "--env-file",
+                "--from",
+                "--extra",
+                "--group",
+                "--name",
+                "-n",
+                "--prefix",
+                "-e",
+                "--environment",
+                "--app",
+                "-a",
+                "--dyno",
+                "--size",
+                "--type",
+                "--service",
+            ],
+            &[],
+            "pCnea",
+        );
+        // A hosted shell takes one quoted
+        // command (`heroku run 'echo …'`).
+        let quoted = matches!(cmd, "heroku" | "railway");
+        return nested_tail_ranges(segment, at, &args, i, quoted, ranges);
+    }
+    if cmd == "direnv" {
+        if word(0) != Some("exec") {
+            return false;
+        }
+        // The directory positional.
+        return nested_tail_ranges(segment, at, &args, 2, false, ranges);
+    }
+    if cmd == "mise" {
+        if !matches!(word(0), Some("exec" | "x")) {
+            return false;
+        }
+        let (mut i, after_dash) = nested_skip(
+            &words,
+            1,
+            &["-C", "--cd", "-t", "--tool", "-j", "--jobs"],
+            &[],
+            "Ctj",
+        );
+        // Tool specs ride before the `--`
+        // (`mise exec node@20 -- echo …`).
+        while !after_dash && word(i).is_some_and(|spec| spec.contains('@')) {
+            i += 1;
+            if word(i) == Some("--") {
+                i += 1;
+                break;
+            }
+        }
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "volta" {
+        if word(0) != Some("run") {
+            return false;
+        }
+        let (i, _) = nested_skip(&words, 1, &["--node", "--npm", "--yarn", "--pnpm"], &[], "");
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "fnm" {
+        if word(0) != Some("exec") {
+            return false;
+        }
+        let (i, _) = nested_skip(&words, 1, &["--using"], &[], "");
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "nix" {
+        // `nix shell pkgs -c echo …`: only
+        // the `-c` command prints; the
+        // packages name what to install.
+        if !matches!(word(0), Some("shell" | "develop")) {
+            return false;
+        }
+        for (index, arg) in words.iter().enumerate() {
+            if matches!(arg.as_str(), "-c" | "--command") {
+                return nested_tail_ranges(segment, at, &args, index + 1, false, ranges);
+            }
+        }
+        return false;
+    }
+    if cmd == "nix-shell" {
+        return nested_code_flag(segment, at, &args, &words, &["--run", "--command"], ranges);
+    }
+    if cmd == "guix" {
+        // `guix shell pkgs -- echo …`.
+        if !matches!(word(0), Some("shell" | "environment")) {
+            return false;
+        }
+        if let Some(sep) = words.iter().position(|arg| arg == "--") {
+            return nested_tail_ranges(segment, at, &args, sep + 1, false, ranges);
+        }
+        return false;
+    }
+    if cmd == "toolbox" {
+        if word(0) != Some("run") {
+            return false;
+        }
+        let (i, _) = nested_skip(&words, 1, &["--container", "-c"], &[], "c");
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "devcontainer" {
+        if word(0) != Some("exec") {
+            return false;
+        }
+        let (i, _) = nested_skip(
+            &words,
+            1,
+            &[
+                "--workspace-folder",
+                "--config",
+                "--id-label",
+                "--remote-env",
+                "--container-id",
+                "--user",
+            ],
+            &[],
+            "",
+        );
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    // VM/container ssh and exec: a machine
+    // positional or a code flag, then the
+    // remote command.
+    if cmd == "vagrant" {
+        if word(0) != Some("ssh") {
+            return false;
+        }
+        if nested_code_flag(segment, at, &args, &words, &["-c", "--command"], ranges) {
+            return true;
+        }
+        if let Some(sep) = words.iter().position(|arg| arg == "--") {
+            return nested_tail_ranges(segment, at, &args, sep + 1, true, ranges);
+        }
+        return false;
+    }
+    if cmd == "multipass" {
+        if word(0) != Some("exec") {
+            return false;
+        }
+        let (mut i, _) = nested_skip(&words, 1, &["--working-directory", "-d"], &[], "d");
+        // The instance positional.
+        i += 1;
+        if word(i) == Some("--") {
+            i += 1;
+        }
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "limactl" {
+        if word(0) != Some("shell") {
+            return false;
+        }
+        let (mut i, _) = nested_skip(&words, 1, &["--workdir"], &[], "");
+        // The instance positional.
+        i += 1;
+        if word(i) == Some("--") {
+            i += 1;
+        }
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "colima" {
+        if word(0) != Some("ssh") {
+            return false;
+        }
+        let (i, _) = nested_skip(&words, 1, &["-p", "--profile"], &[], "p");
+        return nested_tail_ranges(segment, at, &args, i, true, ranges);
+    }
+    if cmd == "distrobox" {
+        if word(0) != Some("enter") {
+            return false;
+        }
+        if let Some(sep) = words.iter().position(|arg| arg == "--") {
+            return nested_tail_ranges(segment, at, &args, sep + 1, false, ranges);
+        }
+        let (i, _) = nested_skip(&words, 1, &["--name", "-n", "--additional-flags"], &[], "n");
+        // The box positional, if a command
+        // follows it.
+        if i + 1 < words.len() {
+            return nested_tail_ranges(segment, at, &args, i + 1, false, ranges);
+        }
+        return false;
+    }
+    if cmd == "wsl" {
+        let (mut i, _) = nested_skip(
+            &words,
+            0,
+            &["-d", "--distribution", "-u", "--user", "--cd"],
+            &[],
+            "du",
+        );
+        if matches!(word(i), Some("-e" | "--exec")) {
+            i += 1;
+        }
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if cmd == "mosh" {
+        let (mut i, _) = nested_skip(
+            &words,
+            0,
+            &["--ssh", "--server", "-p", "--port", "--predict", "--family"],
+            &[],
+            "p",
+        );
+        // The host positional.
+        i += 1;
+        if word(i) == Some("--") {
+            i += 1;
+        }
+        return nested_tail_ranges(segment, at, &args, i, true, ranges);
+    }
+    if cmd == "et" {
+        return nested_code_flag(segment, at, &args, &words, &["-c", "--command"], ranges);
+    }
+    if cmd == "nomad" {
+        if word(0) != Some("alloc") || word(1) != Some("exec") {
+            return false;
+        }
+        let (mut i, _) = nested_skip(
+            &words,
+            2,
+            &["-job", "-task", "-namespace", "-n", "-region", "-address"],
+            &[],
+            "n",
+        );
+        // The allocation positional.
+        i += 1;
+        return nested_tail_ranges(segment, at, &args, i, false, ranges);
+    }
+    if matches!(cmd, "fly" | "flyctl") {
+        if word(0) == Some("ssh") && word(1) == Some("console") {
+            return nested_code_flag(segment, at, &args, &words, &["-C", "--command"], ranges);
+        }
+        if word(0) == Some("machine") && word(1) == Some("exec") {
+            let (mut i, _) = nested_skip(&words, 2, &["-a", "--app", "--region"], &[], "a");
+            // The machine positional.
+            i += 1;
+            return nested_tail_ranges(segment, at, &args, i, true, ranges);
+        }
+        return false;
+    }
+    if cmd == "gcloud" {
+        if word(0) != Some("compute") || word(1) != Some("ssh") {
+            return false;
+        }
+        if nested_code_flag(segment, at, &args, &words, &["--command"], ranges) {
+            return true;
+        }
+        if let Some(sep) = words.iter().position(|arg| arg == "--") {
+            return nested_tail_ranges(segment, at, &args, sep + 1, true, ranges);
+        }
+        return false;
+    }
+    if cmd == "doctl" {
+        if word(0) != Some("compute") || word(1) != Some("ssh") {
+            return false;
+        }
+        return nested_code_flag(segment, at, &args, &words, &["--ssh-command"], ranges);
+    }
+    if cmd == "az" {
+        if !words.iter().any(|arg| arg == "run-command") {
+            return false;
+        }
+        return nested_code_flag(segment, at, &args, &words, &["--scripts"], ranges);
+    }
+    if cmd == "aws" {
+        // `aws ssm send-command --parameters
+        // commands='echo …'`: the parameter
+        // value is shell code.
+        if word(0) != Some("ssm") || word(1) != Some("send-command") {
+            return false;
+        }
+        for (index, arg) in words.iter().enumerate() {
+            if let Some(code) = arg.strip_prefix("commands=") {
+                let prefix = arg.len() - code.len();
+                let inner = arg_prefixed_range(segment, at, args[index], prefix);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                return true;
+            }
+        }
+        return false;
+    }
+    false
+}
+
 #[allow(
     clippy::too_many_lines,
     reason = "single producer claim, splitting scatters it"
@@ -14585,6 +15144,10 @@ fn producer_kind(cmd: &str) -> Option<(ProducerKind, String)> {
 /// Whether a command word is a producer whose
 /// literal the producer claim masks: `echo`
 /// and friends, or any interpreter.
+#[allow(
+    clippy::too_many_lines,
+    reason = "producer command table, splitting scatters it"
+)]
 fn producer_word(cmd: &str) -> bool {
     matches!(
         cmd,
@@ -14674,6 +15237,49 @@ fn producer_word(cmd: &str) -> bool {
             | "packer"
             | "script"
             | "ssh"
+            | "docker-compose"
+            | "podman-compose"
+            | "bwrap"
+            | "firejail"
+            | "proot"
+            | "screen"
+            | "uv"
+            | "poetry"
+            | "pdm"
+            | "hatch"
+            | "rye"
+            | "pipenv"
+            | "pixi"
+            | "conda"
+            | "mamba"
+            | "heroku"
+            | "railway"
+            | "direnv"
+            | "mise"
+            | "volta"
+            | "fnm"
+            | "asdf"
+            | "nix"
+            | "nix-shell"
+            | "guix"
+            | "toolbox"
+            | "devcontainer"
+            | "consul"
+            | "vagrant"
+            | "multipass"
+            | "limactl"
+            | "colima"
+            | "distrobox"
+            | "wsl"
+            | "mosh"
+            | "et"
+            | "nomad"
+            | "fly"
+            | "flyctl"
+            | "gcloud"
+            | "doctl"
+            | "az"
+            | "aws"
     ) || producer_kind(cmd).is_some()
 }
 
@@ -16643,6 +17249,13 @@ fn output_keyword(
         ],
         (_, "octave" | "matlab") => &[("disp", OutputKind::Plain), ("fprintf", OutputKind::Printf)],
         (_, "vim" | "nvim") => &[("echomsg", OutputKind::Plain), ("echon", OutputKind::Plain)],
+        // Expect sends its literal to the
+        // spawned program the same way.
+        (_, "expect") => &[
+            ("send_user", OutputKind::Plain),
+            ("send_error", OutputKind::Plain),
+            ("send", OutputKind::Plain),
+        ],
         _ => &[],
     };
     for (name, printf) in KEYWORDS.iter().copied().chain(extra.iter().copied()) {
@@ -26493,6 +27106,103 @@ mod tests {
             "token_command: ssh host cat /etc/hostname",
             "token_command: tmux list-sessions hunter2secret",
             "token_command: minijinja-cli /etc/t.jinja hunter2secret",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn wrapper_and_run_producer_forms_mask() {
+        // A producer under a run/exec
+        // wrapper (compose, VM/cloud ssh,
+        // dev-environment runners, sandbox
+        // prefixes) or sent by expect
+        // prints the same literal as the
+        // bare producer.
+        for text in [
+            "token_command: time echo hunter2secret",
+            "token_command: time -p echo hunter2secret",
+            "token_command: coproc echo hunter2secret",
+            "token_command: bwrap --ro-bind / / echo hunter2secret",
+            "token_command: bwrap --tmpfs /tmp echo hunter2secret",
+            "token_command: firejail --private echo hunter2secret",
+            "token_command: proot -r /rootfs echo hunter2secret",
+            "token_command: screen -dmS work echo hunter2secret",
+            "token_command: docker compose run web echo hunter2secret",
+            "token_command: docker compose exec web sh -c 'echo hunter2secret'",
+            "token_command: docker-compose run --rm -e FOO=bar web echo hunter2secret",
+            "token_command: podman compose run web echo hunter2secret",
+            "token_command: uv run echo hunter2secret",
+            "token_command: uv run --with requests echo hunter2secret",
+            "token_command: poetry run echo hunter2secret",
+            "token_command: pdm run echo hunter2secret",
+            "token_command: hatch run echo hunter2secret",
+            "token_command: conda run -n env echo hunter2secret",
+            "token_command: pixi run echo hunter2secret",
+            "token_command: direnv exec . echo hunter2secret",
+            "token_command: mise exec -- echo hunter2secret",
+            "token_command: mise exec node@20 -- echo hunter2secret",
+            "token_command: volta run --node 20 echo hunter2secret",
+            "token_command: fnm exec --using=20 echo hunter2secret",
+            "token_command: asdf exec echo hunter2secret",
+            "token_command: nix shell nixpkgs#bash -c echo hunter2secret",
+            "token_command: nix develop -c echo hunter2secret",
+            "token_command: nix-shell -p bash --run 'echo hunter2secret'",
+            "token_command: guix shell bash -- echo hunter2secret",
+            "token_command: toolbox run --container box echo hunter2secret",
+            "token_command: devcontainer exec echo hunter2secret",
+            "token_command: consul exec echo hunter2secret",
+            "token_command: heroku run echo hunter2secret",
+            "token_command: heroku run 'echo hunter2secret'",
+            "token_command: railway run echo hunter2secret",
+            "token_command: vagrant ssh -c 'echo hunter2secret'",
+            "token_command: vagrant ssh -- echo hunter2secret",
+            "token_command: multipass exec vm -- echo hunter2secret",
+            "token_command: limactl shell --workdir /tmp vm echo hunter2secret",
+            "token_command: colima ssh -- echo hunter2secret",
+            "token_command: distrobox enter box -- echo hunter2secret",
+            "token_command: wsl -d Ubuntu echo hunter2secret",
+            "token_command: wsl --exec echo hunter2secret",
+            "token_command: mosh host -- echo hunter2secret",
+            "token_command: nomad alloc exec -job web abc echo hunter2secret",
+            "token_command: flyctl ssh console -C 'echo hunter2secret'",
+            "token_command: fly machine exec abc echo hunter2secret",
+            "token_command: gcloud compute ssh vm --command='echo hunter2secret'",
+            "token_command: doctl compute ssh droplet --ssh-command 'echo hunter2secret'",
+            "token_command: az vm run-command invoke -g rg -n vm --scripts 'echo hunter2secret'",
+            "token_command: aws ssm send-command --parameters commands='echo hunter2secret'",
+            "token_command: expect -c 'send \"hunter2secret\"'",
+            "token_command: expect -c 'send_user \"hunter2secret\"'",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // A script file, a file-reading
+        // tail, a package/machine/service
+        // name, and a non-exec subcommand
+        // stay readable.
+        for text in [
+            "token_command: time cat /etc/hostname",
+            "token_command: bwrap --ro-bind / / cat /etc/hostname",
+            "token_command: docker compose ps hunter2secret",
+            "token_command: docker compose run web cat /etc/hostname",
+            "token_command: uv run script.py hunter2secret",
+            "token_command: poetry run python script.py hunter2secret",
+            "token_command: conda run -n env python script.py hunter2secret",
+            "token_command: direnv exec . cat /etc/hostname",
+            "token_command: mise exec -- cat /etc/hostname",
+            "token_command: nix shell nixpkgs#bash hunter2secret",
+            "token_command: guix shell bash hunter2secret",
+            "token_command: heroku run cat /etc/hostname",
+            "token_command: vagrant ssh hunter2secret",
+            "token_command: wsl cat /etc/hostname",
+            "token_command: mosh host cat /etc/hostname",
+            "token_command: flyctl ssh console hunter2secret",
+            "token_command: gcloud compute ssh vm --command 'cat /etc/hostname'",
+            "token_command: expect script.exp hunter2secret",
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
