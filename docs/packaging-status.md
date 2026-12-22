@@ -284,9 +284,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-92 audit at
-integration `b24277c` (CI on `b24277c` pending
+fork-tests wired `5dfaffa`; round-93 audit at
+integration `6fe3726` (CI on `6fe3726` pending
 at audit time, result not claimed;
+CI run 50977299219 at `3f164d6` success;
+CI run 50971538458 at `b24277c` success);
+earlier
+round-92 audit at `b24277c` (CI on `b24277c`
+pending at that audit, since success as above;
 CI run 50964672242 at `bbd8ec7` success 10/10);
 earlier
 round-91 audit at `bbd8ec7` (CI on `bbd8ec7`
@@ -361,6 +366,25 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 120 merged at HEAD `6fe3726` — docs92 `f66d86f`,
+tests104 `3eec96a` (host-reported busy rows and
+mixed share guards; data 1016->1019 tests),
+testscore94 `8fd4053` (mask cue, dhall,
+consul-template, and build-tool defines in secret
+commands; core 699->701 tests), quality60
+`ae3920d` (unowned-bytes and fake-CFF font silent
+passes closed; test-scripts 1826 checks);
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `6fe3726` pending at audit
+time, result not claimed; prior CI run 50977299219
+at `3f164d6` success and CI run 50971538458
+at `b24277c` success (superseding its pending
+note); honest estimate ~89-91%, not verified 90++,
+not release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 119 merged at HEAD `b24277c` — docs91 `ba97c0d`,
 tests103 `c73f980` (settings busy guards update-all/
 revoke-all/join/login; data 1011->1016 tests),
