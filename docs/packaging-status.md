@@ -284,11 +284,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-85 audit at
-integration `c1738aa` (CI run 50921487537 in
+fork-tests wired `5dfaffa`; round-86 audit at
+integration `86e75d2` (CI run 50931180843 in
 progress at audit time, result not claimed;
-CI run 50914762564 success all 10 jobs at
-`950c210`); earlier
+CI run 50921487537 success all 10 jobs at
+`c1738aa`); earlier
+round-85 audit at `c1738aa` (CI run 50921487537
+in progress at that audit, since success);
+earlier
 round-84 audit at `584dd7f` (CI run 50911012471
 in progress at that audit, since success);
 earlier
@@ -333,6 +336,30 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 113 merged at HEAD `86e75d2` — docs85 `b0df662`,
+tests97 `9268000` (queue ops delivered while thread
+away settle; data 978->982 tests), testscore87
+`dbe21fb` (mask chr, heredoc, sed, and quote-concat
+producers in secret commands), quality56 `04f7c8d`
+(unrenderable-font and colour-meta silent passes
+closed; test-scripts 1515->1566); transcript
+`8adacde` (prose wrapper pad 7->3; seeded recapture
+MVP 50914784907 at pad 7 measured transcript light
+90.81->90.64, glyphs 4px low) already on integration
+before round 113; seeded transcript recapture still
+owed after `8adacde`; picker recapture still owed
+after picker-parity `d56d58e`/`fa3c253`; model-picker
+seeded 91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI run 50931180843 in progress
+at `86e75d2` at audit time, result not claimed;
+prior CI run 50921487537 success all 10 jobs at
+`c1738aa` (superseding its in-progress note); MVP
+build 50925660299 success at `8adacde` (seeded
+recapture measurement after pad 3 not yet claimed);
+prior MVP build 50914784907 success at `950c210`;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 112 merged at `d4d00a2`, then transcript
 slice merged at HEAD `c1738aa` — docs84 `2afbbfb`,
 tests96 `5faf480` (settings-ui load race, queue

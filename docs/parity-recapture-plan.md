@@ -986,7 +986,34 @@ model picker 91.22 light / 91.64 dark
 pre-picker-parity; device test still zero,
 unsigned exe/installer device-untested, not
 release-ready; honest estimate ~89-90%, not
-verified 90++)
+verified 90++), and again at
+`86e75d2` (round 113 merged at HEAD `86e75d2` —
+docs85 `b0df662`, tests97 `9268000` queue ops
+delivered while thread away settle, data 978->982;
+testscore87 `dbe21fb` mask chr, heredoc, sed, and
+quote-concat producers in secret commands;
+quality56 `04f7c8d` unrenderable-font and
+colour-meta silent passes closed, test-scripts
+1515->1566; transcript `8adacde` prose wrapper
+pad 7->3, seeded recapture MVP 50914784907 at
+pad 7 measured transcript light 90.81->90.64,
+glyphs 4px low, seeded transcript recapture still
+owed after `8adacde`, picker recapture still owed
+after picker-parity `d56d58e`; CI run 50931180843
+in progress at `86e75d2` at audit time, result
+not claimed; prior CI run 50921487537 success all
+10 jobs at `c1738aa`; MVP build 50925660299
+success at `8adacde`, seeded recapture measurement
+after pad 3 not yet claimed; prior MVP build
+50914784907 success at `950c210`; latest seeded
+Geist numbers: sidebar ~94.6, transcript
+90.81/90.73 light/dark (MVP 50900361869,
+pre-`7732338`; pad-7 light 90.64 in MVP
+50914784907), composer ~93.5, model picker 91.22
+light / 91.64 dark pre-picker-parity; device test
+still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-90%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

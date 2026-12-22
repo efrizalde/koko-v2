@@ -1159,11 +1159,10 @@ fn assignment_substitution_ranges(
     // lines (`PASSWORD=$(cat <<EOF … EOF)`):
     // the value runs through the delimiter
     // line and its closing paren.
-    let line_end = heredoc_opener(&value[..first_line_end])
-        .or_else(|| heredoc_opener_anywhere(&value[..first_line_end]))
-        .and_then(|(_, delimiter)| {
-            heredoc_extension_end(text, value_at + first_line_end, &delimiter)
-        })
+    let delimiters = heredoc_delimiters(&value[..first_line_end]);
+    let line_end = (!delimiters.is_empty())
+        .then(|| heredoc_extension_end_multi(text, value_at + first_line_end, &delimiters))
+        .flatten()
         .map_or(first_line_end, |extension_end| {
             let mut end = extension_end - value_at;
             let tail = &value[end..];
@@ -8813,7 +8812,11 @@ fn herestring_word_ranges(rest: &str, at: usize, ranges: &mut Vec<SensitiveRange
         len
     };
     let (start, end) = (at, at + len);
-    if end > start && !trimmed[..len].starts_with(['$', '<', '*', '`']) {
+    if trimmed[..len].starts_with('$') {
+        // `<<< ${UNSET:-hunter}` prints the
+        // default; the variable stays.
+        shell_expansion_ranges(&trimmed[..len], at, ranges);
+    } else if end > start && !trimmed[..len].starts_with(['<', '*', '`']) {
         ranges.push(SensitiveRange { start, end });
     }
 }
@@ -8834,6 +8837,27 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
         "nice" => &["-n", "--adjustment"],
         "timeout" => &["-k", "-s", "--kill-after", "--signal"],
         "stdbuf" => &["-i", "-o", "-e", "--input", "--output", "--error"],
+        "flock" => &["-w", "--timeout"],
+        "watch" => &["-n", "--interval"],
+        "ionice" => &["-c", "-n", "--class", "--classdata"],
+        "taskset" => &["-c", "--cpu-list"],
+        "chroot" => &["--userspec", "--groups"],
+        "nsenter" => &["-t", "--target"],
+        "systemd-run" => &[
+            "-u",
+            "--unit",
+            "-p",
+            "--property",
+            "--setenv",
+            "--working-directory",
+            "--uid",
+            "--gid",
+            "--description",
+            "--slice",
+            "--on-active",
+            "--on-calendar",
+        ],
+        "prlimit" => &["-p", "--pid"],
         "xargs" => &[
             "-I",
             "-i",
@@ -8855,6 +8879,7 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
         ],
         _ => &[],
     };
+    let mut saw_cpu_list = false;
     loop {
         let trimmed = rest.trim_start();
         let skipped = rest.len() - trimmed.len();
@@ -8865,6 +8890,9 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
         let flag = &trimmed[..flag_len];
         if !flag.starts_with('-') || flag == "-" {
             break;
+        }
+        if matches!(flag, "-c" | "--cpu-list") {
+            saw_cpu_list = true;
         }
         base += skipped + flag_len;
         rest = &trimmed[flag_len..];
@@ -8882,15 +8910,24 @@ fn skip_prefix_flags<'a>(name: &str, mut rest: &'a str, mut base: usize) -> (&'a
             rest = &trimmed[value_len..];
         }
     }
-    if name == "timeout" {
+    // A prefix's own positional rides along
+    // too: timeout's duration, flock's lock
+    // file, chroot's new root, taskset's mask
+    // (unless `-c` carried the CPU list).
+    let positional = match name {
+        "timeout" | "flock" | "chroot" => true,
+        "taskset" => !saw_cpu_list,
+        _ => false,
+    };
+    if positional {
         let trimmed = rest.trim_start();
         let skipped = rest.len() - trimmed.len();
-        let duration_len = trimmed
+        let word_len = trimmed
             .char_indices()
             .find(|(_, c)| c.is_whitespace())
             .map_or(trimmed.len(), |(i, _)| i);
-        base += skipped + duration_len;
-        rest = &trimmed[duration_len..];
+        base += skipped + word_len;
+        rest = &trimmed[word_len..];
     }
     (rest, base)
 }
@@ -8948,7 +8985,17 @@ fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usi
             })
             .map_or(rest.len(), |(i, _)| i);
         let word = &rest[..word_len];
-        let name = dequote_word(word.rsplit('/').next().unwrap_or(word));
+        let name = dequote_word(word.rsplit(['/', '\\']).next().unwrap_or(word));
+        // A Windows spelling names the same
+        // producer (`echo.exe`, `sed.exe`).
+        let name = [".exe", ".bat", ".cmd"]
+            .iter()
+            .find_map(|suffix| {
+                name.to_ascii_lowercase()
+                    .strip_suffix(suffix)
+                    .map(std::string::ToString::to_string)
+            })
+            .unwrap_or(name);
         let assignment = word.split_once('=').is_some_and(|(key, _)| {
             !key.is_empty()
                 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
@@ -8973,6 +9020,18 @@ fn producer_command(segment: &str, at: usize) -> (String, &str, usize, &str, usi
                 | "timeout"
                 | "stdbuf"
                 | "xargs"
+                | "setsid"
+                | "flock"
+                | "watch"
+                | "ionice"
+                | "taskset"
+                | "chroot"
+                | "fakeroot"
+                | "unshare"
+                | "nsenter"
+                | "systemd-run"
+                | "prlimit"
+                | "eatmydata"
         );
         if prefix || assignment {
             base += word_len;
@@ -9104,6 +9163,144 @@ fn prefix_assignment_ranges(
     }
 }
 
+/// A `${…}` expansion at the start of
+/// `text`: its total length, and the literal
+/// span inside it that prints when the
+/// variable is unset or set (`${UNSET:-…}`,
+/// `${UNSET:=…}`, `${SET:+…}`, the
+/// replacement in `${VAR/pat/…}`), relative
+/// to `text`. A plain `${VAR}` locator and
+/// substring/case forms carry no literal.
+fn shell_expansion_at(text: &str) -> Option<(usize, Option<(usize, usize)>)> {
+    let inner = text.strip_prefix("${")?;
+    let mut depth = 1usize;
+    let mut i = 0;
+    let close = loop {
+        if i >= inner.len() {
+            return None;
+        }
+        if inner[i..].starts_with("${") {
+            depth += 1;
+            i += 2;
+            continue;
+        }
+        if inner.as_bytes()[i] == b'}' {
+            depth -= 1;
+            if depth == 0 {
+                break i;
+            }
+        }
+        i += inner[i..].chars().next().map_or(1, char::len_utf8);
+    };
+    let inner = &inner[..close];
+    let name_len = inner
+        .char_indices()
+        .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+        .map_or(inner.len(), |(at, _)| at);
+    let name_len = if name_len == 0 {
+        usize::from(!inner.is_empty())
+    } else {
+        name_len
+    };
+    let rest = &inner[name_len..];
+    let literal = [":-", ":=", ":+", ":?", "-", "=", "+", "?"]
+        .iter()
+        .find(|op| rest.starts_with(**op))
+        .map(|op| {
+            let start = 2 + name_len + op.len();
+            (start, 2 + inner.len())
+        })
+        .or_else(|| {
+            // `${VAR/pat/repl}`, `${VAR//pat/repl}`,
+            // `${VAR/#pat/repl}`: the replacement
+            // prints in place of the pattern.
+            let body = rest.strip_prefix('/')?;
+            let body = body
+                .strip_prefix('/')
+                .or_else(|| body.strip_prefix('#'))
+                .or_else(|| body.strip_prefix('%'))
+                .unwrap_or(body);
+            let slash = body.find('/')?;
+            let start = 2 + inner.len() - (body.len() - slash - 1);
+            Some((start, 2 + inner.len()))
+        });
+    Some((close + 3, literal))
+}
+
+/// Mask the literal parts of a shell word
+/// carrying expansions: a default/alternate
+/// literal (`echo ${UNSET:-hunter}`) and
+/// glued fragments (`${UNSET:-hunter}2secret`,
+/// `$VAULT-suffix`), while the variable
+/// itself stays a locator. Returns whether
+/// an expansion was found.
+fn shell_expansion_ranges(text: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    fn flush_fragment(
+        text: &str,
+        at: usize,
+        start: usize,
+        end: usize,
+        ranges: &mut Vec<SensitiveRange>,
+    ) {
+        let fragment = &text[start..end];
+        if fragment.chars().filter(char::is_ascii_alphanumeric).count() >= 4 {
+            mask_printed_literal(fragment, at + start, ranges);
+        }
+    }
+    let mut found = false;
+    let mut fragment_start = 0;
+    let mut i = 0;
+    while i < text.len() {
+        let rest = &text[i..];
+        if rest.starts_with("${")
+            && let Some((total, literal)) = shell_expansion_at(rest)
+        {
+            flush_fragment(text, at, fragment_start, i, ranges);
+            if let Some((start, end)) = literal {
+                let literal_text = &rest[start..end];
+                if literal_text.contains("${") || literal_text.starts_with('$') {
+                    shell_expansion_ranges(literal_text, at + i + start, ranges);
+                } else {
+                    mask_printed_literal(literal_text, at + i + start, ranges);
+                }
+            }
+            i += total;
+            fragment_start = i;
+            found = true;
+            continue;
+        }
+        if rest.starts_with("$(") {
+            flush_fragment(text, at, fragment_start, i, ranges);
+            let end = rest.rfind(')').map_or(rest.len(), |close| close + 1);
+            i += end;
+            fragment_start = i;
+            found = true;
+            continue;
+        }
+        if rest.starts_with('$')
+            && rest[1..]
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            flush_fragment(text, at, fragment_start, i, ranges);
+            let name_len = rest[1..]
+                .char_indices()
+                .find(|(_, c)| !(c.is_ascii_alphanumeric() || *c == '_'))
+                .map_or(rest.len() - 1, |(at, _)| at);
+            i += 1 + name_len;
+            fragment_start = i;
+            found = true;
+            continue;
+        }
+        i += rest.chars().next().map_or(1, char::len_utf8);
+    }
+    if found {
+        flush_fragment(text, at, fragment_start, text.len(), ranges);
+    }
+    found
+}
+
 /// Mask one printed literal, keeping an
 /// assignment label (`username=alice` stays,
 /// `password=…` masks its value) and leaving
@@ -9129,12 +9326,19 @@ fn mask_printed_literal(content: &str, at: usize, ranges: &mut Vec<SensitiveRang
         .is_some_and(|name| {
             !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
         });
-    if !variable_only {
-        ranges.push(SensitiveRange {
-            start: at + lead,
-            end: at + lead + trimmed.len(),
-        });
+    if variable_only {
+        return;
     }
+    // An expansion literal masks its default
+    // and glued fragments, not the variable
+    // name (`${UNSET:-hunter}`).
+    if trimmed.contains("${") && shell_expansion_ranges(trimmed, at + lead, ranges) {
+        return;
+    }
+    ranges.push(SensitiveRange {
+        start: at + lead,
+        end: at + lead + trimmed.len(),
+    });
 }
 
 fn sed_flush_run(
@@ -9196,6 +9400,20 @@ fn mask_sed_replacement(
     let mut i = 0;
     while i < content.len() {
         let rest = &content[i..];
+        // `${UNSET:-hunter}` in a replacement
+        // prints its default; `${PW}` alone
+        // is a locator.
+        if rest.starts_with("${")
+            && let Some((total, literal)) = shell_expansion_at(rest)
+        {
+            sed_flush_run(content, at, &mut run_start, i, &mut claimed, ranges);
+            if let Some((start, end)) = literal {
+                mask_printed_literal(&rest[start..end], at + i + start, ranges);
+                claimed = true;
+            }
+            i += total;
+            continue;
+        }
         let token_len = if rest.starts_with('&') {
             1
         } else if rest.starts_with('\\')
@@ -9238,6 +9456,106 @@ fn mask_sed_replacement(
     (claimed, false)
 }
 
+/// Whether a transliteration destination
+/// (`sed y/…/…/`, `tr SET1 SET2`) is an
+/// alphabet rather than a spelled secret: a
+/// range (`A-Z`), a character class
+/// (`[:upper:]`), escapes alone, one repeated
+/// character, or monotonic alphabet runs
+/// (case swaps, rot13). A destination that
+/// spells a word (`y/abc…/hunter2secret/`)
+/// is the printed secret.
+fn transliteration_alphabet(dst: &str) -> bool {
+    let trimmed = dst.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    // Ranges alone (`A-Z`, `a-zA-Z0-9`).
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 3 && bytes.len().is_multiple_of(3) {
+        let ranges_only = bytes.chunks(3).all(|chunk| {
+            chunk[1] == b'-' && chunk[0].is_ascii_alphanumeric() && chunk[2] >= chunk[0]
+        });
+        if ranges_only {
+            return true;
+        }
+    }
+    // Literal characters outside classes and
+    // escapes; a class or escape alone names
+    // a transformation, not a spelling.
+    let mut literal: Vec<char> = Vec::new();
+    let mut i = 0;
+    while i < trimmed.len() {
+        let rest = &trimmed[i..];
+        if rest.starts_with("[:") {
+            match rest.find(":]") {
+                Some(close) => {
+                    i += close + 2;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let c = rest.chars().next().unwrap_or(' ');
+        if c == '\\' {
+            i += 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        literal.push(c);
+        i += c.len_utf8();
+    }
+    let alnum: Vec<char> = literal
+        .iter()
+        .copied()
+        .filter(char::is_ascii_alphanumeric)
+        .collect();
+    if alnum.len() < 3 || alnum.iter().all(|c| *c == alnum[0]) {
+        return true;
+    }
+    if literal.len() != alnum.len() {
+        return false;
+    }
+    // Monotonic runs of at least three
+    // (`ABC…XYZ`, rot13's two runs): an
+    // alphabet in order, not a word.
+    let mut run = 1usize;
+    let mut step = 0i32;
+    for pair in alnum.windows(2) {
+        let diff = pair[1] as i32 - pair[0] as i32;
+        if diff == 1 || diff == -1 {
+            if step == 0 || diff == step {
+                step = diff;
+                run += 1;
+            } else {
+                if run < 3 {
+                    return false;
+                }
+                run = 2;
+                step = diff;
+            }
+        } else {
+            if run < 3 {
+                return false;
+            }
+            run = 1;
+            step = 0;
+        }
+    }
+    run >= 3
+}
+
+/// Mask a transliteration destination that
+/// spells the secret; an alphabet stays, so
+/// its input is the secret being transformed.
+/// Returns whether a literal was claimed.
+fn mask_transliteration_dst(content: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    if transliteration_alphabet(content) {
+        return false;
+    }
+    let (claimed, _) = mask_sed_replacement(content, at, ranges);
+    claimed
+}
+
 /// The end of a delimited sed part starting
 /// at `i` (just past the opening delimiter):
 /// `(content_end, after_closing_delimiter)`.
@@ -9261,13 +9579,15 @@ fn sed_delimited(script: &str, i: usize, delim: char) -> (usize, usize) {
 }
 
 /// Claim a sed script's printed literals:
-/// substitution replacements and `a`/`i`/`c`
-/// text. The pattern side names what to find
-/// and stays, as does a `y` transliteration
-/// alphabet. Returns whether a literal was
-/// claimed, and whether the script only
-/// prints a locator, so its input is a
-/// placeholder rather than the secret.
+/// substitution replacements, a `y`
+/// transliteration destination that spells
+/// a word, and `a`/`i`/`c` text. The pattern
+/// side names what to find and stays, as
+/// does a `y` alphabet. Returns whether a
+/// literal was claimed, and whether the
+/// script only prints a locator, so its
+/// input is a placeholder rather than the
+/// secret.
 #[allow(
     clippy::too_many_lines,
     reason = "single producer claim, splitting scatters it"
@@ -9346,6 +9666,13 @@ fn sed_script_ranges(script: &str, at: usize, ranges: &mut Vec<SensitiveRange>) 
         if i >= script.len() {
             break;
         }
+        // A block after an address
+        // (`1{s/…/…/}`, `/pat/{…}`): the
+        // commands inside claim as usual.
+        if bytes[i] == b'{' {
+            i += 1;
+            continue;
+        }
         let command = bytes[i] as char;
         i += 1;
         match command {
@@ -9359,35 +9686,75 @@ fn sed_script_ranges(script: &str, at: usize, ranges: &mut Vec<SensitiveRange>) 
                 };
                 let (_, after_pattern) = sed_delimited(script, i + delim.len_utf8(), delim);
                 let (replacement_end, after) = sed_delimited(script, after_pattern, delim);
-                if command == 's' && replacement_end > after_pattern {
-                    let (script_claimed, locator) = mask_sed_replacement(
-                        &script[after_pattern..replacement_end],
-                        at + after_pattern,
-                        ranges,
-                    );
-                    claimed |= script_claimed;
-                    placeholder_input |= locator;
+                let flags_end = {
+                    let mut end = after;
+                    while end < script.len() && bytes[end].is_ascii_alphanumeric() {
+                        end += 1;
+                    }
+                    end
+                };
+                if replacement_end > after_pattern {
+                    let replacement = &script[after_pattern..replacement_end];
+                    if command == 'y' {
+                        // The destination spells
+                        // what prints; an alphabet
+                        // destination is a
+                        // transformation of the
+                        // input secret and stays.
+                        claimed |=
+                            mask_transliteration_dst(replacement, at + after_pattern, ranges);
+                    } else if script[after..flags_end].contains('e') {
+                        // `s/…/echo …/e` executes
+                        // the replacement; its
+                        // producer literal masks.
+                        let before = ranges.len();
+                        stdin_producer_ranges(replacement, at + after_pattern, ranges);
+                        if ranges.len() == before {
+                            let (script_claimed, locator) =
+                                mask_sed_replacement(replacement, at + after_pattern, ranges);
+                            claimed |= script_claimed;
+                            placeholder_input |= locator;
+                        } else {
+                            claimed = true;
+                        }
+                    } else {
+                        let (script_claimed, locator) =
+                            mask_sed_replacement(replacement, at + after_pattern, ranges);
+                        claimed |= script_claimed;
+                        placeholder_input |= locator;
+                    }
                 }
-                i = after;
-                while i < script.len() && bytes[i].is_ascii_alphanumeric() {
-                    i += 1;
-                }
+                i = flags_end;
             }
             'a' | 'i' | 'c' => {
-                let line_end = script[i..]
-                    .find('\n')
-                    .map_or(script.len(), |line_end| i + line_end);
-                let text = &script[i..line_end];
-                let text = text.strip_prefix('\\').unwrap_or(text);
-                let lead = text.len() - text.trim_start().len();
-                let before = ranges.len();
-                mask_printed_literal(
-                    &text[lead..],
-                    at + i + (script[i..line_end].len() - text.len()) + lead,
-                    ranges,
-                );
-                claimed |= ranges.len() > before;
-                i = line_end;
+                // Text on the same line
+                // (`1a hunter`), after a
+                // backslash newline (`1a\`
+                // then the text), and over
+                // backslash-continued lines.
+                let mut pos = i;
+                loop {
+                    let line_end = script[pos..]
+                        .find('\n')
+                        .map_or(script.len(), |line_end| pos + line_end);
+                    let raw = &script[pos..line_end];
+                    let continued = raw.ends_with('\\') && line_end < script.len();
+                    let (text, offset) = match raw.strip_prefix('\\') {
+                        Some(stripped) => (stripped, 1),
+                        None => (raw, 0),
+                    };
+                    let text = text.strip_suffix('\\').unwrap_or(text);
+                    let lead = text.len() - text.trim_start().len();
+                    let before = ranges.len();
+                    mask_printed_literal(&text[lead..], at + pos + offset + lead, ranges);
+                    claimed |= ranges.len() > before;
+                    pos = line_end;
+                    if !continued {
+                        break;
+                    }
+                    pos = line_end + 1;
+                }
+                i = pos;
             }
             'e' => {
                 // GNU sed `e` executes the rest
@@ -9491,11 +9858,175 @@ fn sed_producer_ranges(
     (claimed, placeholder_input && !claimed)
 }
 
-/// A heredoc opener on the segment's first
-/// line, outside quotes: `(opener, delimiter)`.
-fn heredoc_opener(segment: &str) -> Option<(usize, String)> {
+/// A `tr` producer: SET2 spells what prints
+/// when it is a word rather than an alphabet
+/// (`tr abc… hunter2secret`); a delete or
+/// squeeze prints its input, so nothing here
+/// claims and the input literal masks.
+/// Returns whether SET2 was claimed, so its
+/// input is a placeholder.
+fn tr_producer_ranges(
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    let args = shell_arg_spans(rest, base);
+    let mut sets: Vec<(usize, usize)> = Vec::new();
+    let mut delete = false;
+    let mut i = 0;
+    while i < args.len() {
+        let arg = dequote_word(arg_text(segment, at, args[i]));
+        if arg == "--" {
+            sets.extend(&args[i + 1..]);
+            break;
+        }
+        if arg.starts_with('-') && arg.len() > 1 && sets.is_empty() {
+            if arg == "--delete" || (!arg.starts_with("--") && arg[1..].contains('d')) {
+                delete = true;
+            }
+            i += 1;
+            continue;
+        }
+        sets.push(args[i]);
+        i += 1;
+    }
+    if delete || sets.len() < 2 {
+        return false;
+    }
+    let inner = arg_inner_range(segment, at, sets[1], 0);
+    mask_transliteration_dst(&segment[inner.0 - at..inner.1 - at], inner.0, ranges)
+}
+
+/// Small literal producers whose argument
+/// is what prints: `date +format` literal
+/// runs, a bare `basename` name, a relative
+/// `dirname` head, and `expr`'s printed
+/// operand. A path, a date spec, and a
+/// length/index operand name where the
+/// secret lives or measure it, and stay.
+/// Returns whether the command was one of
+/// these, claimed or not.
+fn small_producer_ranges(
+    cmd: &str,
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    if !matches!(cmd, "date" | "basename" | "dirname" | "expr") {
+        return false;
+    }
+    let args = shell_arg_spans(rest, base);
+    let words: Vec<String> = args
+        .iter()
+        .map(|span| dequote_word(arg_text(segment, at, *span)))
+        .collect();
+    match cmd {
+        "date" => {
+            for (span, word) in args.iter().zip(&words) {
+                if let Some(format) = word.strip_prefix('+') {
+                    let inner = arg_inner_range(segment, at, *span, 0);
+                    let text = &segment[inner.0 - at..inner.1 - at];
+                    let format_at = inner.0 + (text.len() - format.len());
+                    // Literal runs between `%`
+                    // specs print as-is.
+                    let mut run_start: Option<usize> = None;
+                    let mut i = 0;
+                    while i < format.len() {
+                        let c = format[i..].chars().next().unwrap_or(' ');
+                        if c == '%' {
+                            if let Some(start) = run_start.take()
+                                && format[start..i]
+                                    .chars()
+                                    .filter(char::is_ascii_alphanumeric)
+                                    .count()
+                                    >= 3
+                            {
+                                ranges.push(SensitiveRange {
+                                    start: format_at + start,
+                                    end: format_at + i,
+                                });
+                            }
+                            i += 1 + format[i + 1..].chars().next().map_or(0, char::len_utf8);
+                            continue;
+                        }
+                        if run_start.is_none() {
+                            run_start = Some(i);
+                        }
+                        i += c.len_utf8();
+                    }
+                    if let Some(start) = run_start
+                        && format[start..]
+                            .chars()
+                            .filter(char::is_ascii_alphanumeric)
+                            .count()
+                            >= 3
+                    {
+                        ranges.push(SensitiveRange {
+                            start: format_at + start,
+                            end: format_at + format.len(),
+                        });
+                    }
+                }
+            }
+        }
+        "basename" | "dirname" => {
+            let positional = words
+                .iter()
+                .position(|word| !word.starts_with('-') || word == "-");
+            if let Some(index) = positional {
+                let word = &words[index];
+                if !word.starts_with(['$', '<', '*', '`']) {
+                    let inner = arg_inner_range(segment, at, args[index], 0);
+                    if cmd == "basename" && !word.contains('/') {
+                        mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                    } else if cmd == "dirname"
+                        && !word.starts_with(['/', '.'])
+                        && let Some(slash) = word.rfind('/')
+                        && slash > 0
+                    {
+                        ranges.push(SensitiveRange {
+                            start: inner.0,
+                            end: inner.0 + slash,
+                        });
+                    }
+                }
+            }
+        }
+        _ => {
+            // `expr`: a lone operand, a
+            // `substr`/`match` subject prints;
+            // `length`/`index` only measure.
+            let subject = match words.first().map(String::as_str) {
+                Some("substr" | "match") => Some(1),
+                Some("length" | "index") => None,
+                _ if words.len() == 1 => Some(0),
+                _ => None,
+            };
+            if let Some(index) = subject
+                && let Some(word) = words.get(index)
+                && !word.starts_with(['$', '<', '*', '`', '-'])
+            {
+                let inner = arg_inner_range(segment, at, args[index], 0);
+                mask_printed_literal(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            }
+        }
+    }
+    true
+}
+
+/// Every heredoc opener on the segment's
+/// first line, outside quotes, in order:
+/// `(opener, delimiter)` pairs. A command
+/// line can open several (`cat <<EOF; cat
+/// <<END`); their bodies follow in order.
+fn heredoc_openers(segment: &str) -> Vec<(usize, String)> {
     let line = &segment[..segment.find('\n').unwrap_or(segment.len())];
     let bytes = line.as_bytes();
+    let mut openers = Vec::new();
     let mut quote: Option<u8> = None;
     let mut i = 0;
     while i < bytes.len() {
@@ -9517,7 +10048,7 @@ fn heredoc_opener(segment: &str) -> Option<(usize, String)> {
                     && !line[..i].contains("$((") =>
                 {
                     if let Some(delimiter) = heredoc_delimiter(line, i) {
-                        return Some((i, delimiter));
+                        openers.push((i, delimiter));
                     }
                 }
                 _ => {}
@@ -9525,20 +10056,26 @@ fn heredoc_opener(segment: &str) -> Option<(usize, String)> {
         }
         i += 1;
     }
-    None
+    openers
 }
 
-/// A heredoc opener anywhere on the line,
-/// quotes included, for extending a value
-/// over its body when the heredoc sits
-/// inside quoted code (`sh -c 'cat <<EOF'`).
-fn heredoc_opener_anywhere(segment: &str) -> Option<(usize, String)> {
+/// A heredoc opener on the segment's first
+/// line, outside quotes: `(opener, delimiter)`.
+fn heredoc_opener(segment: &str) -> Option<(usize, String)> {
+    heredoc_openers(segment).into_iter().next()
+}
+
+/// Every heredoc opener anywhere on the
+/// line, quotes included.
+fn heredoc_openers_anywhere(segment: &str) -> Vec<(usize, String)> {
     let line = &segment[..segment.find('\n').unwrap_or(segment.len())];
-    line.match_indices("<<").find_map(|(at, _)| {
-        (!line[at..].starts_with("<<<") && !line[at..].starts_with("<<="))
-            .then(|| heredoc_delimiter(line, at).map(|delimiter| (at, delimiter)))
-            .flatten()
-    })
+    line.match_indices("<<")
+        .filter_map(|(at, _)| {
+            (!line[at..].starts_with("<<<") && !line[at..].starts_with("<<="))
+                .then(|| heredoc_delimiter(line, at).map(|delimiter| (at, delimiter)))
+                .flatten()
+        })
+        .collect()
 }
 
 /// Whether a line ends a heredoc body.
@@ -9596,6 +10133,144 @@ fn heredoc_extension_end(text: &str, from: usize, delimiter: &str) -> Option<usi
     None
 }
 
+/// Every heredoc opened on the segment's
+/// first line, with bodies in opener order:
+/// `(opener, delimiter, body_start,
+/// body_end, after_delimiter_line)`.
+fn find_heredocs(segment: &str) -> Vec<(usize, String, usize, usize, usize)> {
+    let openers = heredoc_openers(segment);
+    let Some(first_line_end) = segment.find('\n') else {
+        return Vec::new();
+    };
+    let mut heredocs = Vec::new();
+    let mut cursor = first_line_end + 1;
+    for (opener, delimiter) in openers {
+        if cursor >= segment.len() {
+            break;
+        }
+        let body_start = cursor;
+        let mut at = body_start;
+        let mut found = None;
+        while at < segment.len() {
+            let line_end = segment[at..]
+                .find('\n')
+                .map_or(segment.len(), |line_end| at + line_end);
+            if heredoc_delimiter_line(&segment[at..line_end], &delimiter) {
+                found = Some((body_start, at, line_end));
+                cursor = line_end + 1;
+                break;
+            }
+            at = line_end + 1;
+        }
+        if let Some((body_start, body_end, after_end)) = found {
+            heredocs.push((opener, delimiter, body_start, body_end, after_end));
+        } else {
+            if body_start < segment.len() {
+                heredocs.push((opener, delimiter, body_start, segment.len(), segment.len()));
+            }
+            break;
+        }
+    }
+    heredocs
+}
+
+/// Whether a line after a heredoc delimiter
+/// continues the same command with another
+/// heredoc (`cat <<END` after `EOF`), rather
+/// than starting the next config entry
+/// (`build_command: cat <<END`): it opens a
+/// heredoc and its first word is a producer
+/// or prefix command.
+fn heredoc_continuation_line(line: &str) -> Vec<String> {
+    let trimmed = line.trim_start_matches([' ', '\t', ';', '&', '|']);
+    let first = trimmed
+        .split(|c: char| c.is_whitespace() || matches!(c, ';' | '|' | '&' | '<' | '>'))
+        .next()
+        .unwrap_or("");
+    let name = dequote_word(first.rsplit(['/', '\\']).next().unwrap_or(first));
+    let name = name.strip_suffix(".exe").unwrap_or(&name);
+    let producer = producer_word(name)
+        || matches!(
+            name,
+            "cat"
+                | "head"
+                | "tail"
+                | "tee"
+                | "tac"
+                | "rev"
+                | "base64"
+                | "base32"
+                | "xxd"
+                | "od"
+                | "strings"
+                | "cut"
+                | "fold"
+                | "dd"
+                | "command"
+                | "exec"
+                | "env"
+                | "sudo"
+                | "busybox"
+                | "timeout"
+                | "xargs"
+                | "setsid"
+                | "flock"
+                | "chpasswd"
+                | "newusers"
+        );
+    if !producer {
+        return Vec::new();
+    }
+    heredoc_openers(line)
+        .into_iter()
+        .map(|(_, delimiter)| delimiter)
+        .collect()
+}
+
+/// The delimiters opened on a value's line,
+/// outside quotes if any, else anywhere
+/// (inside quoted code).
+fn heredoc_delimiters(line: &str) -> Vec<String> {
+    let openers = heredoc_openers(line);
+    let openers = if openers.is_empty() {
+        heredoc_openers_anywhere(line)
+    } else {
+        openers
+    };
+    openers
+        .into_iter()
+        .map(|(_, delimiter)| delimiter)
+        .collect()
+}
+
+/// The end of a heredoc value in `text`:
+/// through every body opened on the value's
+/// line (`delimiters`, in order), then any
+/// following command lines that open more
+/// heredocs, so a second body is claimed
+/// with the first instead of leaking.
+fn heredoc_extension_end_multi(text: &str, from: usize, delimiters: &[String]) -> Option<usize> {
+    let mut end = from;
+    for delimiter in delimiters {
+        end = heredoc_extension_end(text, end, delimiter)?;
+    }
+    loop {
+        let rest = &text[end..];
+        let rest = rest.strip_prefix('\n').unwrap_or(rest);
+        let line_end = rest.find('\n').unwrap_or(rest.len());
+        let line = &rest[..line_end];
+        let more = heredoc_continuation_line(line);
+        if more.is_empty() {
+            return Some(end);
+        }
+        let mut next = text.len() - rest.len() + line_end;
+        for delimiter in &more {
+            next = heredoc_extension_end(text, next, delimiter)?;
+        }
+        end = next;
+    }
+}
+
 /// Mask a heredoc body fed as data: each
 /// line prints, except a variable locator
 /// and a non-secret assignment label.
@@ -9627,36 +10302,12 @@ enum HeredocBody {
     Ignored,
 }
 
-/// A heredoc producer segment: the body is
-/// the data the command prints (`cat
-/// <<EOF`), the code it runs (`python3
-/// <<'PY'`, `sh <<'EOS'`, `sed -f - <<'SED'`),
-/// or stdin it transforms (`sed 's/…/…/'
-/// <<EOF`). Returns whether the heredoc was
-/// claimed; an unknown command's body is
-/// left to the ordinary producer claim.
-#[allow(
-    clippy::too_many_lines,
-    reason = "single producer claim, splitting scatters it"
-)]
-fn heredoc_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
-    let Some((opener, _delimiter, body_start, body_end, after_end)) = find_heredoc(segment) else {
-        return false;
-    };
-    let first_line_end = segment.find('\n').unwrap_or(segment.len());
-    let first_line = &segment[..first_line_end];
-    let piece = producer_pieces(first_line)
-        .into_iter()
-        .find(|(start, end)| *start <= opener && opener < *end)
-        .unwrap_or((0, first_line_end));
-    let (cmd, piece_segment, piece_at, rest, base) =
-        producer_command(&first_line[piece.0..piece.1], at + piece.0);
-    let args: Vec<String> = shell_arg_spans(rest, base)
-        .into_iter()
-        .map(|span| dequote_word(arg_text(piece_segment, piece_at, span)))
-        .collect();
+/// How a command claims its heredoc body,
+/// or `None` for an unknown command whose
+/// body is left to the ordinary claim.
+fn heredoc_body_mode(cmd: &str, args: &[String]) -> Option<HeredocBody> {
     let script_arg = args.iter().any(|arg| !arg.starts_with('-') && arg != "-");
-    let body_mode = match cmd.as_str() {
+    Some(match cmd {
         "echo" | "printf" | "yes" => HeredocBody::Ignored,
         "cat" | "head" | "tail" | "tee" | "tac" | "rev" | "base64" | "base32" | "xxd" | "od"
         | "strings" | "tr" | "cut" | "fold" | "dd" => HeredocBody::Data,
@@ -9671,7 +10322,7 @@ fn heredoc_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveR
                 HeredocBody::Data
             }
         }
-        _ => match producer_kind(&cmd) {
+        _ => match producer_kind(cmd) {
             Some((ProducerKind::Shell, _)) => {
                 let code_flag = args.iter().any(|arg| {
                     arg.starts_with('-') && !arg.starts_with("--") && arg[1..].contains('c')
@@ -9726,45 +10377,132 @@ fn heredoc_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveR
                 }
             }
             Some((ProducerKind::Cmd | ProducerKind::Eval, _)) => HeredocBody::Data,
-            None => return false,
+            None => return None,
         },
-    };
+    })
+}
+
+/// Whether a piece claims a printed literal
+/// of its own (a sed replacement, a `tr`
+/// destination, an interpreter print), so
+/// data piped into it is placeholder input
+/// rather than the secret. A redaction or a
+/// locator replacement claims the same way.
+fn piece_claims_literal(first_line: &str, at: usize, piece: (usize, usize)) -> bool {
+    let text = &first_line[piece.0..piece.1];
+    let (cmd, piece_segment, piece_at, rest, base) = producer_command(text, at + piece.0);
+    if matches!(cmd.as_str(), "sed" | "gsed") {
+        let mut dry = Vec::new();
+        let (claimed, placeholder) =
+            sed_producer_ranges(piece_segment, piece_at, rest, base, &mut dry);
+        return claimed || placeholder;
+    }
+    if cmd == "tr" {
+        let mut dry = Vec::new();
+        return tr_producer_ranges(piece_segment, piece_at, rest, base, &mut dry);
+    }
+    let mut dry = Vec::new();
+    stdin_producer_ranges_claimed(text, at + piece.0, &mut dry);
+    !dry.is_empty()
+}
+
+/// A heredoc producer segment: each body is
+/// the data its command prints (`cat
+/// <<EOF`), the code it runs (`python3
+/// <<'PY'`, `sh <<'EOS'`, `sed -f - <<'SED'`),
+/// or stdin it transforms (`sed 's/…/…/'
+/// <<EOF`). A command line opening several
+/// heredocs claims every body in order, and
+/// commands after the last delimiter claim
+/// as usual. Returns whether any heredoc
+/// was claimed; an unknown command's body
+/// is left to the ordinary producer claim.
+fn heredoc_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) -> bool {
+    let heredocs = find_heredocs(segment);
+    if heredocs.is_empty() {
+        return false;
+    }
+    let first_line_end = segment.find('\n').unwrap_or(segment.len());
+    let first_line = &segment[..first_line_end];
+    let pieces = producer_pieces(first_line);
+    // Resolve each body first: if every
+    // command is unknown, the ordinary
+    // claim still owns the segment.
+    let mut claims: Vec<(usize, HeredocBody, String, usize, usize, usize)> = Vec::new();
+    for (index, (opener, _, body_start, body_end, _)) in heredocs.iter().enumerate() {
+        let piece_index = pieces
+            .iter()
+            .position(|(start, end)| *start <= *opener && *opener < *end)
+            .unwrap_or(0);
+        let piece = pieces
+            .get(piece_index)
+            .copied()
+            .unwrap_or((0, first_line_end));
+        let (cmd, piece_segment, piece_at, rest, base) =
+            producer_command(&first_line[piece.0..piece.1], at + piece.0);
+        let args: Vec<String> = shell_arg_spans(rest, base)
+            .into_iter()
+            .map(|span| dequote_word(arg_text(piece_segment, piece_at, span)))
+            .collect();
+        if let Some(mode) = heredoc_body_mode(&cmd, &args) {
+            claims.push((index, mode, cmd, piece_index, *body_start, *body_end));
+        }
+    }
+    if claims.is_empty() {
+        return false;
+    }
     // The command line itself still claims
     // its own literals (a sed replacement, an
     // echo argument in another piece).
     stdin_producer_ranges_claimed(first_line, at, ranges);
-    // A sed script claiming its replacement
-    // (or printing only a locator) makes the
-    // body placeholder input, not the secret.
-    let sed_placeholder =
-        matches!(cmd.as_str(), "sed" | "gsed") && body_mode == HeredocBody::Data && {
-            let (claimed, placeholder) =
-                sed_producer_ranges(piece_segment, piece_at, rest, base, ranges);
-            claimed || placeholder
+    for (_, mode, cmd, piece_index, body_start, body_end) in &claims {
+        let body = &segment[*body_start..*body_end];
+        // A transform claiming its own literal
+        // (this piece, or one piped from it)
+        // makes the body placeholder input,
+        // not the secret: `cat <<EOF | sed
+        // 's/x/…/'`, `tr abc… hunter… <<EOF`.
+        let placeholder = *mode == HeredocBody::Data && {
+            let mut index = *piece_index;
+            loop {
+                let piece = pieces.get(index).copied().unwrap_or((0, first_line_end));
+                if piece_claims_literal(first_line, at, piece) {
+                    break true;
+                }
+                let Some(next) = pieces.get(index + 1) else {
+                    break false;
+                };
+                let separator = &first_line[piece.1..next.0];
+                if !separator.contains('|') || separator.contains("||") {
+                    break false;
+                }
+                index += 1;
+            }
         };
-    let body = &segment[body_start..body_end];
-    match body_mode {
-        HeredocBody::Ignored => {}
-        HeredocBody::Data if sed_placeholder => {}
-        HeredocBody::Data => mask_heredoc_body(body, at + body_start, ranges),
-        HeredocBody::ShellCode => stdin_producer_ranges(body, at + body_start, ranges),
-        HeredocBody::JqCode => scan_jq_program(body, at + body_start, ranges),
-        HeredocBody::SedCode => {
-            sed_script_ranges(body, at + body_start, ranges);
-        }
-        HeredocBody::Code => {
-            if let Some((kind, lang)) = producer_kind(&cmd) {
-                scan_interpreter_code(
-                    body,
-                    at + body_start,
-                    kind,
-                    &lang,
-                    CodeMode::Program,
-                    ranges,
-                );
+        match mode {
+            HeredocBody::Ignored => {}
+            HeredocBody::Data if placeholder => {}
+            HeredocBody::Data => mask_heredoc_body(body, at + body_start, ranges),
+            HeredocBody::ShellCode => stdin_producer_ranges(body, at + body_start, ranges),
+            HeredocBody::JqCode => scan_jq_program(body, at + body_start, ranges),
+            HeredocBody::SedCode => {
+                sed_script_ranges(body, at + body_start, ranges);
+            }
+            HeredocBody::Code => {
+                if let Some((kind, lang)) = producer_kind(cmd) {
+                    scan_interpreter_code(
+                        body,
+                        at + body_start,
+                        kind,
+                        &lang,
+                        CodeMode::Program,
+                        ranges,
+                    );
+                }
             }
         }
     }
+    let after_end = heredocs.last().map_or(segment.len(), |heredoc| heredoc.4);
     if after_end < segment.len() {
         let rest = &segment[after_end..];
         let rest = rest.strip_prefix('\n').unwrap_or(rest);
@@ -9971,6 +10709,101 @@ fn mask_glued_continuation(
     }
 }
 
+/// A producer nested inside another command:
+/// `find . -exec echo … \;`, `su user -c
+/// 'echo …'`, `runuser -u user -- echo …`,
+/// `flock lock -c 'echo …'`. The nested
+/// command claims as usual. Returns whether
+/// the command was one of these.
+fn nested_command_ranges(
+    cmd: &str,
+    segment: &str,
+    at: usize,
+    rest: &str,
+    base: usize,
+    ranges: &mut Vec<SensitiveRange>,
+) -> bool {
+    if cmd == "find" {
+        let args = shell_arg_spans(rest, base);
+        let mut i = 0;
+        while i < args.len() {
+            let arg = dequote_word(arg_text(segment, at, args[i]));
+            if matches!(arg.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir") {
+                let start = i + 1;
+                let mut end = start;
+                while end < args.len() {
+                    let word = arg_text(segment, at, args[end]);
+                    if matches!(word, ";" | "\\;" | "+") {
+                        break;
+                    }
+                    end += 1;
+                }
+                if end > start {
+                    let span = (args[start].0, args[end - 1].1);
+                    stdin_producer_ranges(&segment[span.0 - at..span.1 - at], span.0, ranges);
+                }
+                i = end;
+            }
+            i += 1;
+        }
+        return true;
+    }
+    if matches!(cmd, "su" | "runuser") || segment.trim_start().starts_with("flock") {
+        let args = shell_arg_spans(rest, base);
+        // `flock lock -c 'echo …'` leaves `-c`
+        // as the command word itself.
+        if cmd == "-c"
+            && let Some(code) = args.first()
+        {
+            let inner = arg_inner_range(segment, at, *code, 0);
+            stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+            return true;
+        }
+        // A `-c` code argument is shell code.
+        for (index, span) in args.iter().enumerate() {
+            let arg = dequote_word(arg_text(segment, at, *span));
+            if matches!(arg.as_str(), "-c" | "--command")
+                && let Some(code) = args.get(index + 1)
+            {
+                let inner = arg_inner_range(segment, at, *code, 0);
+                stdin_producer_ranges(&segment[inner.0 - at..inner.1 - at], inner.0, ranges);
+                return true;
+            }
+        }
+        if cmd == "runuser" {
+            // `runuser -u user -- echo …`: the
+            // command after the flags and user.
+            let mut i = 0;
+            while i < args.len() {
+                let arg = dequote_word(arg_text(segment, at, args[i]));
+                if arg == "--" {
+                    i += 1;
+                    break;
+                }
+                if matches!(
+                    arg.as_str(),
+                    "-u" | "--user" | "-g" | "--group" | "-G" | "-s" | "--shell"
+                ) {
+                    i += 2;
+                    continue;
+                }
+                if arg.starts_with('-') {
+                    i += 1;
+                    continue;
+                }
+                break;
+            }
+            if i < args.len() {
+                let start = args[i].0;
+                stdin_producer_ranges(&segment[start - at..], start, ranges);
+            }
+            return true;
+        }
+        return matches!(cmd, "su" | "runuser");
+    }
+    false
+}
+
 fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<SensitiveRange>) {
     // A nested substitution prints its own literal
     // (`echo $(echo …)`, `cat <(printf …)`).
@@ -9995,7 +10828,7 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
     let pieces = producer_pieces(segment);
     if pieces.len() > 1 {
         let mut env: Vec<(String, (usize, usize))> = Vec::new();
-        for (start, end) in pieces {
+        for (index, (start, end)) in pieces.iter().copied().enumerate() {
             let piece = &segment[start..end];
             for (name, span) in &env {
                 if env_referenced(piece, name) {
@@ -10038,6 +10871,24 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
                     continue;
                 }
             }
+            // A literal piped into a piece that
+            // prints its own literal is
+            // placeholder input, not the secret
+            // (`echo abc… | tr abc… hunter…`,
+            // `echo x | sed 's/x/…/'`). A
+            // redaction or locator piece claims
+            // nothing, so the input still masks.
+            if matches!(cmd.as_str(), "echo" | "printf" | "yes" | "cat")
+                && let Some(next) = pieces.get(index + 1)
+            {
+                let separator = &segment[end..next.0];
+                if separator.contains('|')
+                    && !separator.contains("||")
+                    && piece_claims_literal(segment, at, *next)
+                {
+                    continue;
+                }
+            }
             stdin_producer_ranges(piece, at + start, ranges);
         }
         return;
@@ -10045,6 +10896,9 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
     let (cmd, segment, at, rest, base) = producer_command(segment, at);
     if producer_word(&cmd) {
         prefix_assignment_ranges(segment, at, base, rest, ranges);
+    }
+    if nested_command_ranges(&cmd, segment, at, rest, base, ranges) {
+        return;
     }
     if matches!(cmd.as_str(), "echo" | "printf" | "yes") {
         producer_arg_ranges(&cmd, segment, at, rest, base, ranges);
@@ -10058,13 +10912,18 @@ fn stdin_producer_ranges_claimed(segment: &str, at: usize, ranges: &mut Vec<Sens
     // feeding it is the placeholder input, not
     // the secret. A redaction script claims
     // nothing, so its herestring input (the
-    // secret being redacted) still masks.
+    // secret being redacted) still masks. A
+    // `tr` destination that spells a word is
+    // the same shape.
     let (sed_claimed, sed_placeholder) = if matches!(cmd.as_str(), "sed" | "gsed") {
         sed_producer_ranges(segment, at, rest, base, ranges)
+    } else if cmd == "tr" {
+        (tr_producer_ranges(segment, at, rest, base, ranges), false)
     } else {
         (false, false)
     };
     let sed_claimed = sed_claimed || sed_placeholder;
+    small_producer_ranges(&cmd, segment, at, rest, base, ranges);
     // `cat <<< …`, `base64 -d <<< …`, `rev
     // <<< …`: the herestring literal is what
     // reaches the consumer, decoded or not.
@@ -10170,7 +11029,14 @@ fn producer_arg_ranges(
             // A subshell/group closer or separator
             // glued to the literal is syntax
             // (`(echo …)`), not part of the secret.
-            let trimmed = raw.trim_end_matches([')', '}', ';']);
+            // An expansion's own closer
+            // (`${UNSET:-…}`) is not.
+            let trimmed = raw.trim_end_matches([')', ';']);
+            let trimmed = if trimmed.contains("${") {
+                trimmed
+            } else {
+                trimmed.trim_end_matches('}')
+            };
             (start, start + trimmed.len())
         };
         if value_end < value_start {
@@ -10206,7 +11072,13 @@ fn producer_arg_ranges(
             }
         }
         first = false;
-        if !value.is_empty() && !value.starts_with(['$', '<', '*', '`']) {
+        if value.starts_with('$') {
+            // A variable is a locator, but its
+            // default literal and glued
+            // fragments print (`echo
+            // ${UNSET:-hunter}`, `$VAULT-suffix`).
+            shell_expansion_ranges(value, value_start, ranges);
+        } else if !value.is_empty() && !value.starts_with(['<', '*', '`']) {
             ranges.push(SensitiveRange {
                 start: value_start,
                 end: value_end,
@@ -10282,7 +11154,7 @@ fn producer_kind(cmd: &str) -> Option<(ProducerKind, String)> {
         "cmd" => ProducerKind::Cmd,
         "eval" => ProducerKind::Eval,
         "awk" | "gawk" | "mawk" | "nawk" => ProducerKind::Awk,
-        "jq" => ProducerKind::Jq,
+        "jq" | "yq" => ProducerKind::Jq,
         "osascript" => ProducerKind::Osascript,
         "python" | "pythonw" | "pypy" | "micropython" | "cpython" | "ipython" | "perl" | "raku"
         | "ruby" | "node" | "nodejs" | "deno" | "bun" | "ts-node" | "tsx" | "php" | "lua"
@@ -10296,8 +11168,23 @@ fn producer_kind(cmd: &str) -> Option<(ProducerKind, String)> {
 /// literal the producer claim masks: `echo`
 /// and friends, or any interpreter.
 fn producer_word(cmd: &str) -> bool {
-    matches!(cmd, "echo" | "printf" | "yes" | "cat" | "sed" | "gsed")
-        || producer_kind(cmd).is_some()
+    matches!(
+        cmd,
+        "echo"
+            | "printf"
+            | "yes"
+            | "cat"
+            | "sed"
+            | "gsed"
+            | "tr"
+            | "date"
+            | "basename"
+            | "dirname"
+            | "expr"
+            | "find"
+            | "su"
+            | "runuser"
+    ) || producer_kind(cmd).is_some()
 }
 
 /// A shell word with its quoting removed
@@ -10360,7 +11247,9 @@ fn shell_token_spans(text: &str, offset: usize) -> Vec<(usize, usize)> {
             }
             i += 1;
         }
-        tokens.push((offset + start, offset + i));
+        // A trailing escape overshoots the
+        // end by one; the token ends there.
+        tokens.push((offset + start, offset + i.min(bytes.len())));
     }
     tokens
 }
@@ -10377,7 +11266,9 @@ fn shell_arg_spans(rest: &str, base: usize) -> Vec<(usize, usize)> {
 }
 
 fn arg_text(segment: &str, at: usize, span: (usize, usize)) -> &str {
-    &segment[span.0 - at..span.1 - at]
+    let start = (span.0 - at).min(segment.len());
+    let end = (span.1 - at).min(segment.len()).max(start);
+    &segment[start..end]
 }
 
 /// The inner range of an argument after a
@@ -10900,7 +11791,7 @@ fn jq_producer_ranges(
     segment: &str,
     at: usize,
     args: &[(usize, usize)],
-    _lang: &str,
+    lang: &str,
     ranges: &mut Vec<SensitiveRange>,
 ) -> bool {
     let mut claimed = false;
@@ -10928,7 +11819,13 @@ fn jq_producer_ranges(
         if matches!(arg, "--args" | "--jsonargs") {
             break;
         }
-        if matches!(arg, "-L" | "--indent") {
+        if matches!(arg, "-L" | "--indent")
+            || (lang == "yq"
+                && matches!(
+                    arg,
+                    "-o" | "-p" | "--output-format" | "--input-format" | "--indent"
+                ))
+        {
             i += 2;
             continue;
         }
@@ -11115,6 +12012,10 @@ fn code_flag_pos(arg: &str, code_flags: &[char], value_flags: &[char]) -> (Optio
     (None, false)
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
 fn code_producer_ranges(
     kind: ProducerKind,
     segment: &str,
@@ -11128,9 +12029,20 @@ fn code_producer_ranges(
     let mut claimed = false;
     let mut codes: Vec<(usize, usize)> = Vec::new();
     let mut rest_from = args.len();
+    // Perl/Ruby `-p` prints `$_` after each
+    // iteration (`perl -pe '$_="…"'`).
+    let mut implicit_print = false;
     let mut i = 0;
     while i < args.len() {
         let arg = arg_text(segment, at, args[i]);
+        if matches!(lang, "perl" | "ruby")
+            && arg.starts_with('-')
+            && !arg.starts_with("--")
+            && arg[1..].chars().all(|c| c.is_ascii_alphabetic())
+            && arg[1..].contains('p')
+        {
+            implicit_print = true;
+        }
         if matches!(lang, "deno" | "bun") && arg == "eval" {
             if let Some(code) = args.get(i + 1) {
                 codes.push(scan_arg(segment, at, *code, 0, kind, lang, Program, ranges));
@@ -11217,6 +12129,9 @@ fn code_producer_ranges(
     if claimed {
         for inner in &codes {
             let text = &segment[inner.0 - at..inner.1 - at];
+            if implicit_print {
+                implicit_print_ranges(text, inner.0, ranges);
+            }
             let rest = &args[rest_from.min(args.len())..];
             mask_argv_literals(segment, at, text, rest, lang, ranges);
         }
@@ -12596,6 +13511,311 @@ fn char_code_ranges(
     }
 }
 
+/// The end of a delimited code part starting
+/// at `i` (just past the opening delimiter):
+/// `(content_end, after_closing_delimiter)`,
+/// nesting paired delimiters.
+fn code_delimited(code: &str, i: usize, open: char, close: char) -> (usize, usize) {
+    let mut depth = 1usize;
+    let mut j = i;
+    while j < code.len() {
+        let c = code[j..].chars().next().unwrap_or(' ');
+        if c == '\\' {
+            j += 1 + code[j + 1..].chars().next().map_or(0, char::len_utf8);
+            continue;
+        }
+        if open != close && c == open {
+            depth += 1;
+        } else if c == close {
+            depth -= 1;
+            if depth == 0 {
+                return (j, j + close.len_utf8());
+            }
+        }
+        j += c.len_utf8();
+    }
+    (code.len(), code.len())
+}
+
+/// Argument spans of a call whose `(` is at
+/// `open`, and the offset after its `)`.
+fn code_call_args(code: &str, open: usize) -> Option<(Vec<(usize, usize)>, usize)> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut arg_start = open + 1;
+    let mut i = open;
+    while i < code.len() {
+        if let Some((_, _, after)) = code_string_at(code, i) {
+            i = after.max(i + 1);
+            continue;
+        }
+        let c = code[i..].chars().next().unwrap_or(' ');
+        // A regex literal may carry commas and
+        // parens of its own (`replace(/a,b/, …)`).
+        if c == '/'
+            && code[..i]
+                .trim_end()
+                .chars()
+                .next_back()
+                .is_some_and(|prev| {
+                    matches!(
+                        prev,
+                        '(' | ',' | '=' | ':' | '[' | '!' | '&' | '|' | '?' | ';' | '{'
+                    )
+                })
+        {
+            let (_, after) = code_delimited(code, i + 1, '/', '/');
+            i = after;
+            continue;
+        }
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    args.push((arg_start, i));
+                    return Some((args, i + 1));
+                }
+            }
+            ',' if depth == 1 => {
+                args.push((arg_start, i));
+                arg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += c.len_utf8();
+    }
+    None
+}
+
+/// Mask the string literals in a substitution
+/// replacement argument; a redaction (`***`)
+/// and a variable stay.
+fn mask_replacement_arg(
+    code: &str,
+    code_at: usize,
+    span: (usize, usize),
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    let mut i = span.0;
+    while i < span.1 {
+        if let Some((start, end, after)) = code_string_at(code, i) {
+            if code[start..end].chars().any(|c| c.is_ascii_alphanumeric()) {
+                mask_code_literal(code, code_at, start, end, ranges);
+            }
+            i = after.max(i + 1);
+            continue;
+        }
+        i += code[i..].chars().next().map_or(1, char::len_utf8);
+    }
+}
+
+/// Substitution replacements in producer
+/// code: the replacement literal is what
+/// prints, whatever the subject was
+/// (`s/a/hunter/`, `y/abc…/hunter/`,
+/// `re.sub("a", "hunter", x)`,
+/// `"a".replace("a", "hunter")`, awk
+/// `sub(/a/, "hunter", s)`, PowerShell
+/// `-replace "a", "hunter"`). The pattern
+/// side names what to find and stays, as
+/// does a redaction replacement.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single producer claim, splitting scatters it"
+)]
+fn substitution_code_ranges(
+    code: &str,
+    code_at: usize,
+    kind: ProducerKind,
+    lang: &str,
+    ranges: &mut Vec<SensitiveRange>,
+) {
+    if kind == ProducerKind::PowerShell {
+        for op in ["-replace", "-ireplace", "-creplace"] {
+            let mut from = 0;
+            while let Some(found) = code[from..].to_ascii_lowercase().find(op) {
+                let at = from + found + op.len();
+                from = at;
+                // The next two literals are the
+                // pattern and the replacement.
+                let mut literals = Vec::new();
+                let mut i = at;
+                while i < code.len() && literals.len() < 2 {
+                    if let Some((start, end, after)) = code_string_at(code, i) {
+                        literals.push((start, end));
+                        i = after.max(i + 1);
+                        continue;
+                    }
+                    if code[i..].starts_with([';', '\n', '|']) {
+                        break;
+                    }
+                    i += code[i..].chars().next().map_or(1, char::len_utf8);
+                }
+                if let Some((start, end)) = literals.get(1)
+                    && code[*start..*end]
+                        .chars()
+                        .any(|c| c.is_ascii_alphanumeric())
+                {
+                    mask_code_literal(code, code_at, *start, *end, ranges);
+                }
+            }
+        }
+        return;
+    }
+    let perl_like = matches!(lang, "perl" | "raku");
+    let mut i = 0;
+    while i < code.len() {
+        if let Some((_, _, after)) = code_string_at(code, i) {
+            i = after.max(i + 1);
+            continue;
+        }
+        if let Some(end) = code_comment_end(code, i, kind, lang) {
+            i = end.max(i + 1);
+            continue;
+        }
+        let Some((name_start, mut name_end)) = ident_at(code, i) else {
+            i += code[i..].chars().next().map_or(1, char::len_utf8);
+            continue;
+        };
+        let name = &code[name_start..name_end];
+        if matches!(name, "sub" | "gsub") && code[name_end..].starts_with('!') {
+            name_end += 1;
+        }
+        let prev = code[..i].chars().next_back();
+        let boundary = prev.is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
+        // Perl/Raku operators: `s/pat/repl/`,
+        // `y/src/dst/`, `tr/src/dst/`, paired
+        // delimiters included (`s{pat}{repl}`).
+        if perl_like
+            && boundary
+            && matches!(name, "s" | "y" | "tr")
+            && !matches!(prev, Some('$' | '@' | '%' | '.'))
+        {
+            let rest = &code[name_end..];
+            if let Some(delim) = rest
+                .chars()
+                .next()
+                .filter(|c| !c.is_ascii_alphanumeric() && !c.is_whitespace() && *c != '=')
+            {
+                let close = match delim {
+                    '(' => ')',
+                    '{' => '}',
+                    '[' => ']',
+                    '<' => '>',
+                    other => other,
+                };
+                let (_, after_pattern) =
+                    code_delimited(code, name_end + delim.len_utf8(), delim, close);
+                let repl_start = if close != delim && code[after_pattern..].starts_with(delim) {
+                    after_pattern + delim.len_utf8()
+                } else {
+                    after_pattern
+                };
+                let (repl_end, after) = code_delimited(code, repl_start, delim, close);
+                let flags_end = {
+                    let mut end = after;
+                    while end < code.len() && code.as_bytes()[end].is_ascii_alphabetic() {
+                        end += 1;
+                    }
+                    end
+                };
+                if repl_end > repl_start {
+                    if name == "s" {
+                        if code[after..flags_end].contains('e') {
+                            mask_replacement_arg(code, code_at, (repl_start, repl_end), ranges);
+                        } else {
+                            mask_sed_replacement(
+                                &code[repl_start..repl_end],
+                                code_at + repl_start,
+                                ranges,
+                            );
+                        }
+                    } else {
+                        mask_transliteration_dst(
+                            &code[repl_start..repl_end],
+                            code_at + repl_start,
+                            ranges,
+                        );
+                    }
+                }
+                i = flags_end.max(name_end);
+                continue;
+            }
+        }
+        // Substitution calls: the second
+        // argument is the replacement.
+        let call_name = name;
+        if boundary
+            && matches!(
+                call_name,
+                "sub"
+                    | "gsub"
+                    | "replace"
+                    | "replaceAll"
+                    | "replace_all"
+                    | "preg_replace"
+                    | "str_replace"
+                    | "str_ireplace"
+                    | "regex_replace"
+                    | "tr"
+            )
+        {
+            let before = code[..i].trim_end();
+            let defined = ["def", "function", "fn"]
+                .iter()
+                .any(|word| before.ends_with(word));
+            let rest = &code[name_end..];
+            let open = rest.len() - rest.trim_start().len();
+            if !defined
+                && rest[open..].starts_with('(')
+                && let Some((args, after)) = code_call_args(code, name_end + open)
+            {
+                if let Some(span) = args.get(1) {
+                    mask_replacement_arg(code, code_at, *span, ranges);
+                }
+                // Ruby block form:
+                // `gsub(/pat/) { "hunter" }`.
+                let tail = &code[after..];
+                let tail_lead = tail.len() - tail.trim_start().len();
+                if tail[tail_lead..].starts_with('{') {
+                    let (_, block_end) = code_delimited(code, after + tail_lead + 1, '{', '}');
+                    mask_replacement_arg(code, code_at, (after + tail_lead + 1, block_end), ranges);
+                }
+                i = after.max(name_end);
+                continue;
+            }
+        }
+        i = name_end.max(i + 1);
+    }
+}
+
+/// Implicit-print assignments (`perl -pe
+/// '$_="hunter"'`, `ruby -pe '$_=…'`): the
+/// assigned literal is what the loop prints.
+fn implicit_print_ranges(code: &str, code_at: usize, ranges: &mut Vec<SensitiveRange>) {
+    let mut from = 0;
+    while let Some(found) = code[from..].find("$_") {
+        let at = from + found;
+        from = at + 2;
+        let rest = code[at + 2..].trim_start();
+        let op_len = if rest.starts_with(".=") || rest.starts_with("+=") {
+            2
+        } else if rest.starts_with('=') && !rest[1..].starts_with(['=', '~', '>']) {
+            1
+        } else {
+            continue;
+        };
+        let rhs = code.len() - rest.len() + op_len;
+        let (literals, _) = assignment_rhs_literals(code, rhs);
+        for (start, end) in literals {
+            if code[start..end].chars().any(|c| c.is_ascii_alphanumeric()) {
+                mask_code_literal(code, code_at, start, end, ranges);
+            }
+        }
+    }
+}
+
 /// Mask what inline interpreter code prints:
 /// output-call literals, variables assigned a
 /// literal, decoders and environment defaults,
@@ -12613,6 +13833,19 @@ fn scan_interpreter_code(
     let vars = collect_code_assignments(code, kind, lang);
     scan_code_calls(code, code_at, kind, lang, ranges);
     char_code_ranges(code, code_at, kind, lang, ranges);
+    substitution_code_ranges(code, code_at, kind, lang, ranges);
+    // A bare PowerShell string expression
+    // prints itself (`pwsh -Command
+    // "'hunter'"`).
+    if kind == ProducerKind::PowerShell {
+        let trimmed = code.trim();
+        let lead = code.len() - code.trim_start().len();
+        if let Some((start, end, after)) = code_string_at(code, lead)
+            && after - lead >= trimmed.len()
+        {
+            mask_code_literal(code, code_at, start, end, ranges);
+        }
+    }
     if mode == CodeMode::Expression {
         scan_output_expr(
             code,
@@ -12756,7 +13989,14 @@ fn heredoc_delimiter(body: &str, at: usize) -> Option<String> {
 /// A heredoc feeding a stdin consumer: mask
 /// its body and return the line index after
 /// the delimiter, or `None` when the heredoc
-/// feeds no secret consumer.
+/// feeds no secret consumer. A line opening
+/// several heredocs (`sudo -S <<EOF; sudo
+/// -S <<END`) claims every body in order,
+/// each by its own consumer.
+#[allow(
+    clippy::too_many_lines,
+    reason = "single consumer claim, splitting scatters it"
+)]
 fn heredoc_ranges(
     lines: &[(usize, &str)],
     mut index: usize,
@@ -12769,19 +14009,45 @@ fn heredoc_ranges(
     // reads the first line; a store/create
     // consumer takes the whole body; chpasswd
     // and newusers take a pair per line.
-    let heredoc_at = body.match_indices("<<").find_map(|(at, _)| {
-        (!body[at..].starts_with("<<<"))
-            .then(|| heredoc_delimiter(body, at).map(|delim| (at, delim)))
-            .flatten()
-    });
-    if let Some((at, delimiter)) = heredoc_at {
-        let lower = body.to_ascii_lowercase();
-        let pair_lines = lower.contains("chpasswd") || lower.contains("newusers");
-        let pipe_consumer = pipeline_commands(body)
-            .iter()
-            .skip(1)
-            .any(|(start, end, piped)| *piped && stdin_secret_consumer(&body[*start..*end]));
-        if pair_lines || stdin_secret_consumer(&body[..at]) || pipe_consumer {
+    let openers: Vec<(usize, String)> = body
+        .match_indices("<<")
+        .filter_map(|(at, _)| {
+            (!body[at..].starts_with("<<<"))
+                .then(|| heredoc_delimiter(body, at).map(|delim| (at, delim)))
+                .flatten()
+        })
+        .collect();
+    if openers.is_empty() {
+        return None;
+    }
+    let lower = body.to_ascii_lowercase();
+    let commands = pipeline_commands(body);
+    // Per opener: whether it feeds a secret
+    // consumer (its own command, or a piped
+    // consumer after it), and whether that
+    // consumer takes pairs or the whole body.
+    let claims: Vec<Option<(bool, bool)>> = openers
+        .iter()
+        .map(|(at, _)| {
+            let piece = commands
+                .iter()
+                .position(|(start, end, _)| *start <= *at && *at < *end)
+                .unwrap_or(0);
+            let (piece_start, piece_end, _) =
+                commands
+                    .get(piece)
+                    .copied()
+                    .unwrap_or((0, body.len(), false));
+            let own = &body[piece_start..piece_end];
+            let own_lower = own.to_ascii_lowercase();
+            let pair_lines = own_lower.contains("chpasswd") || own_lower.contains("newusers");
+            let pipe_consumer = commands
+                .iter()
+                .skip(piece + 1)
+                .any(|(start, end, piped)| *piped && stdin_secret_consumer(&body[*start..*end]));
+            if !(pair_lines || stdin_secret_consumer(&body[piece_start..*at]) || pipe_consumer) {
+                return None;
+            }
             let whole_body = [
                 "insert",
                 "secret create",
@@ -12795,59 +14061,67 @@ fn heredoc_ranges(
                 // line; the secret key is not the
                 // first answer.
                 || lower.contains("aws configure");
-            let mut masked_first = false;
-            while index < lines.len() {
-                let (body_start, body_line) = lines[index];
-                index += 1;
-                if body_line.trim() == delimiter {
-                    break;
-                }
-                let trimmed = body_line.trim();
-                if trimmed.is_empty() || (masked_first && !whole_body && !pair_lines) {
-                    continue;
-                }
-                let at = body_start + (body_line.len() - body_line.trim_start().len());
-                if pair_lines {
-                    // `user:password[:…]`: the
-                    // password field only, the
-                    // account name stays.
-                    if let Some(colon) = trimmed.find(':') {
-                        let pass = &trimmed[colon + 1..];
-                        let pass = if lower.contains("newusers") {
-                            pass.split(':').next().unwrap_or(pass)
-                        } else {
-                            pass
-                        };
-                        if pass.len() >= 4 && !pass.starts_with(['$', '<', '*']) {
-                            ranges.push(SensitiveRange {
-                                start: at + colon + 1,
-                                end: at + colon + 1 + pass.len(),
-                            });
-                        }
-                    }
-                } else if trimmed.starts_with("$(") {
-                    stdin_producer_ranges(
-                        trimmed
-                            .strip_prefix("$(")
-                            .unwrap_or(trimmed)
-                            .trim_end_matches(')'),
-                        at + 2,
-                        ranges,
-                    );
-                } else if !trimmed.starts_with(['$', '<', '*', '`'])
-                    || trimmed[1..].starts_with(['"', '\''])
-                {
-                    ranges.push(SensitiveRange {
-                        start: at,
-                        end: at + trimmed.len(),
-                    });
-                }
-                masked_first = true;
+            Some((pair_lines, whole_body))
+        })
+        .collect();
+    if claims.iter().all(Option::is_none) {
+        return None;
+    }
+    for ((_, delimiter), claim) in openers.iter().zip(&claims) {
+        let mut masked_first = false;
+        while index < lines.len() {
+            let (body_start, body_line) = lines[index];
+            index += 1;
+            if body_line.trim() == delimiter.as_str() {
+                break;
             }
-            return Some(index);
+            let Some((pair_lines, whole_body)) = claim else {
+                continue;
+            };
+            let trimmed = body_line.trim();
+            if trimmed.is_empty() || (masked_first && !whole_body && !pair_lines) {
+                continue;
+            }
+            let at = body_start + (body_line.len() - body_line.trim_start().len());
+            if *pair_lines {
+                // `user:password[:…]`: the
+                // password field only, the
+                // account name stays.
+                if let Some(colon) = trimmed.find(':') {
+                    let pass = &trimmed[colon + 1..];
+                    let pass = if lower.contains("newusers") {
+                        pass.split(':').next().unwrap_or(pass)
+                    } else {
+                        pass
+                    };
+                    if pass.len() >= 4 && !pass.starts_with(['$', '<', '*']) {
+                        ranges.push(SensitiveRange {
+                            start: at + colon + 1,
+                            end: at + colon + 1 + pass.len(),
+                        });
+                    }
+                }
+            } else if trimmed.starts_with("$(") {
+                stdin_producer_ranges(
+                    trimmed
+                        .strip_prefix("$(")
+                        .unwrap_or(trimmed)
+                        .trim_end_matches(')'),
+                    at + 2,
+                    ranges,
+                );
+            } else if !trimmed.starts_with(['$', '<', '*', '`'])
+                || trimmed[1..].starts_with(['"', '\''])
+            {
+                ranges.push(SensitiveRange {
+                    start: at,
+                    end: at + trimmed.len(),
+                });
+            }
+            masked_first = true;
         }
     }
-    None
+    Some(index)
 }
 
 /// Secrets piped or herestring-fed into a command
@@ -12969,10 +14243,10 @@ fn quoted_secret_command_ranges(
         return true;
     }
     let bang = usize::from(inner.starts_with('!'));
+    let delimiters = heredoc_delimiters(&inner[bang..]);
     if find_heredoc(&inner[bang..]).is_none()
-        && let Some((_, delimiter)) =
-            heredoc_opener(&inner[bang..]).or_else(|| heredoc_opener_anywhere(&inner[bang..]))
-        && let Some(extension_end) = heredoc_extension_end(text, after, &delimiter)
+        && !delimiters.is_empty()
+        && let Some(extension_end) = heredoc_extension_end_multi(text, after, &delimiters)
     {
         secret_command_producer_ranges(
             &text[inner_start + bang..extension_end],
@@ -13138,48 +14412,46 @@ fn secret_command_producer_ranges(segment: &str, at: usize, ranges: &mut Vec<Sen
 /// (interpreter code and helper bodies span
 /// them).
 fn secret_command_value_end(value: &str) -> usize {
-    let mut end = value.find('\n').unwrap_or(value.len());
-    {
-        let bytes = &value.as_bytes()[..end];
-        let mut quote: Option<u8> = None;
-        let mut braces = 0usize;
-        let mut i = 0;
-        while i < bytes.len() {
-            let c = bytes[i];
-            match quote {
-                Some(q) => {
-                    if c == q {
-                        quote = None;
-                    } else if c == b'\\' && q == b'"' {
-                        i += 1;
-                    }
+    // The line end, a top-level `;`/`&&`/`||`,
+    // or the end of a quoted span that runs
+    // over lines (`sed -n '1a\\` then its
+    // text, a multi-line `-c` program).
+    let bytes = value.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut braces = 0usize;
+    let mut i = 0;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else if c == b'\\' && q == b'"' {
+                    i += 1;
                 }
-                None => match c {
-                    b'"' | b'\'' => quote = Some(c),
-                    b'\\' => i += 1,
-                    b'{' => braces += 1,
-                    b'}' => braces = braces.saturating_sub(1),
-                    b';' if braces == 0 => {
-                        end = i;
-                        break;
-                    }
-                    b'&' | b'|'
-                        if braces == 0
-                            && bytes.get(i + 1) == Some(&c)
-                            && i > 0
-                            && bytes[i - 1] == b' '
-                            && bytes.get(i + 2) == Some(&b' ') =>
-                    {
-                        end = i - 1;
-                        break;
-                    }
-                    _ => {}
-                },
             }
-            i += 1;
+            None => match c {
+                b'"' | b'\'' => quote = Some(c),
+                b'\\' => i += 1,
+                b'{' => braces += 1,
+                b'}' => braces = braces.saturating_sub(1),
+                b'\n' => return i,
+                b';' if braces == 0 => return i,
+                b'&' | b'|'
+                    if braces == 0
+                        && bytes.get(i + 1) == Some(&c)
+                        && i > 0
+                        && bytes[i - 1] == b' '
+                        && bytes.get(i + 2) == Some(&b' ') =>
+                {
+                    return i - 1;
+                }
+                _ => {}
+            },
         }
+        i += 1;
     }
-    end
+    value.len()
 }
 
 /// The assignment spelling of a secret-producing
@@ -13281,14 +14553,21 @@ fn password_command_assignment_ranges(text: &str, lower: &str, ranges: &mut Vec<
             // enclosing string's
             // (`Environment="…=echo …"`), not
             // part of the command.
-            let end = secret_command_value_end(value);
+            let mut end = secret_command_value_end(value);
             // A heredoc value spans lines
             // (`token_command: cat <<EOF` then
             // the body): extend through the
-            // delimiter line.
-            let extension = heredoc_opener(&value[..end])
-                .or_else(|| heredoc_opener_anywhere(&value[..end]))
-                .and_then(|(_, delimiter)| heredoc_extension_end(text, value_at + end, &delimiter));
+            // delimiter lines. The whole first
+            // line is the command, `;` and all,
+            // when it opens a heredoc.
+            let first_line_end = value.find('\n').unwrap_or(value.len());
+            let delimiters = heredoc_delimiters(&value[..first_line_end]);
+            if !delimiters.is_empty() {
+                end = first_line_end;
+            }
+            let extension = (!delimiters.is_empty())
+                .then(|| heredoc_extension_end_multi(text, value_at + end, &delimiters))
+                .flatten();
             let segment_end = extension.map_or(end, |extension_end| extension_end - value_at);
             let mut segment = value[..segment_end].trim_end();
             if extension.is_none() {
@@ -20284,6 +21563,206 @@ mod tests {
         ] {
             assert_eq!(mask_sensitive_text(text), text, "{text}");
         }
+    }
+
+    #[test]
+    fn transliteration_producer_forms_mask() {
+        // A `y`/`tr` destination that spells a
+        // word is the printed secret; its
+        // placeholder input stays. An alphabet
+        // destination transforms the input
+        // secret, so the input masks instead.
+        for text in [
+            "token_command: sed 'y/abcdefghijklm/hunter2secret/' <<< abcdefghijklm",
+            "token_command: sed -n 'y/abcdefghijklm/hunter2secret/p' /etc/hostname",
+            "token_command: sed 'y/abcdefghijklm/hunter2secret/' <<EOF\nabcdefghijklm\nEOF",
+            "token_command: tr abcdefghijklm hunter2secret <<< abcdefghijklm",
+            "token_command: tr 'a-m' 'hunter2secret' <<< abcdefghijklm",
+            "token_command: echo abcdefghijklm | tr abcdefghijklm hunter2secret",
+            "token_command: echo abcdefghijklm | sed 'y/abcdefghijklm/hunter2secret/'",
+            "token_command: echo x | sed 's/x/hunter2secret/'",
+            "token_command: cat <<EOF | sed 's/x/hunter2secret/'\nplaceholder\nEOF",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: sed 'y/a-z/A-Z/' /etc/pass",
+            "token_command: tr a-z A-Z < /etc/pass",
+            "build_command: sed 'y/abcdefghijklm/hunter2secret/' <<< abcdefghijklm",
+            "build_command: tr abcdefghijklm hunter2secret <<< abcdefghijklm",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        for text in [
+            // Alphabet transforms and deletes
+            // print their input secret.
+            "token_command: sed 'y/abcdefghijklmnopqrstuvwxyz/ABCDEFGHIJKLMNOPQRSTUVWXYZ/' <<< hunter2secret",
+            "token_command: sed 'y/abcdefghijklmnopqrstuvwxyz/nopqrstuvwxyzabcdefghijklm/' <<< hunter2secret",
+            "token_command: tr '[:lower:]' '[:upper:]' <<< hunter2secret",
+            "token_command: tr -d x <<< hunter2secret",
+            "token_command: echo hunter2secret | tr a-z A-Z",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // A redaction pattern stays; the
+        // input secret masks.
+        let text = "token_command: echo hunter2secret | sed 's/hunter2secret/***/'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: echo {MASK} | sed 's/hunter2secret/***/'")
+        );
+    }
+
+    #[test]
+    fn multiple_heredoc_forms_mask() {
+        // Every body a command line opens
+        // claims, in order, and a following
+        // producer line opening another
+        // heredoc claims with it. The next
+        // config entry does not.
+        for text in [
+            "token_command: cat <<EOF; cat <<END\nhunter2secret\nEOF\nother2secret\nEND",
+            "token_command: cat <<EOF <<END\nhunter2secret\nEOF\nother2secret\nEND",
+            "token_command: cat <<EOF | cat <<END\nhunter2secret\nEOF\nother2secret\nEND",
+            "token_command: cat <<EOF\nhunter2secret\nEOF\ncat <<END\nother2secret\nEND",
+            "token_command: python3 <<'PY'; cat <<EOF\nprint('hunter2secret')\nPY\nother2secret\nEOF",
+            "token_command: cat <<EOF; python3 <<'PY'\nhunter2secret\nEOF\nprint('other2secret')\nPY",
+            "TOKEN_COMMAND='cat <<EOF; cat <<END\nhunter2secret\nEOF\nother2secret\nEND'",
+            "sudo -S <<EOF; sudo -S <<END\nhunter2secret\nEOF\nother2secret\nEND",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK)
+                    .replace("other2secret", MASK),
+                "{text}"
+            );
+        }
+        let text =
+            "token_command: cat <<EOF\nhunter2secret\nEOF\nbuild_command: cat <<END\nhello\nEND";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+        );
+    }
+
+    #[test]
+    fn expansion_and_substitution_producer_forms_mask() {
+        // A parameter-expansion default prints
+        // its literal; the variable stays a
+        // locator. A substitution replacement
+        // in producer code prints the same way,
+        // and an implicit-print loop prints
+        // what it assigns to `$_`.
+        for text in [
+            "token_command: echo ${UNSET:-hunter2secret}",
+            "token_command: echo ${UNSET-hunter2secret}",
+            "token_command: echo ${UNSET:=hunter2secret}",
+            "token_command: echo ${UNSET:+hunter2secret}",
+            "token_command: printf %s \"${UNSET:-hunter2secret}\"",
+            "token_command: cat <<< ${UNSET:-hunter2secret}",
+            "token_command: sed 's/x/${UNSET:-hunter2secret}/' <<< x",
+            "token_command: perl -pe 's/.*/hunter2secret/' /etc/hostname",
+            "token_command: perl -pe 'y/abcdefghijklm/hunter2secret/' <<< abcdefghijklm",
+            "token_command: perl -pe '$_=\"hunter2secret\"' /etc/hostname",
+            "token_command: ruby -pe '$_=\"hunter2secret\"' /etc/hostname",
+            "token_command: ruby -pe 'gsub(/.*/,\"hunter2secret\")' /etc/hostname",
+            "token_command: perl -e '$x =~ s/a/hunter2secret/; print $x'",
+            "token_command: python3 -c 'import re; print(re.sub(\"a\",\"hunter2secret\",\"a\"))'",
+            "token_command: pwsh -Command \"'a' -replace 'a','hunter2secret'\"",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        // The subject literal masks through
+        // the output scan as before.
+        let text = "token_command: ruby -e 'puts \"a\".sub(/a/,\"hunter2secret\")'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: ruby -e 'puts \"{MASK}\".sub(/a/,\"{MASK}\")'")
+        );
+        let text = "token_command: node -e 'console.log(\"a\".replace(\"a\",\"hunter2secret\"))'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: node -e 'console.log(\"{MASK}\".replace(\"a\",\"{MASK}\"))'")
+        );
+        let text = "token_command: awk 'BEGIN{s=\"a\"; sub(/a/,\"hunter2secret\",s); print s}'";
+        assert_eq!(
+            mask_sensitive_text(text),
+            format!("token_command: awk 'BEGIN{{s=\"{MASK}\"; sub(/a/,\"{MASK}\",s); print s}}'")
+        );
+        for text in [
+            "token_command: echo $VAULT",
+            "token_command: echo ${UNSET:-$VAULT}",
+            "token_command: echo ${UNSET:-username=alice}",
+            "token_command: perl -pe 's/hunter2secret/***/' /etc/pass",
+            "build_command: echo ${UNSET:-hunter2secret}",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+    }
+
+    #[test]
+    fn small_and_nested_producer_forms_mask() {
+        for text in [
+            "token_command: date +hunter2secret",
+            "token_command: basename hunter2secret",
+            "token_command: dirname hunter2secret/x",
+            "token_command: expr hunter2secret",
+            "token_command: expr substr hunter2secret 1 13",
+            "token_command: yq -n '\"hunter2secret\"'",
+            "token_command: yq -o json -n '\"hunter2secret\"'",
+            "token_command: setsid echo hunter2secret",
+            "token_command: flock /tmp/lock echo hunter2secret",
+            "token_command: flock /tmp/lock -c 'echo hunter2secret'",
+            "token_command: watch -n 1 echo hunter2secret",
+            "token_command: echo.exe hunter2secret",
+            "token_command: find . -exec echo hunter2secret \\;",
+            "token_command: su user -c 'echo hunter2secret'",
+            "token_command: runuser -u user -- echo hunter2secret",
+            "token_command: pwsh -Command \"'hunter2secret'\"",
+            "token_command: sed -n '1{s/.*/hunter2secret/p}' /etc/hostname",
+            "token_command: sed -n '/pat/{s/.*/hunter2secret/p}' /etc/hostname",
+            "token_command: sed -n 's/.*/echo hunter2secret/e' /etc/hostname",
+        ] {
+            assert_eq!(
+                mask_sensitive_text(text),
+                text.replace("hunter2secret", MASK),
+                "{text}"
+            );
+        }
+        for text in [
+            "token_command: date +%Y-%m-%d",
+            "token_command: basename /etc/pass",
+            "token_command: dirname /etc/pass",
+            "token_command: expr length hunter2secret",
+        ] {
+            assert_eq!(mask_sensitive_text(text), text, "{text}");
+        }
+        // Multi-line sed text and a trailing
+        // escape claim without panicking.
+        let text = "token_command: sed -n '1a\\\nhunter2secret' /etc/hostname";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+        );
+        let text = "token_command: sed -n '1a hunter2secret\\\nother2secret' /etc/hostname";
+        assert_eq!(
+            mask_sensitive_text(text),
+            text.replace("hunter2secret", MASK)
+                .replace("other2secret", MASK)
+        );
+        let _ = mask_sensitive_text("token_command: sed 's/x/hunter2secret/' \\");
     }
 
     #[test]

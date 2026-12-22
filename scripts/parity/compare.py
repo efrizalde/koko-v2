@@ -331,13 +331,17 @@ def _decode_png(path):
             bit_depth, color_type = ihdr[2], ihdr[3]
             if ctype == b"gAMA" and struct.unpack(">I", chunk)[0] == 0:
                 raise PngError("%s: gAMA value is zero" % path)
-            if ctype == b"cHRM" and any(
-                    v == 0 or v > 100000
-                    for v in struct.unpack(">8I", chunk)):
-                # Chromaticities are coordinates x100000 in
-                # (0, 1]; zero/past-1 primaries render as
-                # nothing a reader would produce.
-                raise PngError("%s: bad cHRM chromaticity" % path)
+            if ctype == b"cHRM":
+                coords = struct.unpack(">8I", chunk)
+                if any(v == 0 or v > 100000 for v in coords) \
+                        or any(coords[i] + coords[i + 1] > 100000
+                               for i in (0, 2, 4, 6)):
+                    # Chromaticities are coordinates x100000
+                    # in (0, 1] with x + y <= 1; zero/past-1
+                    # primaries, or a pair summing past 1,
+                    # render as nothing a reader would produce.
+                    raise PngError(
+                        "%s: bad cHRM chromaticity" % path)
             if ctype == b"hIST" and (
                     palette is None
                     or length != len(palette) // 3 * 2):
@@ -495,14 +499,20 @@ def _decode_png(path):
                 # orientation outside 1-8, or a next-IFD pointer
                 # into nowhere (or back into itself) carry no
                 # orientation a reader can apply, however
-                # identical both copies are.
+                # identical both copies are. Sub-IFDs (Exif,
+                # GPS, Interoperability) are walked the same
+                # way: only their target's first two bytes were
+                # bounded, so a sub-IFD full of bad entries --
+                # or one pointing back at its parent -- passed.
                 type_sizes = {1: 1, 2: 1, 3: 2, 4: 4, 5: 8, 6: 1,
                               7: 1, 8: 2, 9: 4, 10: 8, 11: 4,
                               12: 8, 13: 4}
-                ifd = struct.unpack(
+                first_ifd = struct.unpack(
                     endian + "I", chunk[4:8])[0]
                 seen_ifds = set()
-                while ifd:
+                ifd_queue = [first_ifd] if first_ifd else []
+                while ifd_queue:
+                    ifd = ifd_queue.pop(0)
                     if ifd < 8 or ifd % 2 or ifd + 2 > length \
                             or ifd in seen_ifds \
                             or len(seen_ifds) >= 16:
@@ -529,7 +539,7 @@ def _decode_png(path):
                         if size > 4:
                             value_at = struct.unpack_from(
                                 endian + "I", chunk, at + 8)[0]
-                            if value_at % 2 \
+                            if value_at < 8 or value_at % 2 \
                                     or value_at + size > length:
                                 raise PngError(
                                     "%s: eXIf value outside chunk"
@@ -546,6 +556,7 @@ def _decode_png(path):
                                 raise PngError(
                                     "%s: eXIf sub-IFD outside "
                                     "chunk" % path)
+                            ifd_queue.append(target)
                         if tag == 0x0112 and (
                                 typ != 3 or count != 1 or not 1
                                 <= struct.unpack_from(
@@ -553,9 +564,11 @@ def _decode_png(path):
                                     at + 8)[0] <= 8):
                             raise PngError(
                                 "%s: bad eXIf orientation" % path)
-                    ifd = struct.unpack_from(
+                    next_ifd = struct.unpack_from(
                         endian + "I", chunk,
                         ifd + 2 + entries * 12)[0]
+                    if next_ifd:
+                        ifd_queue.append(next_ifd)
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
                 if nul <= 0 or nul + 1 >= length \
@@ -581,12 +594,67 @@ def _decode_png(path):
                         "%s: malformed iCCP profile stream" % path)
                 # A zlib stream of garbage is not a profile:
                 # the ICC header carries its own size and the
-                # 'acsp' signature at offset 36.
-                if len(profile) < 128 or profile[36:40] != b"acsp" \
+                # 'acsp' signature at offset 36. Size+signature
+                # alone counted a 128-byte header of zeros (no
+                # version, class, colour space, PCS, date,
+                # intent, D50 illuminant, or tag table) as the
+                # colour description both copies render by; a
+                # reader honouring it falls back or guesses.
+                # The header fields and the tag table they
+                # index must agree with the profile bytes.
+                import datetime as _datetime
+                date_ok = False
+                if len(profile) >= 128:
+                    try:
+                        _datetime.datetime(*struct.unpack(
+                            ">6H", profile[24:36]))
+                        date_ok = True
+                    except ValueError:
+                        pass
+                if len(profile) < 132 \
+                        or profile[36:40] != b"acsp" \
                         or struct.unpack(">I", profile[:4])[0] \
-                        != len(profile):
+                        != len(profile) \
+                        or profile[8] not in (2, 4, 5) \
+                        or profile[9] >> 4 > 9 \
+                        or profile[9] & 0x0F > 9 \
+                        or profile[10] or profile[11] \
+                        or profile[12:16] not in (
+                            b"scnr", b"mntr", b"prtr", b"link",
+                            b"spac", b"abst", b"nmcl") \
+                        or profile[16:20] not in (
+                            b"XYZ ", b"Lab ", b"Luv ", b"YCbr",
+                            b"Yxy ", b"RGB ", b"GRAY", b"HSV ",
+                            b"HLS ", b"CMYK", b"CMY ") \
+                        or profile[20:24] not in (b"XYZ ", b"Lab ") \
+                        or not date_ok \
+                        or struct.unpack(">I", profile[64:68])[0] > 3 \
+                        or struct.unpack(">III", profile[68:80]) != (
+                            0x0000F6D6, 0x00010000, 0x0000D32D) \
+                        or any(profile[100:128]):
                     raise PngError(
                         "%s: iCCP is not an ICC profile" % path)
+                tag_count = struct.unpack(
+                    ">I", profile[128:132])[0]
+                if tag_count == 0 \
+                        or 132 + 12 * tag_count > len(profile):
+                    raise PngError(
+                        "%s: iCCP tag table outside profile" % path)
+                seen_tags = set()
+                for t in range(tag_count):
+                    sig, tag_off, tag_size = struct.unpack_from(
+                        ">4sII", profile, 132 + 12 * t)
+                    if sig in seen_tags \
+                            or any(not 32 <= b <= 126 for b in sig) \
+                            or tag_off % 4 or tag_size < 8 \
+                            or tag_off < 132 + 12 * tag_count \
+                            or tag_off + tag_size > len(profile) \
+                            or any(not 32 <= b <= 126
+                                   for b in profile[
+                                       tag_off:tag_off + 4]):
+                        raise PngError(
+                            "%s: iCCP tag outside profile" % path)
+                    seen_tags.add(sig)
             meta[ctype] = chunk
         elif ctype in (b"sPLT", b"pCAL"):
             # Suggested palette / calibration: rendering-
@@ -612,6 +680,20 @@ def _decode_png(path):
                         or (len(rest) - 1) % entry:
                     raise PngError(
                         "%s: bad sPLT entry table" % path)
+                # Entries are sorted by decreasing frequency:
+                # a quantizer takes them in order, so an
+                # ascending table is not the palette the file
+                # claims, however identical both copies are.
+                freqs = [
+                    struct.unpack_from(
+                        ">H" if entry == 6 else ">I", rest,
+                        1 + entry * i + entry - (2 if entry == 6
+                                                 else 4))[0]
+                    for i in range((len(rest) - 1) // entry)]
+                if any(a < b for a, b in zip(freqs, freqs[1:])):
+                    raise PngError(
+                        "%s: sPLT entries not sorted by frequency"
+                        % path)
             else:
                 # name, x0, x1, equation type, parameter
                 # count, unit name, then NUL-separated ASCII

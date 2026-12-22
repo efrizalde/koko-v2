@@ -12,7 +12,7 @@ protocol-drift list, and acceptance criteria per milestone. Parity
 captures from before that date are kokod 0.1.6-era and must be
 re-captured against current main before claiming 1:1.
 
-Status at integration HEAD `c1738aa` (2026-12-22): M1–M4 done;
+Status at integration HEAD `86e75d2` (2026-12-22): M1–M4 done;
 M5–M9 slices have landed on `feat/integration-m5-m11` (draft
 PR #11) but are not parity-proven — recapture needs a running
 host (`docs/parity-recapture-plan.md`), so no overall
@@ -30,6 +30,30 @@ device-untested by Grope; signing is a Grope decision)
 (`docs/release-checklist.md`). CI runs 10 jobs, including the
 `cargo-deny` license/advisory/bans/sources gate (last
 green CI run 50772530653 success, all 10 passing;
+round 113 merged at HEAD `86e75d2` — docs85 `b0df662`,
+tests97 `9268000` (queue ops delivered while thread
+away settle; data 978->982 tests), testscore87
+`dbe21fb` (mask chr, heredoc, sed, and quote-concat
+producers in secret commands), quality56 `04f7c8d`
+(unrenderable-font and colour-meta silent passes
+closed; test-scripts 1515->1566); transcript
+`8adacde` (prose wrapper pad 7->3; seeded recapture
+MVP 50914784907 at pad 7 measured transcript light
+90.81->90.64, glyphs 4px low) already on integration
+before round 113; seeded transcript recapture still
+owed after `8adacde`; picker recapture still owed
+after picker-parity `d56d58e`/`fa3c253`; model-picker
+seeded 91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI run 50931180843 in progress
+at `86e75d2` at audit time, result not claimed;
+prior CI run 50921487537 success all 10 jobs at
+`c1738aa` (superseding its in-progress note); MVP
+build 50925660299 success at `8adacde` (seeded
+recapture measurement after pad 3 not yet claimed);
+prior MVP build 50914784907 success at `950c210`;
+honest estimate ~89-90%, not verified 90++, not
+release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 112 merged at `d4d00a2`, then transcript
 slice merged at HEAD `c1738aa` — docs84 `2afbbfb`,
 tests96 `5faf480` (settings-ui load race, queue

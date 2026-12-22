@@ -967,6 +967,7 @@ def check_sfnt(base):
         str_off = u16(name, 6 + 12 * i + 10)
         if name_storage + str_off + str_len > len(name):
             return False
+    outlined_ids = None
     if b"glyf" in tables:
         glyf = table(b"glyf")
         loca = table(b"loca")
@@ -982,7 +983,18 @@ def check_sfnt(base):
         if any(a > b for a, b in zip(offsets, offsets[1:])) \
                 or offsets[-1] > len(glyf):
             return False
-        nonempty = 0
+        # Outline data, not just its header: a glyph whose
+        # contour end points, flags or coordinates run past
+        # its loca span (or whose header bbox lies about the
+        # points), and a composite naming itself, a glyph
+        # past the count, or only empty components, counted
+        # as the outlined glyph above while rendering
+        # nothing. Simple outlines must parse to their last
+        # coordinate inside the span and agree with the bbox;
+        # composites must name real components and at least
+        # one component that itself renders.
+        components = {}
+        outlined_ids = set()
         for i in range(num_glyphs):
             start, end = offsets[i], offsets[i + 1]
             if start == end:
@@ -990,13 +1002,118 @@ def check_sfnt(base):
             if end - start < 10:
                 return False
             contours = i16(glyf, start)
-            if contours == 0 \
-                    or i16(glyf, start + 2) > i16(glyf, start + 6) \
-                    or i16(glyf, start + 4) > i16(glyf, start + 8):
+            bbox = (i16(glyf, start + 2), i16(glyf, start + 4),
+                    i16(glyf, start + 6), i16(glyf, start + 8))
+            if contours == 0 or bbox[0] > bbox[2] \
+                    or bbox[1] > bbox[3]:
                 return False
-            if i >= 1:
-                nonempty += 1
-        if not nonempty:
+            if contours > 0:
+                if bbox[0] >= bbox[2] or bbox[1] >= bbox[3] \
+                        or end - start < 12 + 2 * contours:
+                    return False
+                end_pts = struct.unpack_from(
+                    ">%dH" % contours, glyf, start + 10)
+                if any(a >= b for a, b in
+                       zip(end_pts, end_pts[1:])) \
+                        or end_pts[0] < 2:
+                    return False
+                total_pts = end_pts[-1] + 1
+                pos = start + 10 + 2 * contours
+                pos += 2 + u16(glyf, pos)
+                if pos > end:
+                    return False
+                flags = []
+                while len(flags) < total_pts:
+                    if pos >= end:
+                        return False
+                    flag = glyf[pos]
+                    pos += 1
+                    if flag & 0x80:
+                        return False
+                    repeat = 1
+                    if flag & 0x08:
+                        if pos >= end:
+                            return False
+                        repeat += glyf[pos]
+                        pos += 1
+                    flags.extend([flag] * repeat)
+                if len(flags) != total_pts:
+                    return False
+                coords = []
+                for short_bit, same_bit in ((0x02, 0x10),
+                                            (0x04, 0x20)):
+                    vals = []
+                    cur = 0
+                    for flag in flags:
+                        if flag & short_bit:
+                            if pos >= end:
+                                return False
+                            step = glyf[pos]
+                            pos += 1
+                            cur += step if flag & same_bit \
+                                else -step
+                        elif not flag & same_bit:
+                            if pos + 2 > end:
+                                return False
+                            cur += i16(glyf, pos)
+                            pos += 2
+                        vals.append(cur)
+                    coords.append(vals)
+                if (min(coords[0]), min(coords[1]),
+                        max(coords[0]), max(coords[1])) != bbox:
+                    return False
+                outlined_ids.add(i)
+            else:
+                pos = start + 10
+                comps = []
+                comp_flags = 0
+                while True:
+                    if pos + 4 > end:
+                        return False
+                    comp_flags, comp = struct.unpack_from(
+                        ">HH", glyf, pos)
+                    pos += 4
+                    if comp_flags & ~0x1FFF \
+                            or comp >= num_glyphs or comp == i:
+                        return False
+                    comps.append(comp)
+                    pos += 4 if comp_flags & 0x0001 else 2
+                    if comp_flags & 0x0008:
+                        pos += 2
+                    elif comp_flags & 0x0040:
+                        pos += 4
+                    elif comp_flags & 0x0080:
+                        pos += 8
+                    if pos > end:
+                        return False
+                    if not comp_flags & 0x0020:
+                        break
+                if comp_flags & 0x0100:
+                    if pos + 2 > end \
+                            or pos + 2 + u16(glyf, pos) > end:
+                        return False
+                components[i] = comps
+
+        def renders(gid, seen):
+            if gid in outlined_ids:
+                return True
+            if gid in seen or len(seen) > 64:
+                return None
+            if gid not in components:
+                return False
+            seen = seen | {gid}
+            vals = [renders(c, seen) for c in components[gid]]
+            if any(v is None for v in vals):
+                return None
+            return any(vals)
+
+        for gid in components:
+            verdict = renders(gid, set())
+            if verdict is None:
+                return False
+            if verdict:
+                outlined_ids.add(gid)
+        if not any(g >= 1 for g in outlined_ids):
             return False
     elif len(table(b"CFF " if b"CFF " in tables else b"CFF2")) < 4:
         return False
@@ -1007,6 +1124,7 @@ def check_sfnt(base):
     if num_subtables == 0 or 4 + 8 * num_subtables > len(cmap):
         return False
     mapped = False
+    mapped_outlined = False
     for i in range(num_subtables):
         platform, encoding, sub_off = struct.unpack_from(
             ">HHI", cmap, 4 + 8 * i)
@@ -1047,8 +1165,18 @@ def check_sfnt(base):
             range_off_at = 16 + 6 * seg_count
             range_offs = struct.unpack_from(
                 ">%dH" % seg_count, sub, range_off_at)
+            seg_selector = seg_count.bit_length() - 1
+            if u16(sub, 4) != 0 \
+                    or u16(sub, 8) != 2 * (1 << seg_selector) \
+                    or u16(sub, 10) != seg_selector \
+                    or u16(sub, 12) != 2 * seg_count \
+                    - u16(sub, 8) \
+                    or u16(sub, 14 + 2 * seg_count) != 0:
+                return False
             if ends[-1] != 0xFFFF or any(
-                    s > e for s, e in zip(starts, ends)):
+                    s > e for s, e in zip(starts, ends)) \
+                    or any(ends[k] >= starts[k + 1]
+                           for k in range(seg_count - 1)):
                 return False
             total_codes = 0
             for seg in range(seg_count - 1):
@@ -1067,6 +1195,10 @@ def check_sfnt(base):
                         if glyph:
                             glyphs.append(
                                 (glyph + deltas[seg]) % 65536)
+                            if outlined_ids is not None and \
+                                    (glyph + deltas[seg]) \
+                                    % 65536 in outlined_ids:
+                                mapped_outlined = True
                 else:
                     # The segment maps an interval of glyph
                     # ids (wrapping at 65536): glyph 0 alone
@@ -1080,6 +1212,10 @@ def check_sfnt(base):
                     else:
                         intervals = [(lo, lo + span)]
                     for a, b in intervals:
+                        if outlined_ids is not None and any(
+                                a <= g <= b
+                                for g in outlined_ids):
+                            mapped_outlined = True
                         if b >= num_glyphs:
                             glyphs.append(b)
                         elif b >= 1:
@@ -1092,6 +1228,9 @@ def check_sfnt(base):
                 return False
             glyphs = [g for g in struct.unpack_from(
                 ">%dH" % count, sub, 10) if g]
+            if outlined_ids is not None and \
+                    outlined_ids & set(glyphs):
+                mapped_outlined = True
         elif fmt in (12, 13):
             if sub_len < 16:
                 return False
@@ -1110,10 +1249,18 @@ def check_sfnt(base):
                     glyphs.append(glyph)
                     if fmt == 12:
                         glyphs.append(glyph + last - first)
+                    if outlined_ids is not None and any(
+                            glyph <= g <= glyph
+                            + (last - first if fmt == 12 else 0)
+                            for g in outlined_ids):
+                        mapped_outlined = True
         if any(g >= num_glyphs for g in glyphs):
             return False
         if glyphs:
             mapped = True
+    if mapped and outlined_ids is not None \
+            and not mapped_outlined:
+        return False
     if not mapped:
         return False
     return base != 0 or checksum(data) == 0xB1B0AFBA
