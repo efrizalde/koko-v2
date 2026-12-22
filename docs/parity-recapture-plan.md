@@ -1082,6 +1082,25 @@ in MVP 50914784907), composer ~93.5, model picker
 91.22 light / 91.64 dark pre-picker-parity; device
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++), and again at
+`51b4f1b` (round 117 merged at HEAD `51b4f1b` —
+docs89 `f766d8e`; tests101 `a2cba2b` act/record/offline
+double-press guards, data 999->1005;
+testscore91 `e3c27be` mask conditional-define
+producer values in secret commands, core
+696->697; seeded transcript recapture still
+owed after `241620e`, picker recapture still owed
+after picker-parity `d56d58e`; CI on `51b4f1b`
+pending at audit time, result not claimed; prior CI
+run 50951908314 at `e294de8` 9/10 jobs pass,
+macos-latest cancelled (runner capacity),
+not a code failure; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
 estimate ~89-91%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
