@@ -522,9 +522,14 @@ def _decode_png(path):
                 # overlap each other.
                 ifd_spans = []
                 value_spans = []
-                ifd_queue = [first_ifd] if first_ifd else []
+                if first_ifd == 0:
+                    # A TIFF header pointing at no IFD carries
+                    # no orientation at all.
+                    raise PngError(
+                        "%s: eXIf has no first IFD" % path)
+                ifd_queue = [(first_ifd, False)]
                 while ifd_queue:
-                    ifd = ifd_queue.pop(0)
+                    ifd, is_sub_ifd = ifd_queue.pop(0)
                     if ifd < 8 or ifd % 2 or ifd + 2 > length \
                             or ifd in seen_ifds \
                             or len(seen_ifds) >= 16:
@@ -566,8 +571,50 @@ def _decode_png(path):
                                 raise PngError(
                                     "%s: eXIf value outside chunk"
                                     % path)
+                            if any(value_at < b
+                                   and a < value_at + size
+                                   and (a, b) != (value_at,
+                                                  value_at + size)
+                                   for a, b in value_spans):
+                                # Partially overlapping values
+                                # alias each other's bytes; an
+                                # exact shared span is the one
+                                # legitimate alias.
+                                raise PngError(
+                                    "%s: eXIf values overlap"
+                                    % path)
                             value_spans.append(
                                 (value_at, value_at + size))
+                        # Value bytes, wherever they live: a
+                        # rational with a zero denominator is
+                        # not a resolution, and an ASCII value
+                        # without its NUL terminator (or with
+                        # controls inside) is not the string
+                        # the entry claims.
+                        if size > 4:
+                            raw_value = chunk[
+                                value_at:value_at + size]
+                        else:
+                            raw_value = chunk[at + 8:at + 8 + size]
+                        if typ in (5, 10):
+                            step = 8
+                            denom_fmt = endian + (
+                                "I" if typ == 5 else "i")
+                            if any(struct.unpack_from(
+                                    denom_fmt, raw_value,
+                                    k * step + 4)[0] == 0
+                                   for k in range(count)):
+                                raise PngError(
+                                    "%s: eXIf rational with zero "
+                                    "denominator" % path)
+                        if typ == 2 and (
+                                not raw_value.endswith(b"\x00")
+                                or any((c < 32 and c != 10)
+                                       or c == 127
+                                       for c in raw_value[:-1])):
+                            raise PngError(
+                                "%s: eXIf ASCII value malformed"
+                                % path)
                         if tag in (0x8769, 0x8825, 0xA005):
                             # Sub-IFD pointers store their target
                             # inline, so the size check above
@@ -580,7 +627,7 @@ def _decode_png(path):
                                 raise PngError(
                                     "%s: eXIf sub-IFD outside "
                                     "chunk" % path)
-                            ifd_queue.append(target)
+                            ifd_queue.append((target, True))
                         if tag == 0x0112 and (
                                 typ != 3 or count != 1 or not 1
                                 <= struct.unpack_from(
@@ -591,8 +638,15 @@ def _decode_png(path):
                     next_ifd = struct.unpack_from(
                         endian + "I", chunk,
                         ifd + 2 + entries * 12)[0]
+                    if next_ifd and is_sub_ifd:
+                        # Exif/GPS/Interoperability sub-IFDs
+                        # have no next IFD; a chain from one is
+                        # a second table no reader walks.
+                        raise PngError(
+                            "%s: eXIf sub-IFD has a next IFD"
+                            % path)
                     if next_ifd:
-                        ifd_queue.append(next_ifd)
+                        ifd_queue.append((next_ifd, False))
             if ctype == b"iCCP":
                 nul = chunk.find(b"\x00")
                 if nul <= 0 or nul + 1 >= length \
@@ -635,7 +689,7 @@ def _decode_png(path):
                         date_ok = True
                     except ValueError:
                         pass
-                if len(profile) < 132 \
+                if len(profile) % 4 or len(profile) < 132 \
                         or profile[36:40] != b"acsp" \
                         or struct.unpack(">I", profile[:4])[0] \
                         != len(profile) \
@@ -664,7 +718,26 @@ def _decode_png(path):
                         or 132 + 12 * tag_count > len(profile):
                     raise PngError(
                         "%s: iCCP tag table outside profile" % path)
+                # Known tag signatures have known data types:
+                # a desc tag holding 'zzzz' bytes is not a
+                # description, however printable both are.
+                tag_types = {
+                    b"desc": (b"desc", b"mluc"),
+                    b"cprt": (b"text", b"desc", b"mluc"),
+                    b"wtpt": (b"XYZ ",), b"bkpt": (b"XYZ ",),
+                    b"rXYZ": (b"XYZ ",), b"gXYZ": (b"XYZ ",),
+                    b"bXYZ": (b"XYZ ",),
+                    b"rTRC": (b"curv", b"para"),
+                    b"gTRC": (b"curv", b"para"),
+                    b"bTRC": (b"curv", b"para"),
+                    b"kTRC": (b"curv", b"para"),
+                    b"chad": (b"sf32",), b"chrm": (b"chrm",),
+                    b"lumi": (b"XYZ ",), b"meas": (b"meas",),
+                    b"tech": (b"sig ",), b"view": (b"view",),
+                    b"vued": (b"desc", b"mluc"),
+                }
                 seen_tags = set()
+                tag_spans = []
                 for t in range(tag_count):
                     sig, tag_off, tag_size = struct.unpack_from(
                         ">4sII", profile, 132 + 12 * t)
@@ -680,7 +753,29 @@ def _decode_png(path):
                                        tag_off:tag_off + 4]):
                         raise PngError(
                             "%s: iCCP tag outside profile" % path)
+                    if sig in tag_types and profile[
+                            tag_off:tag_off + 4] \
+                            not in tag_types[sig]:
+                        raise PngError(
+                            "%s: iCCP tag type disagrees with "
+                            "its signature" % path)
                     seen_tags.add(sig)
+                    tag_spans.append((tag_off, tag_off + tag_size))
+                # Padding between tag data (4-aligned offsets)
+                # is zero; nonzero gap bytes are data no tag
+                # owns inside the colour description.
+                covered_end = 132 + 12 * tag_count
+                for span_start, span_end in sorted(tag_spans):
+                    if span_start > covered_end and any(
+                            profile[covered_end:span_start]):
+                        raise PngError(
+                            "%s: iCCP nonzero padding between "
+                            "tags" % path)
+                    covered_end = max(covered_end, span_end)
+                if any(profile[covered_end:]):
+                    raise PngError(
+                        "%s: iCCP trailing bytes past last tag"
+                        % path)
             meta[ctype] = chunk
         elif ctype in (b"sPLT", b"pCAL"):
             # Suggested palette / calibration: rendering-
@@ -720,6 +815,16 @@ def _decode_png(path):
                     raise PngError(
                         "%s: sPLT entries not sorted by frequency"
                         % path)
+                colours = [
+                    rest[1 + entry * i:
+                         1 + entry * i + entry
+                         - (2 if entry == 6 else 4)]
+                    for i in range((len(rest) - 1) // entry)]
+                if len(set(colours)) != len(colours):
+                    # One colour at two frequencies is two
+                    # claims about the same palette entry.
+                    raise PngError(
+                        "%s: sPLT duplicate colour entry" % path)
             else:
                 # name, x0, x1, equation type, parameter
                 # count, unit name, then NUL-separated ASCII
@@ -739,9 +844,11 @@ def _decode_png(path):
                 params = [] if unit_end < 0 else \
                     rest[unit_end + 1:].split(b"\x00")
                 import re as _re
-                if x0 == x1 or want_params is None \
+                if x0 >= x1 or want_params is None \
                         or nparams != want_params \
                         or unit_end < 0 \
+                        or any(not 32 <= c <= 126
+                               for c in rest[:unit_end]) \
                         or len(params) != nparams or any(
                             not _re.fullmatch(
                                 rb"[+-]?([0-9]+(\.[0-9]*)?"

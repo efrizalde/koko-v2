@@ -451,8 +451,8 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
     for tag, (checksum, offset, length) in tables.items():
         raw = data[offset:offset + length]
         if tag == b"head":
-            if length < 54:
-                return "short head table"
+            if length != 54:
+                return "head table length is not 54"
             if struct.unpack_from(">I", raw, 12)[0] != 0x5F0F3CF5:
                 return "bad head magic"
             # checkSumAdjustment is zeroed for the table sum.
@@ -482,6 +482,12 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
         return struct.unpack_from(">I", raw, at)[0]
 
     head = table(b"head")
+    # Version and direction hint are not decoration: a head
+    # claiming another version, or a hint outside -2..2, is
+    # a face layout engines read differently from the gate.
+    if u32(head, 0) != 0x00010000 \
+            or i16(head, 48) not in (-2, -1, 0, 1, 2):
+        return "bad head version/direction hint"
     if not 16 <= u16(head, 18) <= 16384:
         return "head unitsPerEm out of range"
     if i16(head, 36) > i16(head, 40) \
@@ -497,30 +503,74 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
         return "short maxp table"
     num_glyphs = u16(maxp, 4)
     if b"glyf" in tables:
-        if u32(maxp, 0) != 0x00010000 or len(maxp) < 32:
+        if u32(maxp, 0) != 0x00010000 or len(maxp) != 32:
             return "maxp is not version 1.0 for glyf outlines"
-    elif u32(maxp, 0) != 0x00005000:
+        if u16(maxp, 14) not in (1, 2):
+            return "maxp maxZones outside 1..2"
+    elif u32(maxp, 0) != 0x00005000 or len(maxp) != 6:
         return "maxp is not version 0.5 for CFF outlines"
     if num_glyphs < 2:
         return "maxp declares no glyphs past .notdef"
     hhea = table(b"hhea")
-    if len(hhea) < 36 or u32(hhea, 0) != 0x00010000:
+    if len(hhea) != 36 or u32(hhea, 0) != 0x00010000:
         return "bad hhea table"
     if i16(hhea, 4) <= i16(hhea, 6) or u16(hhea, 10) == 0 \
             or i16(hhea, 32) != 0:
         return "hhea metrics unusable"
+    if any(i16(hhea, at) for at in (24, 26, 28, 30)) \
+            or (i16(hhea, 18) == 0 and i16(hhea, 20) == 0):
+        # Reserved fields are zero and the caret slope is a
+        # direction: both-zero rise/run names no caret a
+        # layout engine can place.
+        return "hhea reserved/caret fields bad"
     num_hmetrics = u16(hhea, 34)
     if not 1 <= num_hmetrics <= num_glyphs:
         return "hhea numberOfHMetrics outside glyph count"
-    if len(table(b"hmtx")) < 4 * num_hmetrics \
+    if len(table(b"hmtx")) != 4 * num_hmetrics \
             + 2 * (num_glyphs - num_hmetrics):
-        return "hmtx too short for glyph count"
+        # Trailing hmtx bytes are metrics no glyph owns;
+        # a short table is bearings read from the next table.
+        return "hmtx length disagrees with glyph count"
+    hmtx_all = table(b"hmtx")
+    advances = []
+    bearings = []
+    for i in range(num_glyphs):
+        if i < num_hmetrics:
+            advances.append(u16(hmtx_all, 4 * i))
+            bearings.append(i16(hmtx_all, 4 * i + 2))
+        else:
+            advances.append(u16(hmtx_all, 4 * (num_hmetrics - 1)))
+            bearings.append(i16(
+                hmtx_all, 4 * num_hmetrics + 2 * (i - num_hmetrics)))
+    if u16(hhea, 10) != max(advances) \
+            or i16(hhea, 12) != min(bearings):
+        # advanceWidthMax/minLeftSideBearing are defined as
+        # these extrema; a drifted copy clips or shifts text
+        # in engines that trust hhea over hmtx.
+        return "hhea advance/bearing extrema disagree"
     os2 = table(b"OS/2")
     os2_version = u16(os2, 0) if len(os2) >= 2 else 99
     os2_len = {0: 68, 1: 78, 2: 96, 3: 96, 4: 96, 5: 100}
     if os2_version not in os2_len \
             or len(os2) != os2_len[os2_version]:
         return "OS/2 version/length disagree"
+    fs_type = u16(os2, 8)
+    if not 1 <= u16(os2, 4) <= 1000 \
+            or not 1 <= u16(os2, 6) <= 9 \
+            or fs_type & ~0x030E \
+            or bin(fs_type & 0x000E).count("1") > 1 \
+            or any(not 0x20 <= c <= 0x7E for c in os2[58:62]) \
+            or u16(os2, 64) > u16(os2, 66):
+        # Weight/width classes outside their ranges, reserved
+        # or mutually exclusive embedding bits, a vendor id
+        # that is not printable ASCII, or a first char past
+        # the last: selection and licensing read these, and
+        # the identity gate only pinned weight for the five
+        # shipped names.
+        return "OS/2 class/embedding/vendor fields bad"
+    if os2_version >= 2 and (i16(os2, 86) <= 0
+                             or i16(os2, 88) <= 0):
+        return "OS/2 x/cap height unusable"
     fs_selection = u16(os2, 62)
     if fs_selection & ~0x3FF \
             or fs_selection & 0x20 and fs_selection & 0x40:
@@ -533,27 +583,107 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             0x00010000, 0x00020000, 0x00025000, 0x00030000,
             0x00040000):
         return "bad post table"
-    if u32(post, 0) == 0x00020000 and (
-            len(post) < 34 + 2 * num_glyphs
-            or u16(post, 32) != num_glyphs):
-        return "post glyph count disagrees with maxp"
+    post_format = u32(post, 0)
+    if post_format in (0x00010000, 0x00030000) \
+            and len(post) != 32:
+        return "post table length disagrees with format"
+    if post_format == 0x00025000 \
+            and len(post) != 32 + num_glyphs:
+        return "post table length disagrees with format"
+    if post_format == 0x00040000 \
+            and len(post) != 32 + 2 * num_glyphs:
+        return "post table length disagrees with format"
+    if post_format == 0x00020000:
+        if len(post) < 34 + 2 * num_glyphs \
+                or u16(post, 32) != num_glyphs:
+            return "post glyph count disagrees with maxp"
+        # The index array was bounded but never read: an
+        # index past the custom names, a custom name no
+        # glyph references, a duplicate or non-printable
+        # name, or bytes the Pascal strings do not consume
+        # counted as glyph naming no reader can resolve.
+        indices = struct.unpack_from(
+            ">%dH" % num_glyphs, post, 34)
+        pos = 34 + 2 * num_glyphs
+        custom = []
+        while pos < len(post):
+            size = post[pos]
+            if size == 0 or pos + 1 + size > len(post) \
+                    or any(not 33 <= c <= 126
+                           for c in post[pos + 1:pos + 1 + size]):
+                return "post custom glyph name bad"
+            custom.append(post[pos + 1:pos + 1 + size])
+            pos += 1 + size
+        if len(set(custom)) != len(custom) \
+                or {idx - 258 for idx in indices if idx >= 258} \
+                != set(range(len(custom))):
+            return "post glyph name index outside table"
     name = table(b"name")
     if len(name) < 6 or u16(name, 0) not in (0, 1):
         return "bad name table"
     name_count, name_storage = u16(name, 2), u16(name, 4)
     records_end = 6 + 12 * name_count
+    lang_tags = []
     if u16(name, 0) == 1:
         if records_end + 2 > len(name):
             return "name langTag records outside table"
-        records_end += 2 + 4 * u16(name, records_end)
-    if records_end > len(name) \
-            or not records_end <= name_storage <= len(name):
+        lang_count = u16(name, records_end)
+        for i in range(lang_count):
+            at = records_end + 2 + 4 * i
+            if at + 4 > len(name):
+                return "name langTag records outside table"
+            lang_tags.append((u16(name, at), u16(name, at + 2)))
+        records_end += 2 + 4 * lang_count
+    if records_end > len(name) or name_storage != records_end:
+        # A gap before string storage is bytes no record
+        # owns; storage inside the records reads them as text.
         return "name records outside table"
+    # Records are sorted by platform/encoding/language/id
+    # with no duplicates (PostScript duplicates are the
+    # identity gate's to name), on encodings those platforms
+    # define, and every string decodes in its encoding
+    # without control characters: only the PostScript
+    # records were ever read, so a second family record, an
+    # unsorted table a binary search misses, or a licence
+    # string of controls counted as the shipped identity.
+    prev_key = None
+    name_strings = []
     for i in range(name_count):
-        str_len = u16(name, 6 + 12 * i + 8)
-        str_off = u16(name, 6 + 12 * i + 10)
-        if name_storage + str_off + str_len > len(name):
+        platform, encoding, language, name_id, str_len, \
+            str_off = struct.unpack_from(
+                ">HHHHHH", name, 6 + 12 * i)
+        key = (platform, encoding, language, name_id)
+        if prev_key is not None and key <= prev_key \
+                and not (key == prev_key and name_id == 6):
+            return "name records unsorted or duplicated"
+        prev_key = key
+        if platform == 0 and encoding > 6 \
+                or platform == 3 and encoding not in (
+                    0, 1, 2, 3, 4, 5, 6, 10):
+            return "name record encoding undefined"
+        name_strings.append(
+            (platform, encoding, str_len, str_off))
+    name_strings += [(3, 1, str_len, str_off)
+                     for str_len, str_off in lang_tags]
+    for platform, encoding, str_len, str_off in name_strings:
+        if str_len == 0 \
+                or name_storage + str_off + str_len > len(name):
             return "name string outside table"
+        raw = name[name_storage + str_off:
+                   name_storage + str_off + str_len]
+        if platform == 0 or (platform == 3
+                             and encoding in (0, 1, 10)):
+            if str_len % 2:
+                return "name string is not UTF-16BE"
+            try:
+                text = raw.decode("utf-16-be")
+            except UnicodeDecodeError:
+                return "name string is not UTF-16BE"
+            if any((ord(c) < 32 and c != "\n")
+                   or 127 <= ord(c) <= 159 for c in text):
+                return "name string has control characters"
+        elif any((c < 32 and c != 10) or c == 127 for c in raw):
+            return "name string has control characters"
     outlined_ids = None
     if b"glyf" in tables:
         glyf = table(b"glyf")
@@ -595,6 +725,10 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
         # disagrees shifts the outline from its metrics.
         hmtx = table(b"hmtx")
         components = {}
+        composite_parts = {}
+        boxes = {}
+        simple_stats = {}
+        glyph_instructions = {}
         outlined_ids = set()
         for i in range(num_glyphs):
             start, end = offsets[i], offsets[i + 1]
@@ -608,6 +742,7 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             if contours == 0 or bbox[0] > bbox[2] \
                     or bbox[1] > bbox[3]:
                 return 'glyph outline header unusable'
+            boxes[i] = bbox
             if i < num_hmetrics:
                 lsb = i16(hmtx, 4 * i + 2)
             else:
@@ -627,7 +762,8 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                     return 'glyph contour end points bad'
                 total_pts = end_pts[-1] + 1
                 pos = start + 10 + 2 * contours
-                pos += 2 + u16(glyf, pos)
+                glyph_instructions[i] = u16(glyf, pos)
+                pos += 2 + glyph_instructions[i]
                 if pos > end:
                     return 'glyph instructions truncated'
                 flags = []
@@ -688,10 +824,12 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                     return 'glyph contour degenerate'
                 if end - pos > 3 or any(glyf[pos:end]):
                     return 'glyph trailing bytes bad'
+                simple_stats[i] = (total_pts, contours)
                 outlined_ids.add(i)
             else:
                 pos = start + 10
                 comps = []
+                parts = []
                 comp_flags = 0
                 while True:
                     if pos + 4 > end:
@@ -703,41 +841,68 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                             or comp >= num_glyphs or comp == i:
                         return 'composite component bad'
                     comps.append(comp)
-                    pos += 4 if comp_flags & 0x0001 else 2
+                    if comp_flags & 0x0800 and comp_flags & 0x1000:
+                        return "composite offset scaling bad"
+                    if comp_flags & 0x0001:
+                        if pos + 4 > end:
+                            return "composite glyph truncated"
+                        arg_fmt = ">hh" if comp_flags & 0x0002 \
+                            else ">HH"
+                        arg1, arg2 = struct.unpack_from(
+                            arg_fmt, glyf, pos)
+                        pos += 4
+                    else:
+                        if pos + 2 > end:
+                            return "composite glyph truncated"
+                        arg_fmt = ">bb" if comp_flags & 0x0002 \
+                            else ">BB"
+                        arg1, arg2 = struct.unpack_from(
+                            arg_fmt, glyf, pos)
+                        pos += 2
                     if comp_flags & 0x00C8 not in (
                             0, 0x0008, 0x0040, 0x0080):
-                        return 'composite scale flags bad'
+                        return "composite scale flags bad"
+                    matrix = (16384, 0, 0, 16384)
                     if comp_flags & 0x0008:
                         if pos + 2 > end or i16(glyf, pos) == 0:
-                            return 'composite scale zero'
+                            return "composite scale zero"
+                        scale = i16(glyf, pos)
+                        matrix = (scale, 0, 0, scale)
                         pos += 2
                     elif comp_flags & 0x0040:
                         if pos + 4 > end \
                                 or i16(glyf, pos) == 0 \
                                 or i16(glyf, pos + 2) == 0:
-                            return 'composite scale zero'
+                            return "composite scale zero"
+                        matrix = (i16(glyf, pos), 0, 0,
+                                  i16(glyf, pos + 2))
                         pos += 4
                     elif comp_flags & 0x0080:
                         if pos + 8 > end:
-                            return 'composite glyph truncated'
-                        matrix = [i16(glyf, pos + 2 * k)
-                                  for k in range(4)]
+                            return "composite glyph truncated"
+                        matrix = tuple(i16(glyf, pos + 2 * k)
+                                       for k in range(4))
                         if matrix[0] * matrix[3] \
                                 - matrix[1] * matrix[2] == 0:
-                            return 'composite scale zero'
+                            return "composite scale zero"
                         pos += 8
+                    parts.append((comp, comp_flags, arg1, arg2,
+                                  matrix))
                     if pos > end:
                         return 'composite glyph truncated'
                     if not comp_flags & 0x0020:
                         break
+                glyph_instructions[i] = 0
                 if comp_flags & 0x0100:
                     if pos + 2 > end \
                             or pos + 2 + u16(glyf, pos) > end:
-                        return 'composite instructions bad'
-                    pos += 2 + u16(glyf, pos)
+                        return "composite instructions bad"
+                    glyph_instructions[i] = u16(glyf, pos)
+                    pos += 2 + glyph_instructions[i]
                 if end - pos > 3 or any(glyf[pos:end]):
-                    return 'composite trailing bytes bad'
+                    return "composite trailing bytes bad"
                 components[i] = comps
+                composite_parts[i] = parts
 
         def renders(gid, seen):
             if gid in outlined_ids:
@@ -759,7 +924,120 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             if verdict:
                 outlined_ids.add(gid)
         if not any(g >= 1 for g in outlined_ids):
-            return 'no glyph past .notdef has an outline'
+            return "no glyph past .notdef has an outline"
+        # The summary tables must agree with the outlines
+        # they summarise: head's bbox is the union of glyph
+        # bboxes, hhea's minRSB/xMaxExtent are extrema over
+        # advance/bearing/width, a composite's bbox is the
+        # tight enclosure of its transformed components,
+        # point-matching names points that exist, and maxp's
+        # maxima cover the points/contours/components/
+        # depth/instructions actually present. Each drifted
+        # copy passed every checksum while engines trusting
+        # the summary clipped, shifted, or under-allocated
+        # the glyphs the gate had just verified.
+        if boxes:
+            union = (min(b[0] for b in boxes.values()),
+                     min(b[1] for b in boxes.values()),
+                     max(b[2] for b in boxes.values()),
+                     max(b[3] for b in boxes.values()))
+            if union != tuple(i16(head, at)
+                              for at in (36, 38, 40, 42)):
+                return "head bbox disagrees with glyphs"
+            widths = [boxes[i][2] - boxes[i][0] if i in boxes
+                      else 0 for i in range(num_glyphs)]
+            if i16(hhea, 14) != min(
+                    advances[i] - bearings[i] - widths[i]
+                    for i in range(num_glyphs)) \
+                    or i16(hhea, 16) != max(
+                        bearings[i] + widths[i]
+                        for i in range(num_glyphs)):
+                return "hhea bearing extrema disagree"
+        totals_memo = {}
+
+        def totals(gid, seen):
+            if gid in totals_memo:
+                return totals_memo[gid]
+            if gid in seen:
+                return None
+            if gid in simple_stats:
+                result = (*simple_stats[gid], 0)
+            elif gid in components:
+                sub = [totals(c, seen | {gid})
+                       for c in components[gid]]
+                if any(v is None for v in sub):
+                    return None
+                result = (sum(v[0] for v in sub),
+                          sum(v[1] for v in sub),
+                          1 + max(v[2] for v in sub))
+            else:
+                result = (0, 0, 0)
+            totals_memo[gid] = result
+            return result
+
+        comp_totals = [totals(gid, set()) for gid in components]
+        if any(v is None for v in comp_totals):
+            return "composite glyph cycle"
+        if u16(maxp, 6) < max(
+                (v[0] for v in simple_stats.values()), default=0) \
+                or u16(maxp, 8) < max(
+                    (v[1] for v in simple_stats.values()),
+                    default=0) \
+                or u16(maxp, 10) < max(
+                    (v[0] for v in comp_totals), default=0) \
+                or u16(maxp, 12) < max(
+                    (v[1] for v in comp_totals), default=0) \
+                or u16(maxp, 26) < max(
+                    glyph_instructions.values(), default=0) \
+                or u16(maxp, 28) < max(
+                    (len(c) for c in components.values()),
+                    default=0) \
+                or u16(maxp, 30) < max(
+                    (v[2] for v in comp_totals), default=0):
+            return "maxp maxima understate the outlines"
+        for gid, parts in composite_parts.items():
+            if all(flags & 0x0002 for _c, flags, _a, _b, _m
+                   in parts):
+                xs = []
+                ys = []
+                for comp, _flags, dx, dy, matrix in parts:
+                    if comp not in boxes:
+                        continue
+                    box = boxes[comp]
+                    for x in (box[0], box[2]):
+                        for y in (box[1], box[3]):
+                            xs.append(matrix[0] * x
+                                      + matrix[1] * y
+                                      + dx * 16384)
+                            ys.append(matrix[2] * x
+                                      + matrix[3] * y
+                                      + dy * 16384)
+                if xs:
+                    tight = (min(xs) // 16384,
+                             min(ys) // 16384,
+                             -((-max(xs)) // 16384),
+                             -((-max(ys)) // 16384))
+                    diagonal = all(
+                        m[1] == 0 and m[2] == 0
+                        for _c, _f, _a, _b, m in parts)
+                    inside = (tight[0] <= boxes[gid][0]
+                              and tight[1] <= boxes[gid][1]
+                              and boxes[gid][2] <= tight[2]
+                              and boxes[gid][3] <= tight[3])
+                    if boxes[gid] != tight and (
+                            diagonal or not inside):
+                        return (
+                            "composite bbox disagrees with parts")
+            else:
+                accumulated = 0
+                for comp, flags, arg1, arg2, _m in parts:
+                    comp_points = totals(comp, set())[0]
+                    if not flags & 0x0002 and (
+                            arg1 >= accumulated
+                            or arg2 >= comp_points):
+                        return (
+                            "composite point match outside glyph")
+                    accumulated += comp_points
     elif len(table(b"CFF " if b"CFF " in tables else b"CFF2")) < 4:
         return "CFF table truncated"
     cmap = table(b"cmap")
@@ -770,15 +1048,28 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
         return "cmap encoding records outside table"
     mapped = False
     mapped_outlined = False
+    prev_encoding = None
     for i in range(num_subtables):
         platform, encoding, sub_off = struct.unpack_from(
             ">HHI", cmap, 4 + 8 * i)
-        if sub_off + 2 > len(cmap):
+        if prev_encoding is not None \
+                and (platform, encoding) <= prev_encoding:
+            # Encoding records are sorted with no duplicates;
+            # a second record for one platform/encoding is a
+            # second mapping a reader may pick instead.
+            return "cmap encoding records unsorted"
+        prev_encoding = (platform, encoding)
+        if sub_off < 4 + 8 * num_subtables \
+                or sub_off + 2 > len(cmap):
             return "cmap subtable outside table"
         fmt = u16(cmap, sub_off)
         if fmt not in (0, 2, 4, 6, 8, 10, 12, 13, 14):
             return "unknown cmap subtable format"
-        if fmt in (8, 10, 12, 13, 14):
+        if fmt == 14:
+            if sub_off + 6 > len(cmap):
+                return "cmap subtable truncated"
+            sub_len = u32(cmap, sub_off + 2)
+        elif fmt in (8, 10, 12, 13):
             if sub_off + 8 > len(cmap):
                 return "cmap subtable truncated"
             sub_len = u32(cmap, sub_off + 4)
@@ -788,11 +1079,82 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
             sub_len = u16(cmap, sub_off + 2)
         if sub_len < 4 or sub_off + sub_len > len(cmap):
             return "cmap subtable length outside table"
+        sub = cmap[sub_off:sub_off + sub_len]
+        # Formats the mapping walk does not read were only
+        # length-bounded: a format 6/12 with a nonzero
+        # reserved/language field or trailing bytes, a
+        # format 0 of the wrong size, or a format 14 whose
+        # variation selectors and UVS tables point nowhere
+        # counted as encoding evidence beside the real map.
+        if fmt == 0 and (sub_len != 262 or u16(sub, 4) != 0):
+            return "bad cmap format 0"
+        if fmt == 2 and (sub_len < 518 or u16(sub, 4) != 0):
+            return "bad cmap format 2"
+        if fmt == 6 and (sub_len < 10 or u16(sub, 4) != 0
+                         or sub_len != 10 + 2 * u16(sub, 8)
+                         or u16(sub, 6) + u16(sub, 8) > 65536):
+            return "bad cmap format 6"
+        if fmt in (8, 10, 12, 13) and (
+                sub_len < 12 or u16(sub, 2) != 0
+                or u32(sub, 8) != 0):
+            return "bad cmap reserved/language field"
+        if fmt == 8 and (sub_len < 8204
+                         or sub_len != 8204 + 12 * u32(sub, 8200)):
+            return "bad cmap format 8"
+        if fmt == 10 and (sub_len < 20
+                          or sub_len != 20 + 2 * u32(sub, 16)
+                          or u32(sub, 12) + u32(sub, 16)
+                          > 0x110000):
+            return "bad cmap format 10"
+        if fmt in (12, 13) and (sub_len < 16
+                                or sub_len
+                                != 16 + 12 * u32(sub, 12)):
+            return "bad cmap format 12/13 length"
+        if fmt == 14:
+            if sub_len < 10 + 11 * u32(sub, 6):
+                return "bad cmap format 14 length"
+            records_end = 10 + 11 * u32(sub, 6)
+            prev_selector = -1
+            for rec in range(u32(sub, 6)):
+                at = 10 + 11 * rec
+                selector = int.from_bytes(sub[at:at + 3], "big")
+                if not (0xFE00 <= selector <= 0xFE0F
+                        or 0xE0100 <= selector <= 0xE01EF) \
+                        or selector <= prev_selector:
+                    return "bad cmap variation selector"
+                prev_selector = selector
+                for kind, off_at in ((0, at + 3), (1, at + 7)):
+                    uvs_off = u32(sub, off_at)
+                    if uvs_off == 0:
+                        continue
+                    if uvs_off < records_end \
+                            or uvs_off + 4 > sub_len:
+                        return "cmap UVS table outside"
+                    count = u32(sub, uvs_off)
+                    entry = 4 if kind == 0 else 5
+                    if uvs_off + 4 + entry * count > sub_len:
+                        return "cmap UVS table outside"
+                    prev_code = -1
+                    for k in range(count):
+                        at2 = uvs_off + 4 + entry * k
+                        code = int.from_bytes(
+                            sub[at2:at2 + 3], "big")
+                        if code <= prev_code or code > 0x10FFFF:
+                            return "bad cmap UVS code"
+                        if kind == 0:
+                            prev_code = code + sub[at2 + 3]
+                            if prev_code > 0x10FFFF:
+                                return "bad cmap UVS code"
+                        else:
+                            prev_code = code
+                            glyph = u16(sub, at2 + 3)
+                            if glyph == 0 or glyph >= num_glyphs:
+                                return (
+                                    "cmap UVS glyph outside count")
         unicode_sub = platform == 0 or (
             platform == 3 and encoding in (1, 10))
         if not unicode_sub:
             continue
-        sub = cmap[sub_off:sub_off + sub_len]
         glyphs = []
         if fmt == 4:
             if sub_len < 16 or u16(sub, 6) % 2:
@@ -824,11 +1186,16 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                            for k in range(seg_count - 1)):
                 return "bad cmap format 4 segment bounds"
             total_codes = 0
+            referenced_end = 16 + 8 * seg_count
             for seg in range(seg_count - 1):
                 total_codes += ends[seg] - starts[seg] + 1
                 if total_codes > 1048576:
                     return "bad cmap format 4 segments"
                 if range_offs[seg]:
+                    referenced_end = max(
+                        referenced_end,
+                        range_off_at + 2 * seg + range_offs[seg]
+                        + 2 * (ends[seg] - starts[seg] + 1))
                     for code in range(starts[seg],
                                       ends[seg] + 1):
                         at = range_off_at + 2 * seg \
@@ -865,6 +1232,10 @@ def _check_sfnt(data: bytes, base: int) -> str | None:
                             glyphs.append(b)
                         elif b >= 1:
                             glyphs.append(max(a, 1))
+            if sub_len != referenced_end:
+                # Glyph-array bytes no segment references are
+                # a second, unread mapping in the same table.
+                return "cmap format 4 trailing glyph array"
         elif fmt == 6:
             if sub_len < 10:
                 return "bad cmap format 6"
