@@ -83,6 +83,7 @@ impl Koko {
                     |check| check.confirm_label().to_string(),
                 ),
                 can_store: has_workspace
+                    && !self.requests.secret_storing
                     && !self.requests.manual_value.trim().is_empty()
                     && !self.requests.secret_name.trim().is_empty()
                     && !self.requests.secret_file.trim().is_empty()
@@ -119,6 +120,7 @@ impl Koko {
                 |check| check.confirm_label().to_string(),
             ),
             can_store: has_workspace
+                && !self.requests.secret_storing
                 && !self.requests.secret_name.trim().is_empty()
                 && !self.requests.secret_file.trim().is_empty()
                 && !check.is_some_and(|check| check.blocked()),
@@ -326,6 +328,7 @@ impl Koko {
             return Vec::new();
         };
         let mut frames = Vec::new();
+        let mut sent = false;
         match &item {
             StackItem::Approval(request) => {
                 let forwards = approval_card(request, &self.provider_kind(), "").reason_forwards;
@@ -333,15 +336,29 @@ impl Koko {
                 if forwards {
                     frames
                         .extend(self.respond(&request.id, ApprovalDecision::Deny { reason: note }));
+                    sent = !frames.is_empty();
                 } else {
                     frames
                         .extend(self.respond(&request.id, ApprovalDecision::Deny { reason: None }));
-                    if let Some(text) = note {
+                    sent = !frames.is_empty();
+                    // The note queues behind a decline that
+                    // actually issued: a second press while
+                    // the first is sending (or the answer
+                    // floor, or a dropped offline frame)
+                    // queues nothing, or the same note
+                    // lands twice in the thread.
+                    if sent && let Some(text) = note {
                         frames.extend(self.queue_text(store, text));
                     }
                 }
             }
             StackItem::Async(_) => {}
+        }
+        if !sent {
+            // Nothing was declined: the note draft and
+            // its field stay for the retry instead of
+            // clearing over a decline that never sent.
+            return frames;
         }
         if let StackItem::Approval(request) = &item {
             self.requests

@@ -196,6 +196,8 @@ mod pick_whitespace_tests;
 #[cfg(test)]
 mod problem_slot_tests;
 #[cfg(test)]
+mod request_submit_guard_tests;
+#[cfg(test)]
 mod restore_bogus_tests;
 #[cfg(test)]
 mod rows_ui_state_tests;

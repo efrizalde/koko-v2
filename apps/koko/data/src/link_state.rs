@@ -615,6 +615,9 @@ impl Koko {
         // Request card answer in flight: the card stays in
         // the stack, so it must be answerable again.
         self.requests.sending_id.clear();
+        // A secret store in flight died too; its guard
+        // must not wedge the strip after reconnect.
+        self.requests.secret_storing = false;
         if let Some(state) = &mut self.requests.question {
             state.sending = false;
         }

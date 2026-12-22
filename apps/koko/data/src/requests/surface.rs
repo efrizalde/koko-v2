@@ -41,6 +41,7 @@ impl Koko {
                 }
             }
             "secrets.store" => {
+                self.requests.secret_storing = false;
                 if self.requests.manual_secret {
                     self.requests.manual_secret = false;
                     self.requests.manual_value.clear();
@@ -102,6 +103,9 @@ impl Koko {
         if base == LOGIN_HANDOFF_TAG {
             self.login_on_handoff_failed(message);
         } else if base == "secrets.store" || base == "secrets.target" {
+            if base == "secrets.store" {
+                self.requests.secret_storing = false;
+            }
             self.requests.error = message.to_string();
             self.announce();
         }
@@ -138,8 +142,15 @@ impl Koko {
         if code.is_empty() {
             return Vec::new();
         }
-        self.requests.code_text.clear();
-        self.requests_act(store, "paste", Some(code))
+        let frames = self.requests_act(store, "paste", Some(code));
+        // As the callback address: the draft is kept
+        // when nothing could be sent (no live card, link
+        // down), so the pasted code can be retried
+        // instead of re-pasted from wherever it came.
+        if !frames.is_empty() {
+            self.requests.code_text.clear();
+        }
+        frames
     }
 
     /// Toggles one coordinator change row.
