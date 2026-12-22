@@ -534,6 +534,14 @@ impl Koko {
         let Some(thread) = self.shell_thread(thread_id).cloned() else {
             return frames;
         };
+        // An offline archive drops unsent: removing
+        // the thread, bumping the archived count, and
+        // toasting "Thread archived" (arming its undo)
+        // claimed an archive the daemon never heard
+        // of. Nothing changes until it can send.
+        if !self.link.is_live() {
+            return frames;
+        }
         // Tagged per thread: archiving a second thread
         // supersedes nothing about the first, whose answer
         // (above all its failure, which resyncs) must still

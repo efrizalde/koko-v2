@@ -19,7 +19,15 @@
 //! kind: an offline accept spent the dialog (and
 //! its optimistic reset) and an offline undo spent
 //! the toast, both over dropped sends; they now
-//! stay for a retry after reconnect.
+//! stay for a retry after reconnect. The optimistic
+//! shell mutations are the same shape: an offline
+//! archive/remove/space-move renamed or removed rows
+//! and toasted over dropped sends, an offline rename
+//! commit spent the editor, and an offline terminal
+//! send/close spent the typed line and the terminal;
+//! each now keeps its state until it can send, and
+//! the fork-note/usage loading flags hold only while
+//! their fetch actually issued.
 
 use super::*;
 
@@ -291,4 +299,106 @@ fn offline_confirm_and_toast_undo_keep_their_one_shot() {
     });
     assert_eq!(koko.shell_toast_action(&store, 9).len(), 1);
     assert!(koko.shell.toasts.is_empty());
+}
+
+fn shell_fixture(koko: &mut Koko) {
+    koko.projects =
+        vec![serde_json::from_value(json!({"id": "p1", "name": "Alpha", "path": "/a"})).unwrap()];
+    koko.threads = vec![
+        serde_json::from_value(json!({
+            "id": "t1", "title": "Work", "project_id": "p1",
+            "provider": {"kind": "claude-code", "instance": "default"}
+        }))
+        .unwrap(),
+    ];
+    koko.selected_id = Some("t1".to_string());
+}
+
+#[test]
+fn offline_shell_mutations_keep_rows_and_editor() {
+    let mut koko = Koko::default();
+    let store = Store::default();
+    shell_fixture(&mut koko);
+    // Archive: no row removal, count, or undo toast.
+    assert!(koko.shell_archive_thread(&store, "t1").is_empty());
+    assert_eq!(koko.threads.len(), 1);
+    assert!(koko.archived_counts.is_empty());
+    assert!(koko.shell.toasts.is_empty());
+    assert!(koko.shell.archived_selected.is_none());
+    // Space move: no optimistic move, no moved toast.
+    assert!(
+        koko.shell_move_project_space(
+            &store,
+            "p1",
+            Some("s1".to_string()),
+            shell_ui::MoveAnnouncement::Announce,
+        )
+        .is_empty()
+    );
+    assert_eq!(koko.projects[0].space_id, None);
+    assert!(koko.shell.toasts.is_empty());
+    // Rename commit: the editor and the old name stay.
+    koko.shell.rename = Some(shell_ui::RenameState {
+        kind: "thread",
+        id: "t1".to_string(),
+        text: "Renamed".to_string(),
+    });
+    assert!(koko.shell_rename_commit().is_empty());
+    assert!(koko.shell.rename.is_some());
+    assert_eq!(koko.threads[0].title, "Work");
+    // An empty title is a local cancel, still closes.
+    koko.shell.rename.as_mut().unwrap().text = "  ".to_string();
+    assert!(koko.shell_rename_commit().is_empty());
+    assert!(koko.shell.rename.is_none());
+    // Remove project: project, threads, selection stay.
+    assert!(koko.shell_remove_project("p1").is_empty());
+    assert_eq!(koko.projects.len(), 1);
+    assert_eq!(koko.threads.len(), 1);
+    assert_eq!(koko.selected_id.as_deref(), Some("t1"));
+
+    // Live, the archive spends its one shot as before.
+    let mut koko = live_koko();
+    shell_fixture(&mut koko);
+    assert_eq!(koko.shell_archive_thread(&store, "t1").len(), 1);
+    assert!(koko.threads.is_empty());
+    assert_eq!(koko.shell.toasts.len(), 1);
+}
+
+#[test]
+fn offline_terminal_send_and_close_keep_line_and_terminal() {
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Default::default()
+    };
+    koko.shell.terminals = vec![shell_ui::TerminalUi {
+        id: "term1".to_string(),
+        thread_id: "t1".to_string(),
+        title: "Terminal".to_string(),
+        lines: Vec::new(),
+        partial: String::new(),
+        running: true,
+        subscribed: false,
+        input: "cargo test".to_string(),
+    }];
+    assert!(koko.shell_terminal_send().is_empty());
+    assert_eq!(
+        koko.shell.terminals[0].input, "cargo test",
+        "the typed line stays for a retry"
+    );
+    assert!(koko.shell.terminal_pending_inputs.is_empty());
+    assert!(koko.shell_terminal_close("term1").is_empty());
+    assert_eq!(koko.shell.terminals.len(), 1);
+}
+
+#[test]
+fn offline_fork_pick_and_usage_hold_no_loading() {
+    let mut koko = Koko::default();
+    fork_sheet(&mut koko);
+    koko.shell.fork.as_mut().unwrap().machine_id = None;
+    assert!(koko.shell_fork_pick_machine("m1").is_empty());
+    let fork = koko.shell.fork.as_ref().unwrap();
+    assert_eq!(fork.machine_id.as_deref(), Some("m1"));
+    assert!(!fork.note_loading, "no fetch issued, no spinner");
+    assert!(koko.shell_usage_fetch().is_empty());
+    assert!(!koko.shell.usage.loading);
 }

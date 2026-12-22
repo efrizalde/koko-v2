@@ -152,6 +152,32 @@ make_file() {
         esac
         printf "$pe_subsys" |
           dd of="$1" bs=1 seek=156 conv=notrunc 2>/dev/null
+        # Optional-header map the loader walks: image base
+        # 0x140000000 at +24 (file 112), SectionAlignment
+        # 0x1000 / FileAlignment 0x200 at 120/124,
+        # SizeOfImage (section end rounded to 0x1000) /
+        # SizeOfHeaders 512 at 144/148, stack/heap
+        # reserve 1MiB commit 0x1000 at 160.., and
+        # NumberOfRvaAndSizes 16 at 196 (directories at
+        # 200 stay zero except the dll export stamp). A
+        # zeroed map encoded the silent pass where the
+        # gates never read it.
+        printf '\000\000\000\100\001\000\000\000' |
+          dd of="$1" bs=1 seek=112 conv=notrunc 2>/dev/null
+        printf '\000\020\000\000\000\002\000\000' |
+          dd of="$1" bs=1 seek=120 conv=notrunc 2>/dev/null
+        pe_soi=$(( (4096 + ($2 - 512) + 4095) / 4096 * 4096 ))
+        printf "$(printf '\\%03o\\%03o\\%03o\\%03o' \
+          $((pe_soi % 256)) $(((pe_soi / 256) % 256)) \
+          $(((pe_soi / 65536) % 256)) \
+          $(((pe_soi / 16777216) % 256)))" |
+          dd of="$1" bs=1 seek=144 conv=notrunc 2>/dev/null
+        printf '\000\002\000\000' |
+          dd of="$1" bs=1 seek=148 conv=notrunc 2>/dev/null
+        printf '\000\000\020\000\000\000\000\000\000\020\000\000\000\000\000\000\000\000\020\000\000\000\000\000\000\020\000\000\000\000\000\000' |
+          dd of="$1" bs=1 seek=160 conv=notrunc 2>/dev/null
+        printf '\020\000\000\000' |
+          dd of="$1" bs=1 seek=196 conv=notrunc 2>/dev/null
         # Section header at 328: .text, virtual size/address
         # at +8/+12, raw size/ptr at +16/+20, characteristics
         # CODE|EXECUTE|READ (0x60000020) at +36.
@@ -844,6 +870,23 @@ printf '\114\001' |
 printf '\013\001' |
   dd of="$TMP/win-setup-i386/koko-setup.exe" bs=1 seek=88 \
     conv=notrunc 2>/dev/null
+# A real Inno loader is a PE32 image throughout, not a PE32+
+# map with the magic flipped: restamp the PE32 layout
+# (image base 0x400000, stack/heap dwords, 16 directories
+# at optional+96, all zero here).
+python3 - "$TMP/win-setup-i386/koko-setup.exe" <<'PYEOF'
+import struct, sys
+path = sys.argv[1]
+data = bytearray(open(path, "rb").read())
+struct.pack_into("<I", data, 112, 0)  # BaseOfData
+struct.pack_into("<I", data, 116, 0x400000)
+struct.pack_into("<IIII", data, 160, 0x100000, 0x1000,
+                 0x100000, 0x1000)
+struct.pack_into("<I", data, 176, 0)  # LoaderFlags
+struct.pack_into("<I", data, 180, 16)
+data[184:312] = b"\0" * 128
+open(path, "wb").write(bytes(data))
+PYEOF
 verify windows-exact "$TMP/win-setup-i386"
 expect_status "windows-exact I386 installer real" 0
 
@@ -1637,6 +1680,16 @@ for spec in specs:
                              0x22 if exe_image else 0x2022)
             struct.pack_into("<H", data, 88, 0x20B)
             struct.pack_into("<H", data, 156, 3)
+            # Same optional-header map make_file writes.
+            struct.pack_into("<Q", data, 112, 0x140000000)
+            struct.pack_into("<II", data, 120, 0x1000, 0x200)
+            struct.pack_into(
+                "<II", data, 144,
+                (0x1000 + len(data) - 512 + 0xFFF) & ~0xFFF,
+                512)
+            struct.pack_into("<QQQQ", data, 160, 0x100000,
+                             0x1000, 0x100000, 0x1000)
+            struct.pack_into("<I", data, 196, 16)
             data[328:336] = b".text\0\0\0"
             # vsize/VA/raw size/raw ptr, characteristics
             # CODE|EXECUTE|READ: the section shape make_file
@@ -4673,7 +4726,7 @@ struct.pack_into("<H", data, 70, 2)  # two sections
 # Shrink .text (header at 328) so a disjoint sibling fits.
 struct.pack_into("<I", data, 336, 0x10000)  # virtual size
 struct.pack_into("<I", data, 344, 0x10000)  # raw size
-vsize, va, raw_size, raw_ptr = 0x1000, 0x20000, 0x1000, 100000
+vsize, va, raw_size, raw_ptr = 0x1000, 0x20000, 0x1000, 99840
 if variant == "bss":
     raw_size, raw_ptr = 0, 0
 elif variant == "past-eof":
@@ -4729,6 +4782,162 @@ stamp_sibling "$d/libkoko_logic.dll" raw-overlap
 regen_sums "$d"; update_manifest_hash "$d" libkoko_logic.dll
 run bash "$ROOT/scripts/release/dry-run.sh" "$d"
 expect_status "dry-run sibling raw overlap forged real rejected" 1
+# The optional header is the loader's map, and it was never
+# read past subsystem/entry: zero or non-power alignments,
+# SizeOfImage smaller than the sections, headers claiming
+# section bytes, commit over reserve, reserved fields set,
+# a directory count running into the section table, and
+# import/TLS/certificate directories pointing past EOF,
+# into BSS, or over section data all passed beside one
+# good .text. Directories backed by section raw bytes (or
+# the headers, for bound imports), a real certificate
+# table in the overlay, and fewer declared directories
+# are the valid controls.
+stamp_opt() { # <file> <variant>
+  python3 - "$1" "$2" <<'PYEOF2'
+import struct, sys
+path, variant = sys.argv[1], sys.argv[2]
+data = bytearray(open(path, "rb").read())
+def shrink_text():
+    struct.pack_into("<I", data, 336, 0x10000)
+    struct.pack_into("<I", data, 344, 0x10000)
+if variant == "image-base-zero":
+    struct.pack_into("<Q", data, 112, 0)
+elif variant == "image-base-unaligned":
+    struct.pack_into("<Q", data, 112, 0x140001000)
+elif variant == "section-align-zero":
+    struct.pack_into("<I", data, 120, 0)
+elif variant == "section-align-nonpow2":
+    struct.pack_into("<I", data, 120, 0x1800)
+elif variant == "file-align-small":
+    struct.pack_into("<I", data, 124, 256)
+elif variant == "file-align-nonpow2":
+    struct.pack_into("<I", data, 124, 0x300)
+elif variant == "align-order":
+    struct.pack_into("<II", data, 120, 0x200, 0x400)
+elif variant == "size-of-image-small":
+    struct.pack_into("<I", data, 144, 0x1000)
+elif variant == "size-of-image-unaligned":
+    struct.pack_into("<I", data, 144, 0x32800)
+elif variant == "size-of-headers-small":
+    struct.pack_into("<I", data, 148, 0)
+elif variant == "size-of-headers-over-raw":
+    struct.pack_into("<I", data, 148, 1024)
+elif variant == "stack-commit-over":
+    struct.pack_into("<Q", data, 168, 0x200000)
+elif variant == "heap-reserve-zero":
+    struct.pack_into("<Q", data, 176, 0)
+elif variant == "win32-version":
+    struct.pack_into("<I", data, 136, 1)
+elif variant == "loader-flags":
+    struct.pack_into("<I", data, 192, 1)
+elif variant == "num-dirs-17":
+    struct.pack_into("<I", data, 196, 17)
+elif variant == "num-dirs-over-opt":
+    struct.pack_into("<H", data, 84, 200)
+elif variant == "import-past-eof":
+    # Past the mapped section at any fixture size: a fixed
+    # 0x90000 lands inside the 1.1MB bundler host fixture.
+    struct.pack_into("<II", data, 208,
+                     0x1000 + len(data) + 0x10000, 0x100)
+elif variant == "import-bss":
+    shrink_text()
+    struct.pack_into("<H", data, 70, 2)
+    data[368:376] = b".data\0\0\0"
+    struct.pack_into("<IIII", data, 376, 0x1000, 0x20000, 0, 0)
+    struct.pack_into("<I", data, 404, 0x40000040)
+    struct.pack_into("<II", data, 208, 0x20000, 0x40)
+elif variant == "tls-half-empty":
+    struct.pack_into("<II", data, 272, 0x1000, 0)
+elif variant == "architecture-dir":
+    struct.pack_into("<II", data, 256, 0x1000, 8)
+elif variant == "reserved-dir":
+    struct.pack_into("<II", data, 320, 0x1000, 8)
+elif variant == "global-ptr-size":
+    struct.pack_into("<II", data, 264, 0x1000, 4)
+elif variant == "cert-past-eof":
+    struct.pack_into("<II", data, 232, len(data) - 8, 0x100)
+elif variant == "cert-over-section":
+    struct.pack_into("<II", data, 232, 512, 0x100)
+elif variant == "cert-bad-length":
+    shrink_text()
+    struct.pack_into("<II", data, 232, 150000, 256)
+    struct.pack_into("<IHH", data, 150000, 4096, 0x200, 2)
+elif variant == "section-va-unaligned":
+    struct.pack_into("<I", data, 104, 0x1800)
+    struct.pack_into("<I", data, 340, 0x1800)
+elif variant == "section-raw-unaligned":
+    shrink_text()
+    struct.pack_into("<I", data, 348, 768)
+elif variant == "entry-past-mapped":
+    struct.pack_into("<I", data, 336, 0x1000)
+    struct.pack_into("<I", data, 104, 0x3000)
+elif variant == "import-in-section":
+    struct.pack_into("<II", data, 208, 0x1100, 0x40)
+elif variant == "bound-import-in-headers":
+    struct.pack_into("<II", data, 288, 368, 8)
+elif variant == "global-ptr-valid":
+    struct.pack_into("<II", data, 264, 0x1100, 0)
+elif variant == "cert-valid":
+    shrink_text()
+    struct.pack_into("<II", data, 232, 150000, 256)
+    struct.pack_into("<IHH", data, 150000, 256, 0x200, 2)
+elif variant == "fewer-dirs":
+    struct.pack_into("<I", data, 196, 1)
+open(path, "wb").write(bytes(data))
+PYEOF2
+}
+for v in import-in-section bound-import-in-headers \
+         global-ptr-valid cert-valid fewer-dirs; do
+  d=$(q47_lib "pe-opt-$v")
+  make_file "$d/libkoko_logic.dll" 200000 MZ
+  stamp_opt "$d/libkoko_logic.dll" "$v"
+  verify release-lib "$d"
+  expect_status "release-lib $v passes" 0
+done
+for v in image-base-zero image-base-unaligned \
+         section-align-zero section-align-nonpow2 \
+         file-align-small file-align-nonpow2 align-order \
+         size-of-image-small size-of-image-unaligned \
+         size-of-headers-small size-of-headers-over-raw \
+         stack-commit-over heap-reserve-zero win32-version \
+         loader-flags num-dirs-17 num-dirs-over-opt \
+         import-past-eof import-bss tls-half-empty \
+         architecture-dir reserved-dir global-ptr-size \
+         cert-past-eof cert-over-section cert-bad-length \
+         section-va-unaligned section-raw-unaligned \
+         entry-past-mapped; do
+  d=$(q47_lib "pe-opt-$v")
+  make_file "$d/libkoko_logic.dll" 200000 MZ
+  stamp_opt "$d/libkoko_logic.dll" "$v"
+  verify release-lib "$d"
+  expect_status "release-lib optional header $v rejected" 1
+done
+# The bundler, collect, dry-run, and installer gates mirror
+# the same map check.
+make_file "$TMP/q47-bundle/host.exe" 1100000 MZ
+stamp_opt "$TMP/q47-bundle/host.exe" import-past-eof
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q47-bundle/host.exe" "$TMP/q47-bundle/app.plan" \
+  "$TMP/q47-bundle/koko_logic.dll" "$TMP/q47-bundle/fonts" \
+  "$TMP/q47-bundle/koko.exe"
+expect_status "bundler import directory past EOF rejected" 2
+make_file "$TMP/q47-collect/build/koko.exe" 200000 MZ
+stamp_opt "$TMP/q47-collect/build/koko.exe" size-of-image-small
+run bash -c 'cd "$1" && bash "$2/scripts/release/collect-artifacts.sh" windows unused build/koko.exe' _ "$TMP/q47-collect" "$ROOT"
+expect_status "collect size-of-image too small rejected" 1
+d=$(q47_lib dry-opt); make_file "$d/libkoko_logic.dll" 200000 MZ
+verify release-lib "$d"
+expect_status "dry-run optional fixture verifies real" 0
+stamp_opt "$d/libkoko_logic.dll" section-align-zero
+regen_sums "$d"; update_manifest_hash "$d" libkoko_logic.dll
+run bash "$ROOT/scripts/release/dry-run.sh" "$d"
+expect_status "dry-run zero section alignment forged real rejected" 1
+cp -R "$TMP/win-real" "$TMP/win-setup-import-past-eof"
+stamp_opt "$TMP/win-setup-import-past-eof/koko-setup.exe" \
+  import-past-eof
+verify windows-exact "$TMP/win-setup-import-past-eof"
+expect_status "windows-exact installer import past EOF rejected" 1
 
 echo "== zip entry gates =="
 # A payload zip is every entry, not the matched one: traversal,

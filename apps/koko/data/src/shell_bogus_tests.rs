@@ -94,7 +94,9 @@ fn usage_period_bogus_value_keeps_chosen_period() {
     }
     shell(&mut koko, "usagePeriod", &[Value::str("30d")]);
     assert_eq!(koko.shell.usage.period, "30d");
-    assert!(koko.shell.usage.loading);
+    // Offline the refetch drops unsent, so no loading
+    // flag wedges waiting for an answer that cannot come.
+    assert!(!koko.shell.usage.loading);
     shell(&mut koko, "usagePeriod", &[Value::str("all")]);
     assert_eq!(koko.shell.usage.period, "all");
 }
