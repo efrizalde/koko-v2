@@ -15,7 +15,16 @@
 //! check, a reclaim a sizes read, a different
 //! agent/row its own), an offline press holds no
 //! guard, and the tab fetches skip the slot a busy
-//! call owns.
+//! call owns. The update-all accessory, revoke-all,
+//! add-by-code join, and integrations login had no
+//! busy slot at all: a second dispatch sent a twin
+//! run-all, revoke-all, join, or login, and the last
+//! three shared a fold tag with other rows, so a
+//! neighbour's answer could supersede theirs. Each
+//! now holds its own guard on its own tag, settled
+//! by its answer, failure, or disconnect; a
+//! different row still goes through and its settle
+//! re-enables nothing of theirs.
 
 use super::*;
 use koko_core::settings_model::SettingsTab;
@@ -293,5 +302,196 @@ fn offline_settings_presses_hold_no_busy_guard() {
         koko.settings_page.storage_phase,
         settings_ui::StoragePhase::Idle
     );
+    assert!(store.staged_sockets().is_empty());
+}
+
+#[test]
+fn harness_update_all_sends_once_until_it_settles() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    press(&mut koko, &mut store, "harnessUpdateAll", &[]);
+    press(&mut koko, &mut store, "harnessUpdateAll", &[]);
+    assert_eq!(
+        staged_count(&store, "harness_updates.run_all"),
+        1,
+        "second press starts no twin run-all"
+    );
+    assert!(koko.settings_page.harness_update_all_busy);
+    // A single agent's update is a different row.
+    press(
+        &mut koko,
+        &mut store,
+        "harnessUpdate",
+        &[Value::str("codex")],
+    );
+    assert_eq!(staged_count(&store, "\"harness_updates.run\""), 1);
+    // The run-all answer settles only its own guard,
+    // even naming the agent still updating singly.
+    koko.settings_surface_event(
+        &mut store,
+        "settings.harness_run_all#1",
+        &json!({"kind": "codex"}),
+    );
+    assert!(!koko.settings_page.harness_update_all_busy);
+    assert_eq!(koko.settings_page.harness_busy, ["codex"]);
+    press(&mut koko, &mut store, "harnessUpdateAll", &[]);
+    assert_eq!(staged_count(&store, "harness_updates.run_all"), 2);
+    // Its failure re-enables the accessory for a retry.
+    koko.settings_surface_failed(&mut store, "settings.harness_run_all#2", "boom");
+    assert!(!koko.settings_page.harness_update_all_busy);
+    press(&mut koko, &mut store, "harnessUpdateAll", &[]);
+    assert_eq!(staged_count(&store, "harness_updates.run_all"), 3);
+}
+
+#[test]
+fn token_revoke_all_sends_once_until_it_settles() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    press(&mut koko, &mut store, "tokenRevokeAll", &[]);
+    press(&mut koko, &mut store, "tokenRevokeAll", &[]);
+    assert_eq!(
+        staged_count(&store, "access.tokens.revoke_all"),
+        1,
+        "second press sends no twin revoke-all"
+    );
+    assert!(koko.settings_page.tokens_revoke_all_busy);
+    // A single revoke is a different row, and its
+    // answer must not settle the revoke-all guard.
+    press(&mut koko, &mut store, "tokenRevoke", &[Value::str("tok-1")]);
+    assert_eq!(staged_count(&store, "\"access.tokens.revoke\""), 1);
+    koko.settings_surface_event(&mut store, "settings.tokens.changed#1", &json!({}));
+    assert!(
+        koko.settings_page.tokens_revoke_all_busy,
+        "a single revoke settling re-enables nothing"
+    );
+    // Its own answer settles and re-asks the list.
+    koko.settings_surface_event(&mut store, "settings.tokens.revoke_all#1", &json!({}));
+    assert!(!koko.settings_page.tokens_revoke_all_busy);
+    press(&mut koko, &mut store, "tokenRevokeAll", &[]);
+    assert_eq!(staged_count(&store, "access.tokens.revoke_all"), 2);
+    koko.settings_surface_failed(&mut store, "settings.tokens.revoke_all#2", "boom");
+    assert!(!koko.settings_page.tokens_revoke_all_busy);
+    press(&mut koko, &mut store, "tokenRevokeAll", &[]);
+    assert_eq!(staged_count(&store, "access.tokens.revoke_all"), 3);
+}
+
+#[test]
+fn machine_join_sends_once_until_it_settles() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.join_code = "pair-123".to_string();
+    koko.settings_page.join_address = "box.local".to_string();
+    press(&mut koko, &mut store, "machineJoin", &[]);
+    press(&mut koko, &mut store, "machineJoin", &[]);
+    assert_eq!(
+        staged_count(&store, "network.join"),
+        1,
+        "second press sends no twin join"
+    );
+    assert!(koko.settings_page.machine_join_busy);
+    // A status answer landing mid-join paints the
+    // machines but must not re-enable Add.
+    koko.settings_surface_event(
+        &mut store,
+        "settings.network.status",
+        &json!({"members": []}),
+    );
+    assert!(koko.settings_page.machine_join_busy);
+    // Even an unreadable join answer settles its guard.
+    koko.settings_surface_event(&mut store, "settings.network.join#1", &json!({}));
+    assert!(!koko.settings_page.machine_join_busy);
+    assert!(!koko.settings_page.machines_problem.is_empty());
+    press(&mut koko, &mut store, "machineJoin", &[]);
+    assert_eq!(staged_count(&store, "network.join"), 2);
+    koko.settings_surface_failed(&mut store, "settings.network.join#2", "boom");
+    assert!(!koko.settings_page.machine_join_busy);
+    assert_eq!(koko.settings_page.machines_problem, "boom");
+    press(&mut koko, &mut store, "machineJoin", &[]);
+    assert_eq!(staged_count(&store, "network.join"), 3);
+}
+
+#[test]
+fn integrations_login_sends_once_per_row_until_it_settles() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.integrations = vec![
+        json!({"id": "gh", "enabled": true}),
+        json!({"id": "linear", "enabled": false}),
+    ];
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsLogin",
+        &[Value::str("gh")],
+    );
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsLogin",
+        &[Value::str("gh")],
+    );
+    assert_eq!(
+        staged_count(&store, "integrations.login"),
+        1,
+        "second press starts no twin login"
+    );
+    assert_eq!(koko.settings_page.integrations_login_busy, ["gh"]);
+    // A different row's login still goes through.
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsLogin",
+        &[Value::str("linear")],
+    );
+    assert_eq!(staged_count(&store, "integrations.login"), 2);
+    assert_eq!(koko.settings_page.integrations_login_busy, ["gh", "linear"]);
+    // A change on the same row is its own call; the
+    // login answer settles neither it nor linear.
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsChange",
+        &[Value::str("gh")],
+    );
+    assert_eq!(staged_count(&store, "integrations.change"), 1);
+    koko.settings_surface_event(&mut store, "settings.integrations.login:gh#1", &json!({}));
+    assert_eq!(koko.settings_page.integrations_login_busy, ["linear"]);
+    assert_eq!(koko.settings_page.integrations_busy, "gh");
+    // Linear's failure settles only linear.
+    koko.settings_surface_failed(&mut store, "settings.integrations.login:linear#1", "boom");
+    assert!(koko.settings_page.integrations_login_busy.is_empty());
+    assert_eq!(koko.settings_page.integrations_busy, "gh");
+    assert_eq!(koko.settings_page.integrations_problem, "boom");
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsLogin",
+        &[Value::str("gh")],
+    );
+    assert_eq!(staged_count(&store, "integrations.login"), 3);
+}
+
+#[test]
+fn offline_unguarded_presses_hold_no_busy_guard() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.settings_page.join_code = "pair-123".to_string();
+    koko.settings_page.join_address = "box.local".to_string();
+    press(&mut koko, &mut store, "harnessUpdateAll", &[]);
+    assert!(
+        !koko.settings_page.harness_update_all_busy,
+        "a dropped run-all must not wedge the accessory"
+    );
+    press(&mut koko, &mut store, "tokenRevokeAll", &[]);
+    assert!(!koko.settings_page.tokens_revoke_all_busy);
+    press(&mut koko, &mut store, "machineJoin", &[]);
+    assert!(!koko.settings_page.machine_join_busy);
+    press(
+        &mut koko,
+        &mut store,
+        "integrationsLogin",
+        &[Value::str("gh")],
+    );
+    assert!(koko.settings_page.integrations_login_busy.is_empty());
     assert!(store.staged_sockets().is_empty());
 }

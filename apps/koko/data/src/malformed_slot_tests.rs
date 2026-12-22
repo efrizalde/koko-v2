@@ -59,13 +59,16 @@ fn harness_run_answer_settles_the_tagged_kind() {
     let tag = koko.tagged_surface("settings.harness_run:codex");
     koko.settings_surface_event(&mut store, &tag, &json!({"kind": "claude"}));
     assert_eq!(koko.settings_page.harness_busy, ["claude"]);
-    // Untagged run-all still settles by the result kind.
+    // Run-all settles only its own guard: the kind it
+    // names may have its own single update in flight.
+    koko.settings_page.harness_update_all_busy = true;
     koko.settings_surface_event(
         &mut store,
         "settings.harness_run_all",
         &json!({"kind": " claude "}),
     );
-    assert!(koko.settings_page.harness_busy.is_empty());
+    assert!(!koko.settings_page.harness_update_all_busy);
+    assert_eq!(koko.settings_page.harness_busy, ["claude"]);
 }
 
 #[test]

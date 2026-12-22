@@ -105,6 +105,12 @@ fn disconnect_settles_loading_busy_and_requested_state() {
     koko.settings_page.app_update_busy = true;
     koko.settings_page.cli_busy = true;
     koko.settings_page.harness_busy.push("codex".to_string());
+    koko.settings_page.harness_update_all_busy = true;
+    koko.settings_page.tokens_revoke_all_busy = true;
+    koko.settings_page.machine_join_busy = true;
+    koko.settings_page
+        .integrations_login_busy
+        .push("github".to_string());
     koko.settings_page.pairing.creating = true;
     koko.settings_page.storage_phase = settings_ui::StoragePhase::Loading;
     koko.settings_page
@@ -182,6 +188,10 @@ fn disconnect_settles_loading_busy_and_requested_state() {
     assert!(!koko.settings_page.app_update_busy);
     assert!(!koko.settings_page.cli_busy);
     assert!(koko.settings_page.harness_busy.is_empty());
+    assert!(!koko.settings_page.harness_update_all_busy);
+    assert!(!koko.settings_page.tokens_revoke_all_busy);
+    assert!(!koko.settings_page.machine_join_busy);
+    assert!(koko.settings_page.integrations_login_busy.is_empty());
     assert!(!koko.settings_page.pairing.creating);
     assert_eq!(
         koko.settings_page.storage_phase,

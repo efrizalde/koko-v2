@@ -106,12 +106,21 @@ impl Koko {
                 self.announce();
             }
             "tokenRevokeAll" => {
-                self.surface_call_tagged(
-                    store,
-                    "settings.tokens.changed",
-                    methods::access::TOKENS_REVOKE_ALL,
-                    json!({ "except_self": true }),
-                );
+                // No busy slot: a second dispatch sent a
+                // twin revoke-all. Its own tag keeps a
+                // single revoke (a different row, still
+                // allowed) from superseding this answer
+                // or settling its guard. An offline press
+                // drops unsent and holds no guard.
+                if !self.settings_page.tokens_revoke_all_busy {
+                    self.settings_page.tokens_revoke_all_busy = self.link.is_live();
+                    self.surface_call_tagged(
+                        store,
+                        "settings.tokens.revoke_all",
+                        methods::access::TOKENS_REVOKE_ALL,
+                        json!({ "except_self": true }),
+                    );
+                }
                 self.announce();
             }
             "exposureToggle" => {
@@ -258,12 +267,20 @@ impl Koko {
                 self.announce();
             }
             "harnessUpdateAll" => {
-                self.surface_call_tagged(
-                    store,
-                    "settings.harness_run_all",
-                    "harness_updates.run_all",
-                    json!({}),
-                );
+                // The accessory has no busy slot: a second
+                // dispatch started a twin run-all. A
+                // single agent's update is a different
+                // row and still goes through. An offline
+                // press drops unsent and holds no guard.
+                if !self.settings_page.harness_update_all_busy {
+                    self.settings_page.harness_update_all_busy = self.link.is_live();
+                    self.surface_call_tagged(
+                        store,
+                        "settings.harness_run_all",
+                        "harness_updates.run_all",
+                        json!({}),
+                    );
+                }
                 self.announce();
             }
             "machinesRefresh" => {
@@ -435,9 +452,21 @@ impl Koko {
                     self.announce();
                     return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
                 }
+                // The Add button stays live in flight: a
+                // second dispatch sent a twin join with
+                // the same code. Its own tag keeps a
+                // status fetch or another network row
+                // from superseding this answer or
+                // settling its guard. An offline press
+                // drops unsent and holds no guard.
+                if self.settings_page.machine_join_busy {
+                    self.announce();
+                    return Some(Ok(Answer::Now(shapes::Reply { ok: true }.to_value())));
+                }
+                self.settings_page.machine_join_busy = self.link.is_live();
                 self.surface_call_tagged(
                     store,
-                    "settings.network.changed",
+                    "settings.network.join",
                     "network.join",
                     json!({ "code": self.settings_page.join_code, "address": self.settings_page.join_address }),
                 );

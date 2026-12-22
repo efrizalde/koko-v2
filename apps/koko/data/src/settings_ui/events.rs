@@ -59,6 +59,9 @@ impl Koko {
         let worktree_clean_path = base
             .strip_prefix("settings.worktree.clean:")
             .map(str::to_string);
+        let integrations_login_id = base
+            .strip_prefix("settings.integrations.login:")
+            .map(str::to_string);
         // A harness run tags its kind (`settings.harness_run:<kind>`)
         // so runs of different agents supersede only their own.
         let tag = if base.starts_with("settings.harness_run:") {
@@ -69,6 +72,8 @@ impl Koko {
             "settings.worktree.usage"
         } else if base.starts_with("settings.worktree.clean:") {
             "settings.worktree.clean"
+        } else if base.starts_with("settings.integrations.login:") {
+            "settings.integrations.login"
         } else {
             base.as_str()
         };
@@ -287,15 +292,21 @@ impl Koko {
                 // answer naming no (or another) kind left
                 // the asked agent's row busy for the
                 // session. A padded result kind still
-                // settles its own row (run-all, untagged).
+                // settles its own row (untagged legacy).
+                // Run-all settles only its own guard: a
+                // kind it names may have its own single
+                // update still in flight.
+                let run_all = base == "settings.harness_run_all";
+                if run_all {
+                    self.settings_page.harness_update_all_busy = false;
+                }
                 for kind in [
                     harness_kind.as_deref().and_then(crate::canonical_id),
-                    // Only an untagged ask (run-all, legacy)
-                    // settles by the result's kind: a tagged
-                    // answer naming another agent must not
-                    // unbusy that agent's own run.
-                    harness_kind
-                        .is_none()
+                    // Only an untagged legacy ask settles
+                    // by the result's kind: a tagged (or
+                    // run-all) answer naming another agent
+                    // must not unbusy that agent's own run.
+                    (harness_kind.is_none() && !run_all)
                         .then(|| crate::canonical_id(&json_str(result, "kind")))
                         .flatten(),
                 ]
@@ -524,7 +535,13 @@ impl Koko {
                     self.settings_page.tokens_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
-            "settings.tokens.changed" => {
+            "settings.tokens.changed" | "settings.tokens.revoke_all" => {
+                // Only the revoke-all answer settles its
+                // guard; a single revoke's must not
+                // re-enable it mid-flight.
+                if base == "settings.tokens.revoke_all" {
+                    self.settings_page.tokens_revoke_all_busy = false;
+                }
                 self.surface_call_tagged(
                     store,
                     "settings.tokens",
@@ -672,7 +689,14 @@ impl Koko {
                     self.settings_page.activity_problem = UNREADABLE_ANSWER.to_string();
                 }
             }
-            "settings.network.status" | "settings.network.changed" => {
+            "settings.network.status" | "settings.network.changed" | "settings.network.join" => {
+                // Only the join answer settles its guard
+                // (even an unreadable one, below); a
+                // status/mutation answer must not
+                // re-enable Add mid-join.
+                if base == "settings.network.join" {
+                    self.settings_page.machine_join_busy = false;
+                }
                 // An answer naming no member list is not
                 // an empty network: keep the cache (and
                 // any machine code) under the problem.
@@ -747,6 +771,17 @@ impl Koko {
             }
             "settings.integrations.changed" => {
                 self.settings_page.integrations_busy.clear();
+                self.settings_fetch_tab(store);
+            }
+            "settings.integrations.login" => {
+                // Settles only the asked row's login
+                // guard, never a change still in flight
+                // or another row's login.
+                if let Some(id) = &integrations_login_id {
+                    self.settings_page
+                        .integrations_login_busy
+                        .retain(|busy| busy.trim() != id);
+                }
                 self.settings_fetch_tab(store);
             }
             "settings.skills" if result.get("skills").and_then(Json::as_array).is_none() => {
@@ -908,6 +943,9 @@ impl Koko {
         let worktree_clean_path = base
             .strip_prefix("settings.worktree.clean:")
             .map(str::to_string);
+        let integrations_login_id = base
+            .strip_prefix("settings.integrations.login:")
+            .map(str::to_string);
         let tag = if harness_kind.is_some() {
             "settings.harness_run"
         } else if account_usage_id.is_some() {
@@ -916,6 +954,8 @@ impl Koko {
             "settings.worktree.usage"
         } else if worktree_clean_path.is_some() {
             "settings.worktree.clean"
+        } else if integrations_login_id.is_some() {
+            "settings.integrations.login"
         } else {
             base.as_str()
         };
@@ -962,7 +1002,10 @@ impl Koko {
             "settings.acp.changed" => {
                 self.settings_page.acp_problem = message.to_string();
             }
-            "settings.tokens" | "settings.tokens.changed" => {
+            "settings.tokens" | "settings.tokens.changed" | "settings.tokens.revoke_all" => {
+                if base == "settings.tokens.revoke_all" {
+                    self.settings_page.tokens_revoke_all_busy = false;
+                }
                 self.settings_page.tokens_loaded = true;
                 self.settings_page.tokens_problem = message.to_string();
             }
@@ -1002,10 +1045,14 @@ impl Koko {
                 self.settings_page.daemon_update_running = false;
                 self.settings_page.daemon_update_problem = message.to_string();
             }
-            "settings.network.status" | "settings.network.changed" => {
+            "settings.network.status" | "settings.network.changed" | "settings.network.join" => {
                 // A status/mutation refusal must not settle
                 // the doctor's busy flag: its check is a
-                // separate ask still in flight.
+                // separate ask still in flight. Only the
+                // join refusal settles the join guard.
+                if base == "settings.network.join" {
+                    self.settings_page.machine_join_busy = false;
+                }
                 self.settings_page.machines_problem = message.to_string();
             }
             "settings.network.doctor" => {
@@ -1014,6 +1061,17 @@ impl Koko {
             }
             "settings.integrations" | "settings.integrations.changed" => {
                 self.settings_page.integrations_busy.clear();
+                self.settings_page.integrations_loaded = true;
+                self.settings_page.integrations_problem = message.to_string();
+            }
+            "settings.integrations.login" => {
+                // Settles only the asked row's login
+                // guard, never a change still in flight.
+                if let Some(id) = &integrations_login_id {
+                    self.settings_page
+                        .integrations_login_busy
+                        .retain(|busy| busy.trim() != id);
+                }
                 self.settings_page.integrations_loaded = true;
                 self.settings_page.integrations_problem = message.to_string();
             }
@@ -1035,6 +1093,9 @@ impl Koko {
                 self.settings_page.add_account.phase = "failed".to_string();
             }
             "settings.harness_run" | "settings.harness_run_all" => {
+                if base == "settings.harness_run_all" {
+                    self.settings_page.harness_update_all_busy = false;
+                }
                 if let Some(kind) = &harness_kind {
                     self.settings_page
                         .harness_busy

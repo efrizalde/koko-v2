@@ -93,12 +93,24 @@ impl Koko {
             }
             "integrationsLogin" => {
                 if let Some(id) = arg_str_opt(args, 0).filter(|x| crate::is_canonical_id(x)) {
-                    self.surface_call_tagged(
-                        store,
-                        "settings.integrations.changed",
-                        "integrations.login",
-                        json!({ "thread_id": self.selected_id.as_deref().unwrap_or_default(), "id": id }),
-                    );
+                    // No busy slot: a second dispatch
+                    // started a twin login for the row.
+                    // The per-row tag keeps a different
+                    // row's login (or a change/list fetch)
+                    // from superseding this answer or
+                    // settling its guard. An offline press
+                    // drops unsent and holds no guard.
+                    if !self.settings_page.integrations_login_busy.contains(&id) {
+                        if self.link.is_live() {
+                            self.settings_page.integrations_login_busy.push(id.clone());
+                        }
+                        self.surface_call_tagged(
+                            store,
+                            &format!("settings.integrations.login:{id}"),
+                            "integrations.login",
+                            json!({ "thread_id": self.selected_id.as_deref().unwrap_or_default(), "id": id }),
+                        );
+                    }
                 }
                 self.announce();
             }

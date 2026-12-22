@@ -219,6 +219,8 @@ pub struct SettingsUi {
     pub harness_updates: HashMap<String, Json>,
     /// Harness update busy kinds.
     pub harness_busy: Vec<String>,
+    /// An update-all-machines run is in flight.
+    pub harness_update_all_busy: bool,
     /// Configured accounts.
     pub accounts: Vec<AccountSummary>,
     /// Accounts have answered.
@@ -270,6 +272,8 @@ pub struct SettingsUi {
     pub pairing: PairingState,
     /// Paired-device tokens.
     pub tokens: Vec<AccessToken>,
+    /// A revoke-all is in flight.
+    pub tokens_revoke_all_busy: bool,
     /// Tokens have answered.
     pub tokens_loaded: bool,
     /// Tokens problem line.
@@ -327,6 +331,8 @@ pub struct SettingsUi {
     pub join_code: String,
     /// Add-by-code address field.
     pub join_address: String,
+    /// An add-by-code join is in flight.
+    pub machine_join_busy: bool,
     /// Remove-machine confirm target.
     pub remove_machine: String,
     /// Remove-machine stolen checkbox.
@@ -347,6 +353,8 @@ pub struct SettingsUi {
     pub integrations_problem: String,
     /// Integrations busy row id.
     pub integrations_busy: String,
+    /// Integrations login busy row ids.
+    pub integrations_login_busy: Vec<String>,
     /// Skills inventory (raw).
     pub skills: Option<Json>,
     /// Skills filter (`all`/`enabled`/`disabled`).
@@ -452,6 +460,7 @@ impl Default for SettingsUi {
             providers_problem: String::new(),
             harness_updates: HashMap::new(),
             harness_busy: Vec::new(),
+            harness_update_all_busy: false,
             accounts: Vec::new(),
             accounts_loaded: false,
             accounts_problem: String::new(),
@@ -476,6 +485,7 @@ impl Default for SettingsUi {
             acp_remove_confirm: String::new(),
             pairing: PairingState::default(),
             tokens: Vec::new(),
+            tokens_revoke_all_busy: false,
             tokens_loaded: false,
             tokens_problem: String::new(),
             exposure: None,
@@ -503,6 +513,7 @@ impl Default for SettingsUi {
             machine_code_endpoints: Vec::new(),
             join_code: String::new(),
             join_address: String::new(),
+            machine_join_busy: false,
             remove_machine: String::new(),
             remove_stolen: false,
             integrations: Vec::new(),
@@ -513,6 +524,7 @@ impl Default for SettingsUi {
             integrations_loaded: false,
             integrations_problem: String::new(),
             integrations_busy: String::new(),
+            integrations_login_busy: Vec::new(),
             skills: None,
             skills_filter: "all".to_string(),
             skills_search: String::new(),
