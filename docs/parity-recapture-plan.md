@@ -1013,7 +1013,34 @@ pre-`7732338`; pad-7 light 90.64 in MVP
 light / 91.64 dark pre-picker-parity; device test
 still zero, unsigned exe/installer
 device-untested, not release-ready; honest
-estimate ~89-90%, not verified 90++)
+estimate ~89-90%, not verified 90++), and again at
+`702101e` (round 114 merged at HEAD `702101e` onto
+concurrent transcript `241620e` prose wrapper
+margin keeps 135px pitch, CI run 50931827551
+success at `241620e`; docs86 `10544c2`; tests98
+`578e9ba` queue settles scoped to their own
+thread, data 982->985; testscore88 `52302a6` mask
+transliteration, multi-heredoc, and expansion
+producers in secret commands, core 687->691;
+quality57 `b827d93` outline-less font and
+profile-meta silent passes closed, test-scripts
+1566->1606; seeded transcript recapture still
+owed after `241620e`, picker recapture still owed
+after picker-parity `d56d58e`; CI on `702101e`
+pending at audit time, result not claimed; prior
+CI run 50931180843 success all 10 jobs at
+`86e75d2`; MVP build 50931866960 in progress at
+audit time, result not claimed; prior MVP build
+50925660299 success at `8adacde`, seeded
+recapture measurement after pad 3 / margin not
+yet claimed; latest seeded Geist numbers: sidebar
+~94.6, transcript 90.81/90.73 light/dark (MVP
+50900361869, pre-`7732338`; pad-7 light 90.64 in
+MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
 composer 61, settings LOG only) and nothing has been

@@ -1,8 +1,34 @@
 # Release checklist (M11)
 
-State at 2026-12-22, integration HEAD `86e75d2`
+State at 2026-12-22, integration HEAD `702101e`
 (CI run 50764847410 failed only the measure-idle
 D-state flake, fix pushed, re-verify pending;
+round 114 merged at HEAD `702101e` onto concurrent
+transcript `241620e` (prose wrapper margin keeps
+135px pitch; CI run 50931827551 success at
+`241620e`) — docs86 `10544c2`, tests98 `578e9ba`
+(queue settles scoped to their own thread; data
+982->985 tests), testscore88 `52302a6` (mask
+transliteration, multi-heredoc, and expansion
+producers in secret commands; core 687->691
+tests), quality57 `b827d93` (outline-less font
+and profile-meta silent passes closed;
+test-scripts 1566->1606); seeded transcript
+recapture still owed after `241620e` (and
+`8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker
+seeded 91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `702101e` pending at
+audit time, result not claimed; prior CI run
+50931180843 success all 10 jobs at `86e75d2`
+(superseding its in-progress note); MVP build
+50931866960 in progress at audit time, result
+not claimed; prior MVP build 50925660299 success
+at `8adacde` (seeded recapture measurement after
+pad 3 / margin not yet claimed); honest estimate
+~89-91%, not verified 90++, not release-ready,
+single-file `koko.exe` + unsigned installer
+device-untested by Grope (device test zero);
 round 113 merged at HEAD `86e75d2` — docs85 `b0df662`,
 tests97 `9268000` (queue ops delivered while thread
 away settle; data 978->982 tests), testscore87
