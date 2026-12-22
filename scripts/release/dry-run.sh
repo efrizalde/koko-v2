@@ -336,6 +336,12 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   local opt_size opt_magic table_start table_end i sec raw_size raw_ptr
   local characteristics entry_hex entry_rva have_raw=0 entry_ok=0
   local vsize va sec_chars span subsystem_hex subsystem
+  local opt_hex opt_read dirs_at num_dirs image_base
+  local section_align file_align win32_version size_of_image
+  local size_of_headers stack_reserve stack_commit heap_reserve
+  local heap_commit loader_flags headers_mapped mapped image_end
+  local min_raw sec_ranges dir_i dir_rva dir_size dir_ok rest
+  local cert_hex cert_len
   if [ -z "$kind" ]; then
     case "$(basename "$1" | tr 'A-Z' 'a-z')" in
       *.dll) kind=dll ;;
@@ -353,7 +359,7 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   off=$((16#${off_hex:6:2}${off_hex:4:2}${off_hex:2:2}${off_hex:0:2}))
   sig=$(dd if="$1" bs=1 skip=$((base + off)) count=4 2>/dev/null |
     od -An -tx1 | tr -d ' \n')
-  if [ "$off" -lt 64 ] || [ $((off + 24)) -gt "$size" ] ||
+  if [ "$off" -lt 64 ] || [ $((off % 4)) -ne 0 ] || [ $((off + 24)) -gt "$size" ] ||
      [ "$sig" != 50450000 ]; then
     return 1
   fi
@@ -436,6 +442,88 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
   if [ "$table_end" -gt "$size" ]; then
     return 1
   fi
+
+  # The rest of the optional header is the loader's map:
+  # image base, alignments, image/header sizes, stack/heap
+  # and the data directories were never read, so an image
+  # whose sections look real but whose map is nonsense
+  # (zero/non-power alignments, SizeOfImage smaller than
+  # the sections it must hold, headers claiming section
+  # bytes, commit over reserve, a directory table running
+  # into the section table, import/TLS/reloc directories
+  # pointing past EOF or into BSS) passed beside one good
+  # .text while the loader refuses it.
+  opt_read=$opt_size
+  [ "$opt_read" -gt 240 ] && opt_read=240
+  opt_hex=$(dd if="$1" bs=1 \
+    skip=$((base + off + 24)) count="$opt_read" 2>/dev/null |
+    od -v -An -tx1 | tr -d ' \n')
+  if [ "${#opt_hex}" -ne $((opt_read * 2)) ]; then
+    return 1
+  fi
+  if [ "$opt_magic" = 0b02 ]; then
+    dirs_at=112
+    image_base=$(hex_u64le "$opt_hex" 24)
+    stack_reserve=$(hex_u64le "$opt_hex" 72)
+    stack_commit=$(hex_u64le "$opt_hex" 80)
+    heap_reserve=$(hex_u64le "$opt_hex" 88)
+    heap_commit=$(hex_u64le "$opt_hex" 96)
+    loader_flags=$(hex_u32le "$opt_hex" 104)
+  else
+    dirs_at=96
+    image_base=$(hex_u32le "$opt_hex" 28)
+    stack_reserve=$(hex_u32le "$opt_hex" 72)
+    stack_commit=$(hex_u32le "$opt_hex" 76)
+    heap_reserve=$(hex_u32le "$opt_hex" 80)
+    heap_commit=$(hex_u32le "$opt_hex" 84)
+    loader_flags=$(hex_u32le "$opt_hex" 88)
+  fi
+  num_dirs=$(hex_u32le "$opt_hex" $((dirs_at - 4)))
+  if [ "$num_dirs" -gt 16 ] ||
+     [ "$opt_size" -lt $((dirs_at + 8 * num_dirs)) ]; then
+    return 1
+  fi
+  section_align=$(hex_u32le "$opt_hex" 32)
+  file_align=$(hex_u32le "$opt_hex" 36)
+  win32_version=$(hex_u32le "$opt_hex" 48)
+  size_of_image=$(hex_u32le "$opt_hex" 56)
+  size_of_headers=$(hex_u32le "$opt_hex" 60)
+  if [ "$image_base" -le 0 ] ||
+     [ $((image_base % 65536)) -ne 0 ]; then
+    return 1
+  fi
+  if [ "$file_align" -lt 512 ] || [ "$file_align" -gt 65536 ] ||
+     [ $((file_align & (file_align - 1))) -ne 0 ] ||
+     [ "$section_align" -le 0 ] ||
+     [ $((section_align & (section_align - 1))) -ne 0 ] ||
+     [ "$section_align" -lt "$file_align" ] ||
+     { [ "$section_align" -lt 4096 ] &&
+       [ "$section_align" -ne "$file_align" ]; }; then
+    return 1
+  fi
+  if [ "$win32_version" -ne 0 ] || [ "$loader_flags" -ne 0 ]; then
+    return 1
+  fi
+  if [ "$size_of_headers" -lt "$table_end" ] ||
+     [ $((size_of_headers % file_align)) -ne 0 ] ||
+     [ "$size_of_headers" -gt "$size" ]; then
+    return 1
+  fi
+  headers_mapped=$(( (size_of_headers + section_align - 1) /
+    section_align * section_align ))
+  if [ $((size_of_image % section_align)) -ne 0 ] ||
+     [ "$size_of_image" -lt "$headers_mapped" ]; then
+    return 1
+  fi
+  if [ "$stack_reserve" -le 0 ] || [ "$stack_commit" -le 0 ] ||
+     [ "$stack_commit" -gt "$stack_reserve" ] ||
+     [ "$heap_reserve" -le 0 ] || [ "$heap_commit" -le 0 ] ||
+     [ "$heap_commit" -gt "$heap_reserve" ]; then
+    return 1
+  fi
+  image_end=$headers_mapped
+  min_raw=0
+  sec_ranges=""
   # Every section is mapped, not just the one carrying the
   # entry point: a sibling section whose raw data lies past
   # EOF (or over the headers), raw ranges claiming the same
@@ -457,12 +545,23 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
     sec_chars=$(hex_u32le "$sec" 36)
     span=$vsize
     [ "$raw_size" -gt "$span" ] && span=$raw_size
+    # Mapped span: virtual size rounded to SectionAlignment
+    # (raw size when virtual is 0); raw bytes past it are
+    # not mapped however real they look in the file.
+    mapped=$vsize
+    [ "$mapped" -eq 0 ] && mapped=$raw_size
+    mapped=$(( (mapped + section_align - 1) /
+      section_align * section_align ))
     if [ "$raw_size" -gt 0 ]; then
       if [ "$raw_ptr" -lt "$table_end" ] ||
+         [ $((raw_ptr % file_align)) -ne 0 ] ||
          [ $((raw_ptr + raw_size)) -gt "$size" ]; then
         return 1
       fi
       have_raw=1
+      if [ "$min_raw" -eq 0 ] || [ "$raw_ptr" -lt "$min_raw" ]; then
+        min_raw=$raw_ptr
+      fi
       for range in $raw_ranges; do
         if [ "$raw_ptr" -lt "${range##*:}" ] &&
            [ "${range%%:*}" -lt $((raw_ptr + raw_size)) ]; then
@@ -472,16 +571,22 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
       raw_ranges="$raw_ranges $raw_ptr:$((raw_ptr + raw_size))"
     fi
     if [ "$span" -gt 0 ]; then
-      if [ "$va" -eq 0 ] || [ $((va + span)) -gt 4294967296 ]; then
+      if [ "$va" -eq 0 ] ||
+         [ $((va % section_align)) -ne 0 ] ||
+         [ "$va" -lt "$headers_mapped" ] ||
+         [ $((va + mapped)) -gt 4294967296 ]; then
         return 1
       fi
       for range in $va_ranges; do
         if [ "$va" -lt "${range##*:}" ] &&
-           [ "${range%%:*}" -lt $((va + span)) ]; then
+           [ "${range%%:*}" -lt $((va + mapped)) ]; then
           return 1
         fi
       done
-      va_ranges="$va_ranges $va:$((va + span))"
+      va_ranges="$va_ranges $va:$((va + mapped))"
+      sec_ranges="$sec_ranges $va:$mapped:$raw_size"
+      [ $((va + mapped)) -gt "$image_end" ] &&
+        image_end=$((va + mapped))
     fi
     # The entry point must land in raw bytes of a section
     # marked executable: entry RVA 0, or one pointing at
@@ -490,7 +595,7 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
     # DllMain (entry 0); an exe may not.
     if [ "$raw_size" -gt 0 ] &&
        [ "$entry_rva" -ge "$va" ] &&
-       [ "$entry_rva" -lt $((va + span)) ] &&
+       [ "$entry_rva" -lt $((va + mapped)) ] &&
        [ $((entry_rva - va)) -lt "$raw_size" ] &&
        [ $((sec_chars & 536870912)) -ne 0 ]; then
       entry_ok=1
@@ -504,6 +609,103 @@ pe_ok() { # <path> [offset] [length] [exe|dll]: mirror
      ! { [ "$kind" = dll ] && [ "$entry_rva" -eq 0 ]; }; then
     return 1
   fi
+
+  if [ "$size_of_image" -lt "$image_end" ]; then
+    return 1
+  fi
+  if [ "$min_raw" -gt 0 ] &&
+     [ "$size_of_headers" -gt "$min_raw" ]; then
+    return 1
+  fi
+  # Every declared data directory is walked by the loader
+  # (imports, TLS callbacks, relocations, load config) or
+  # read as identity evidence (exports, resources, debug):
+  # a directory pointing past EOF, into BSS zeroes, or over
+  # the headers is not the image the sections claim. The
+  # certificate table is the one file-offset directory;
+  # architecture/reserved are reserved-zero, global-ptr
+  # carries no size.
+  dir_i=0
+  while [ "$dir_i" -lt "$num_dirs" ]; do
+    dir_rva=$(hex_u32le "$opt_hex" $((dirs_at + 8 * dir_i)))
+    dir_size=$(hex_u32le "$opt_hex" $((dirs_at + 8 * dir_i + 4)))
+    case "$dir_i" in
+      4)
+        if [ "$dir_rva" -ne 0 ] || [ "$dir_size" -ne 0 ]; then
+          if [ "$dir_size" -lt 8 ] ||
+             [ $((dir_rva % 8)) -ne 0 ] ||
+             [ "$dir_rva" -lt "$size_of_headers" ] ||
+             [ $((dir_rva + dir_size)) -gt "$size" ]; then
+            return 1
+          fi
+          for range in $raw_ranges; do
+            if [ "$dir_rva" -lt "${range##*:}" ] &&
+               [ "${range%%:*}" -lt $((dir_rva + dir_size)) ]; then
+              return 1
+            fi
+          done
+          cert_hex=$(dd if="$1" bs=1 \
+            skip=$((base + dir_rva)) count=4 2>/dev/null |
+            od -An -tx1 | tr -d ' \n')
+          if [ "${#cert_hex}" -ne 8 ]; then
+            return 1
+          fi
+          cert_len=$(hex_u32le "$cert_hex" 0)
+          if [ "$cert_len" -lt 8 ] ||
+             [ $((cert_len % 8)) -ne 0 ] ||
+             [ "$cert_len" -gt "$dir_size" ]; then
+            return 1
+          fi
+        fi ;;
+      7|15)
+        if [ "$dir_rva" -ne 0 ] || [ "$dir_size" -ne 0 ]; then
+          return 1
+        fi ;;
+      8)
+        if [ "$dir_size" -ne 0 ]; then
+          return 1
+        fi
+        if [ "$dir_rva" -ge "$size_of_headers" ]; then
+          dir_ok=0
+          for range in $sec_ranges; do
+            va=${range%%:*}
+            rest=${range#*:}
+            mapped=${rest%%:*}
+            if [ "$dir_rva" -ge "$va" ] &&
+               [ "$dir_rva" -lt $((va + mapped)) ]; then
+              dir_ok=1
+            fi
+          done
+          [ "$dir_ok" -eq 1 ] ||
+            { return 1 ; }
+        fi ;;
+      *)
+        if { [ "$dir_rva" -eq 0 ] &&
+             [ "$dir_size" -ne 0 ]; } ||
+           { [ "$dir_rva" -ne 0 ] &&
+             [ "$dir_size" -eq 0 ]; }; then
+          return 1
+        fi
+        if [ "$dir_rva" -ne 0 ] &&
+           [ $((dir_rva + dir_size)) -gt "$size_of_headers" ]; then
+          dir_ok=0
+          for range in $sec_ranges; do
+            va=${range%%:*}
+            rest=${range#*:}
+            mapped=${rest%%:*}
+            raw_size=${rest##*:}
+            if [ "$dir_rva" -ge "$va" ] &&
+               [ $((dir_rva + dir_size)) -le $((va + mapped)) ] &&
+               [ $((dir_rva - va + dir_size)) -le "$raw_size" ]; then
+              dir_ok=1
+            fi
+          done
+          [ "$dir_ok" -eq 1 ] ||
+            { return 1 ; }
+        fi ;;
+    esac
+    dir_i=$((dir_i + 1))
+  done
   return 0
 }
 # Little-endian field readers over a hex string.
@@ -514,6 +716,16 @@ hex_u16le() { # <hex> <byte-offset>
 hex_u32le() { # <hex> <byte-offset>
   local h=$1 o=$(($2 * 2))
   printf '%d' $((16#${h:o+6:2}${h:o+4:2}${h:o+2:2}${h:o:2}))
+}
+
+hex_u64le() { # <hex> <byte-offset>: -1 past 2^47 (no user image)
+  local h=$1 o=$(($2 * 2)) hi
+  hi=$(hex_u32le "$h" $(($2 + 4)))
+  if [ "$hi" -gt 32767 ]; then
+    printf '%d' -1
+  else
+    printf '%d' $((hi * 4294967296 + $(hex_u32le "$h" "$2")))
+  fi
 }
 
 # Mirror the verifier's structural ELF/Mach-O checks: magic

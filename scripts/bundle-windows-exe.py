@@ -184,7 +184,8 @@ def check_pe(data: bytes, label: str, path: Path,
     if len(data) < 64 or not data.startswith(b"MZ"):
         fail("no DOS header")
     (off,) = struct.unpack_from("<I", data, 60)
-    if off < 64 or off + 24 > len(data) or data[off:off + 4] != b"PE\0\0":
+    if off < 64 or off % 4 or off + 24 > len(data) \
+            or data[off:off + 4] != b"PE\0\0":
         fail("no PE signature")
     machine, sections = struct.unpack_from("<HH", data, off + 4)
     (opt_size,) = struct.unpack_from("<H", data, off + 20)
@@ -230,10 +231,73 @@ def check_pe(data: bytes, label: str, path: Path,
     table = off + 24 + opt_size
     if table + sections * 40 > len(data):
         fail("section table outside file")
+    # The rest of the optional header is the loader's map:
+    # image base, alignments, image/header sizes, stack/heap
+    # and the data directories were never read, so an image
+    # whose sections look real but whose map is nonsense
+    # (zero/non-power alignments, SizeOfImage smaller than
+    # the sections it must hold, headers claiming section
+    # bytes, commit over reserve, a directory table running
+    # into the section table, import/TLS/reloc directories
+    # pointing past EOF or into BSS) bundled exit 0 and only
+    # failed on the tester's machine. See the verifier.
+    opt = off + 24
+    plus = opt_magic == 0x20B
+    dirs_at = 112 if plus else 96
+    (num_dirs,) = struct.unpack_from("<I", data, opt + dirs_at - 4)
+    if num_dirs > 16 or opt_size < dirs_at + 8 * num_dirs:
+        fail("bad data directory count")
+    if plus:
+        (image_base,) = struct.unpack_from("<Q", data, opt + 24)
+        stack_reserve, stack_commit, heap_reserve, \
+            heap_commit = struct.unpack_from(
+                "<QQQQ", data, opt + 72)
+        (loader_flags,) = struct.unpack_from("<I", data, opt + 104)
+    else:
+        (image_base,) = struct.unpack_from("<I", data, opt + 28)
+        stack_reserve, stack_commit, heap_reserve, \
+            heap_commit = struct.unpack_from(
+                "<IIII", data, opt + 72)
+        (loader_flags,) = struct.unpack_from("<I", data, opt + 88)
+    section_align, file_align = struct.unpack_from(
+        "<II", data, opt + 32)
+    (win32_version,) = struct.unpack_from("<I", data, opt + 48)
+    size_of_image, size_of_headers = struct.unpack_from(
+        "<II", data, opt + 56)
+    def pow2(x: int) -> bool:
+        return x > 0 and x & (x - 1) == 0
+    def align_up(x: int, a: int) -> int:
+        return (x + a - 1) // a * a
+    if image_base == 0 or image_base % 65536 \
+            or image_base >= 1 << 47:
+        fail("bad image base")
+    if not pow2(file_align) or not 512 <= file_align <= 65536 \
+            or not pow2(section_align) \
+            or section_align < file_align \
+            or (section_align < 4096
+                and section_align != file_align):
+        fail("bad section/file alignment")
+    if win32_version or loader_flags:
+        fail("reserved optional header field set")
+    if size_of_headers < table + sections * 40 \
+            or size_of_headers % file_align \
+            or size_of_headers > len(data):
+        fail("bad size of headers")
+    if size_of_image % section_align \
+            or size_of_image < align_up(size_of_headers,
+                                         section_align):
+        fail("bad size of image")
+    if not stack_reserve or not stack_commit \
+            or stack_commit > stack_reserve \
+            or not heap_reserve or not heap_commit \
+            or heap_commit > heap_reserve:
+        fail("bad stack/heap reserve/commit")
     have_raw = False
     entry_ok = want_dll and entry_rva == 0
     raw_ranges: list[tuple[int, int]] = []
     va_ranges: list[tuple[int, int]] = []
+    sec_ranges: list[tuple[int, int, int]] = []
+    image_end = align_up(size_of_headers, section_align)
     for i in range(sections):
         vsize, va, raw_size, raw_ptr = struct.unpack_from(
             "<IIII", data, table + i * 40 + 8)
@@ -243,9 +307,16 @@ def check_pe(data: bytes, label: str, path: Path,
         # a sibling section past EOF, raw/virtual ranges
         # overlapping, or a section over the header page
         # bundled beside one good .text (see the verifier).
+        # The mapped span is the virtual size rounded to
+        # SectionAlignment (raw size when virtual is 0):
+        # raw bytes past it are not mapped however real
+        # they look in the file, and a section VA/raw
+        # pointer off its alignment is refused outright.
         span = max(vsize, raw_size)
+        mapped = align_up(vsize or raw_size, section_align)
         if raw_size:
             if raw_ptr < table + sections * 40 \
+                    or raw_ptr % file_align \
                     or raw_ptr + raw_size > len(data):
                 fail("section data outside file")
             have_raw = True
@@ -254,15 +325,20 @@ def check_pe(data: bytes, label: str, path: Path,
                 fail("overlapping section data")
             raw_ranges.append((raw_ptr, raw_ptr + raw_size))
         if span:
-            if va == 0 or va + span > 0x100000000:
+            if va == 0 or va % section_align \
+                    or va < align_up(size_of_headers,
+                                     section_align) \
+                    or va + mapped > 0x100000000:
                 fail("bad section virtual range")
-            if any(va < end and start < va + span
+            if any(va < end and start < va + mapped
                    for start, end in va_ranges):
                 fail("overlapping section virtual range")
-            va_ranges.append((va, va + span))
-        # Entry point in raw bytes of an executable
+            va_ranges.append((va, va + mapped))
+            sec_ranges.append((va, mapped, raw_size))
+            image_end = max(image_end, va + mapped)
+        # Entry point in mapped raw bytes of an executable
         # section (a dll may have entry 0; a host may not).
-        if raw_size and va <= entry_rva < va + span \
+        if raw_size and va <= entry_rva < va + mapped \
                 and entry_rva - va < raw_size \
                 and sec_chars & 0x20000000:
             entry_ok = True
@@ -270,6 +346,61 @@ def check_pe(data: bytes, label: str, path: Path,
         fail("no section data in file")
     if not entry_ok:
         fail("entry point outside executable section")
+    if size_of_image < image_end:
+        fail("size of image smaller than sections")
+    if raw_ranges and size_of_headers > min(
+            start for start, _end in raw_ranges):
+        fail("size of headers over section data")
+    # Every declared data directory is walked by the loader
+    # (imports, TLS callbacks, relocations, load config)
+    # or read as identity evidence (exports, resources,
+    # debug): a directory pointing past EOF, into BSS
+    # zeroes, or over the headers is not the image the
+    # sections claim. The certificate table is the one
+    # file-offset directory; architecture/reserved are
+    # reserved-zero, global-ptr carries no size.
+    for i in range(num_dirs):
+        dir_rva, dir_size = struct.unpack_from(
+            "<II", data, opt + dirs_at + 8 * i)
+        if i == 4:  # certificate table: file offset
+            if dir_rva == 0 and dir_size == 0:
+                continue
+            if dir_size < 8 or dir_rva % 8 \
+                    or dir_rva < size_of_headers \
+                    or dir_rva + dir_size > len(data) \
+                    or any(dir_rva < end
+                           and start < dir_rva + dir_size
+                           for start, end in raw_ranges):
+                fail("certificate table outside file")
+            (cert_len,) = struct.unpack_from("<I", data, dir_rva)
+            if cert_len < 8 or cert_len % 8 \
+                    or cert_len > dir_size:
+                fail("bad certificate length")
+            continue
+        if i in (7, 15):  # architecture / reserved
+            if dir_rva or dir_size:
+                fail("reserved data directory set")
+            continue
+        if i == 8:  # global pointer: address, no size
+            if dir_size or (dir_rva
+                            and dir_rva >= size_of_headers
+                            and not any(
+                                va <= dir_rva < va + mapped
+                                for va, mapped, _raw
+                                in sec_ranges)):
+                fail("bad global pointer directory")
+            continue
+        if (dir_rva == 0) != (dir_size == 0):
+            fail("half-empty data directory")
+        if dir_rva == 0:
+            continue
+        if dir_rva + dir_size <= size_of_headers:
+            continue
+        if not any(va <= dir_rva
+                   and dir_rva + dir_size <= va + mapped
+                   and dir_rva - va + dir_size <= raw_size
+                   for va, mapped, raw_size in sec_ranges):
+            fail("data directory outside sections")
     return machine
 
 
