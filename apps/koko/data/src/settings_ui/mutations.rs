@@ -290,21 +290,33 @@ impl Koko {
                 }
                 self.announce();
             }
+            // The host-reported rows disable while busy,
+            // but the arms never checked the flag they
+            // set: a second dispatch before the re-render
+            // re-fired the host action (and re-toasted a
+            // dismissed notification toast). The host
+            // report, or a disconnect, settles the guard.
             "notificationAccess" => {
-                self.settings_page.notification_busy = true;
-                self.settings_page.toast(
-                    "notification-test",
-                    "Notifications are ready. You\u{2019}ll hear when an agent needs you.",
-                    "",
-                );
+                if !self.settings_page.notification_busy {
+                    self.settings_page.notification_busy = true;
+                    self.settings_page.toast(
+                        "notification-test",
+                        "Notifications are ready. You\u{2019}ll hear when an agent needs you.",
+                        "",
+                    );
+                }
                 self.announce();
             }
             "appUpdateCheck" | "appUpdateRun" => {
-                self.settings_page.app_update_busy = true;
+                if !self.settings_page.app_update_busy {
+                    self.settings_page.app_update_busy = true;
+                }
                 self.announce();
             }
             "cliInstall" | "cliUninstall" | "cliRemoveOther" => {
-                self.settings_page.cli_busy = true;
+                if !self.settings_page.cli_busy {
+                    self.settings_page.cli_busy = true;
+                }
                 self.announce();
             }
             _ => return self.settings_domain_mutation(store, source, args),
@@ -461,6 +473,12 @@ impl Koko {
         let Some(item) = items.get(index) else {
             return;
         };
+        // A second pick on a field already sharing sent
+        // a twin settings.share; an offline pick wedged
+        // its "Waiting for…" line over a dropped send.
+        if !self.link.is_live() || self.settings_page.share_waiting.contains_key(path) {
+            return;
+        }
         self.settings_page.share_waiting.insert(
             path.to_string(),
             format!("Waiting for {}", item.machines.join(", ")),
