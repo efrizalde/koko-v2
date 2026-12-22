@@ -108,6 +108,8 @@ pub(crate) use helpers::{
 pub(crate) use link_state::{ListUpdate, ThreadSource};
 pub(crate) use shell_rows::RowEntry;
 #[cfg(test)]
+mod act_double_press_tests;
+#[cfg(test)]
 mod answer_arms_tests;
 #[cfg(test)]
 mod answer_edge_tests;

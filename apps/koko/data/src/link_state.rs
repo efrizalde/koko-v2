@@ -615,6 +615,10 @@ impl Koko {
         // Request card answer in flight: the card stays in
         // the stack, so it must be answerable again.
         self.requests.sending_id.clear();
+        // An act step in flight died too; its row must be
+        // pressable again after reconnect.
+        self.requests.act_pending_id.clear();
+        self.requests.act_pending_action.clear();
         // A secret store in flight died too; its guard
         // must not wedge the strip after reconnect.
         self.requests.secret_storing = false;

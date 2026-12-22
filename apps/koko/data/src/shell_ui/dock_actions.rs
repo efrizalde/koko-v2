@@ -290,13 +290,22 @@ impl Koko {
         }
         self.shell.changes.commit_busy = true;
         let tag = self.tagged_surface("dock.commit");
-        self.link
+        let frames = self
+            .link
             .surface_call(
                 &tag,
                 methods::git::COMMIT,
                 json!({ "thread_id": thread_id }),
             )
-            .send
+            .send;
+        if frames.is_empty() {
+            // Offline the commit drops unsent and no answer
+            // would ever clear the busy flag: it wedged the
+            // button until a reconnect cycle. Hold the guard
+            // only while its own call is in flight.
+            self.shell.changes.commit_busy = false;
+        }
+        frames
     }
 
     /// Opens the branch PR tab, or creates the PR when none
@@ -325,13 +334,20 @@ impl Koko {
         }
         self.shell.changes.pr_busy = true;
         let tag = self.tagged_surface("github.pr.create");
-        self.link
+        let frames = self
+            .link
             .surface_call(
                 &tag,
                 methods::github::PR_CREATE,
                 json!({ "thread_id": thread_id }),
             )
-            .send
+            .send;
+        if frames.is_empty() {
+            // As commit: an offline-dropped create holds
+            // no busy guard.
+            self.shell.changes.pr_busy = false;
+        }
+        frames
     }
 
     /// Creates a terminal in the selected thread (100×24).

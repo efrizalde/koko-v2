@@ -30,6 +30,12 @@ impl Koko {
             self.requests.error.clear();
         }
         let live: HashSet<&str> = items.iter().map(StackItem::id).collect();
+        if !self.requests.act_pending_id.is_empty()
+            && !live.contains(self.requests.act_pending_id.as_str())
+        {
+            self.requests.act_pending_id.clear();
+            self.requests.act_pending_action.clear();
+        }
         self.requests
             .progress
             .retain(|id, _| live.contains(id.as_str()));
@@ -557,6 +563,12 @@ impl Koko {
                             )
                         });
                     if running {
+                        // A second cancel press must not
+                        // re-drive the stop (or re-clear the
+                        // page arm) behind the first.
+                        if self.requests.act_pending(&request.id, "cancel") {
+                            return Vec::new();
+                        }
                         if let Some(state) = &mut self.requests.login {
                             state.wants_page = false;
                         }
@@ -568,6 +580,14 @@ impl Koko {
                     return Vec::new();
                 }
                 if action == "browser" || action == "retry" {
+                    // A second press while the first step is
+                    // in flight re-arms nothing: re-arming
+                    // would drop the live catch/fallback and
+                    // callback draft, and the act behind it
+                    // would start a twin sign-in.
+                    if self.requests.act_pending(&request.id, &action) {
+                        return Vec::new();
+                    }
                     // This client chose the browser, so this
                     // client offers the page (and catches its
                     // return when it signs in elsewhere).
