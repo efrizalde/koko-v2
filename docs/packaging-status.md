@@ -284,9 +284,14 @@ and numbers landed on integration at `0fb2172`
 (editor authored fonts `db770b5e98`, inline Svg bound
 paint `51c85e30e5`, baseline verdict `0462d21671`,
 merged fork head `bb30a5e2f7`; recorded `7dbdf76`, MVP
-fork-tests wired `5dfaffa`; round-93 audit at
-integration `6fe3726` (CI on `6fe3726` pending
+fork-tests wired `5dfaffa`; round-94 audit at
+integration `fb12c94` (CI on `fb12c94` pending
 at audit time, result not claimed;
+CI run 50978680229 at `6fe3726` 9/10 success,
+macos cancelled (capacity));
+earlier
+round-93 audit at `6fe3726` (CI on `6fe3726`
+pending at that audit, since 9/10 as above;
 CI run 50977299219 at `3f164d6` success;
 CI run 50971538458 at `b24277c` success);
 earlier
@@ -366,6 +371,24 @@ CI run 50772530653 success all 10 jobs at `77cf887`;
 earlier still CI run 50764847410 failed
 only the measure-idle D-state flake, fix pushed,
 re-verify pending;
+round 121 merged at HEAD `fb12c94` — docs93 `f0ea992`,
+tests105 `8da876c` (settle concurrent shares per
+call, offline retry; data 1019->1022 tests),
+testscore95 `cacbed4` (mask whole-argument-quoted
+producer flags; core 701->702 tests), quality61
+`fbbdfe1` (validate every PE section, not just
+entry; test-scripts 1826->1839 checks);
+seeded transcript recapture still owed after `241620e`
+(and `8adacde`); picker recapture still owed after
+picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+91.22 light / 91.64 dark pre-picker-parity
+(MVP 50858931699); CI on `fb12c94` pending at audit
+time, result not claimed; prior CI run 50978680229
+at `6fe3726` 9/10 success, macos cancelled
+(capacity), superseding its pending note;
+honest estimate ~89-91%, not verified 90++,
+not release-ready, single-file `koko.exe` + unsigned
+installer device-untested by Grope (device test zero);
 round 120 merged at HEAD `6fe3726` — docs92 `f66d86f`,
 tests104 `3eec96a` (host-reported busy rows and
 mixed share guards; data 1016->1019 tests),
