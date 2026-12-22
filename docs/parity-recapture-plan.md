@@ -1163,6 +1163,26 @@ in MVP 50914784907), composer ~93.5, model picker
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
 estimate ~89-91%, not verified 90++), and again at
+`3cf5bd9` (round 123 merged at HEAD `3cf5bd9` —
+docs95 `5c52a8b`; tests107 `a1e2fce` hold shell
+one-shots over offline drops, data
+1026->1029; testscore97 `cb41d94` mask run/exec
+wrapper producers, core 703->704; quality62
+`e65a474` validate PE optional header and data
+directories, test-scripts 1839->1878; seeded
+transcript recapture still owed after `241620e`,
+picker recapture still owed after picker-parity
+`d56d58e`; CI on `3cf5bd9` pending at audit time,
+result not claimed; prior CI run 51051292025 at
+`d68312f` success, superseding its not-claimed
+note; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++), and again at
 `d68312f` (round 122 merged at HEAD `d68312f` —
 docs94 `d6ede77`; tests106 `311bfaf` hold share
 base and one-shots over offline drops, data

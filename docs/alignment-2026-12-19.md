@@ -1,9 +1,26 @@
 # Alignment audit — 2026-12-19
 
 > Status note (re-audited 2026-12-22 against integration
-> HEAD `d68312f`; CI is 10 jobs including `cargo-deny`
+> HEAD `3cf5bd9`; CI is 10 jobs including `cargo-deny`
 > (CI run 50764847410 failed only the measure-idle
 > D-state flake, fix pushed, re-verify pending;
+> round 123 merged at HEAD `3cf5bd9` — docs95 `5c52a8b`,
+> tests107 `a1e2fce` (hold shell one-shots over
+> offline drops; data 1026->1029 tests),
+> testscore97 `cb41d94` (mask run/exec wrapper
+> producers; core 703->704 tests), quality62
+> `e65a474` (validate PE optional header and data
+> directories; test-scripts 1839->1878 checks);
+> seeded transcript recapture still owed after `241620e`
+> (and `8adacde`); picker recapture still owed after
+> picker-parity `d56d58e`/`fa3c253`; model-picker seeded
+> 91.22 light / 91.64 dark pre-picker-parity
+> (MVP 50858931699); CI on `3cf5bd9` pending at audit
+> time, result not claimed; prior CI run 51051292025
+> at `d68312f` success, superseding its not-claimed note;
+> honest estimate ~89-91%, not verified 90++,
+> not release-ready, single-file `koko.exe` + unsigned
+> installer device-untested by Grope (device test zero);
 > round 122 merged at HEAD `d68312f` — docs94 `d6ede77`,
 > tests106 `311bfaf` (hold share base and one-shots
 > over offline drops; data 1022->1026 tests),
