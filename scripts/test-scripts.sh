@@ -492,12 +492,14 @@ struct.pack_into(">IhhhH", hhea, 0, 0x00010000, 800, -200, 0, 600)
 struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
 hmtx = struct.pack(">HH", 600, 0) * 97
 # loca (short): .notdef empty, glyph 1 outlined, rest empty.
-loca = struct.pack(">98H", 0, 0, *([8] * 96))
+loca = struct.pack(">98H", 0, 0, *([17] * 96))
 post = bytearray(32)
 struct.pack_into(">I", post, 0, 0x00030000)  # no glyph names
 # One simple glyph outline header; glyf is padded below.
 glyph = struct.pack(">hhhhhH", 1, 0, 0, 500, 700, 3) \
-    + struct.pack(">H", 0)
+    + struct.pack(">H", 0) + bytes([1, 1, 1, 1]) \
+    + struct.pack(">hhhh", 0, 500, 0, -500) \
+    + struct.pack(">hhhh", 0, 0, 700, 0)
 tables = [
     (b"OS/2", bytes(os2)),
     (b"cmap", cmap),
@@ -1739,12 +1741,14 @@ for spec in specs:
             struct.pack_into(">H", hhea, 34, 97)         # numberOfHMetrics
             hmtx = struct.pack(">HH", 600, 0) * 97
             # loca (short): .notdef empty, glyph 1 outlined, rest empty.
-            loca = struct.pack(">98H", 0, 0, *([8] * 96))
+            loca = struct.pack(">98H", 0, 0, *([17] * 96))
             post = bytearray(32)
             struct.pack_into(">I", post, 0, 0x00030000)  # no glyph names
             # One simple glyph outline header; glyf is padded below.
             glyph = struct.pack(">hhhhhH", 1, 0, 0, 500, 700, 3) \
-                + struct.pack(">H", 0)
+                + struct.pack(">H", 0) + bytes([1, 1, 1, 1]) \
+                + struct.pack(">hhhh", 0, 500, 0, -500) \
+                + struct.pack(">hhhh", 0, 0, 700, 0)
             tables = [
                 (b"OS/2", bytes(os2)),
                 (b"cmap", cmap),
@@ -7377,9 +7381,18 @@ def png(extra=b"", color=2):
     raw = b"\x00\x80" if color == 0 else b"\x00\x80\x80\x80"
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-prof = bytearray(128)
+prof = bytearray(152)
+prof[:4] = struct.pack(">I", 152)
+prof[8:12] = b"\x02\x10\x00\x00"
+prof[12:16] = b"mntr"
+prof[16:20] = b"RGB "
+prof[20:24] = b"XYZ "
+prof[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)
 prof[36:40] = b"acsp"
-prof[:4] = struct.pack(">I", 128)
+prof[68:80] = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+prof[128:132] = struct.pack(">I", 1)
+prof[132:144] = b"desc" + struct.pack(">II", 144, 8)
+prof[144:152] = b"desc\x00\x00\x00\x00"
 cases = {
     "bkgd-range": png(chunk(b"bKGD", struct.pack(">HHH", 999, 0, 0))),
     "bkgd-gray-range": png(
@@ -7534,9 +7547,18 @@ def png(extra=b""):
     raw = b"\x00\x80\x80\x80"
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
             + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
-prof = bytearray(128)
+prof = bytearray(152)
+prof[:4] = struct.pack(">I", 152)
+prof[8:12] = b"\x02\x10\x00\x00"
+prof[12:16] = b"mntr"
+prof[16:20] = b"RGB "
+prof[20:24] = b"XYZ "
+prof[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)
 prof[36:40] = b"acsp"
-prof[:4] = struct.pack(">I", 128)
+prof[68:80] = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+prof[128:132] = struct.pack(">I", 1)
+prof[132:144] = b"desc" + struct.pack(">II", 144, 8)
+prof[144:152] = b"desc\x00\x00\x00\x00"
 iccp = chunk(b"iCCP", b"name\x00\x00" + zlib.compress(bytes(prof)))
 srgb = chunk(b"sRGB", b"\x00")
 cicp = chunk(b"cICP", bytes([9, 13, 0, 1]))
@@ -7612,6 +7634,213 @@ for name in cicp-valid srgb-gamma-valid srgb-chrm-valid \
             mdcv-valid clli-valid exif-valid; do
   run python3 "$ROOT/scripts/parity/compare.py" pair \
     "$TMP/q56-$name-a.png" "$TMP/q56-$name-b.png"
+  expect_status "parity valid $name passes" 0
+done
+
+echo "== q57 silent-pass gates =="
+# Outline header is not an outline: a cmap mapping only to
+# empty glyphs (the outlined glyph unmapped), a glyph whose
+# flags/coordinates run past its loca span or whose bbox
+# lies about its points, a composite naming itself / a
+# glyph past the count / only empty components, and a
+# format-4 cmap with drifted search fields, a nonzero
+# reserved pad, or overlapping segments all bundled as the
+# shipped Geist while DirectWrite rendered nothing for the
+# mapped text. Mutations repair every checksum, so only
+# the outline/cmap gate can refuse them.
+cat > "$TMP/q57_mutate_font.py" <<'PYEOF57'
+import struct, sys
+src, dst, mutation = sys.argv[1], sys.argv[2], sys.argv[3]
+data = bytearray(open(src, "rb").read())
+num = struct.unpack_from(">H", data, 4)[0]
+tables = {}
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    tables[tag] = (12 + 16 * i, off, length)
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+def poke(tag, at, fmt, *values):
+    struct.pack_into(fmt, data, tables[tag][1] + at, *values)
+if mutation == "mapped-empty":
+    poke(b"cmap", 26, ">H", 0x21)   # codes 0x20..0x21 only
+    poke(b"cmap", 36, ">h", -30)    # ... to empty glyphs 2..3
+elif mutation == "glyph-truncated":
+    poke(b"loca", 4, ">H", 6)       # glyph 1 span: 12 bytes
+elif mutation == "glyph-coords-truncated":
+    poke(b"loca", 4, ">H", 10)      # span ends inside coords
+elif mutation == "glyph-bbox-lie":
+    poke(b"glyf", 6, ">h", 400)     # points reach x=500
+elif mutation == "composite-self":
+    poke(b"glyf", 0, ">h", -1)
+    poke(b"glyf", 10, ">HH", 0, 1)  # component is itself
+elif mutation == "composite-past":
+    poke(b"glyf", 0, ">h", -1)
+    poke(b"glyf", 10, ">HH", 0, 500)
+elif mutation == "composite-empty":
+    poke(b"glyf", 0, ">h", -1)
+    poke(b"glyf", 10, ">HH", 0, 2)  # only an empty component
+elif mutation == "cmap-search":
+    poke(b"cmap", 20, ">H", 2)      # searchRange drift
+elif mutation == "cmap-pad":
+    poke(b"cmap", 30, ">H", 1)      # reservedPad nonzero
+elif mutation == "cmap-overlap":
+    poke(b"cmap", 34, ">H", 0x7F)   # segment 2 starts inside 1
+else:
+    raise SystemExit("unknown mutation " + mutation)
+for tag, (rec, off, length) in tables.items():
+    raw = bytes(data[off:off + length])
+    if tag == b"head":
+        raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+    struct.pack_into(">I", data, rec + 4, checksum(raw))
+head_off = tables[b"head"][1]
+struct.pack_into(">I", data, head_off + 8, 0)
+struct.pack_into(
+    ">I", data, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF)
+open(dst, "wb").write(bytes(data))
+PYEOF57
+for mutation in mapped-empty glyph-truncated \
+                glyph-coords-truncated glyph-bbox-lie \
+                composite-self composite-past composite-empty \
+                cmap-search cmap-pad cmap-overlap; do
+  rm -rf "$TMP/q57-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q57-fonts"
+  run python3 "$TMP/q57_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q57-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q57 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q57-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle outline-less face $mutation rejected" 2
+done
+# The real shipped faces pass the stricter outline gate.
+run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+  "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+  "$TMP/q56-bundle/koko_logic.dll" \
+  "$ROOT/apps/koko/assets/fonts" "$TMP/q56-bundle/koko.exe"
+expect_status "bundle real Geist faces passes" 0
+# Sub-IFD entries were never walked, an eXIf value could
+# point into the TIFF header, an iCCP of size+acsp over
+# zeros counted as a colour profile, cHRM pairs could sum
+# past 1, and sPLT frequencies could ascend -- all clean
+# rendering metadata in identical copies.
+cat > "$TMP/q57_png.py" <<'PYEOF57'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw = b"\x00\x80\x80\x80"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+def profile(mutate=None):
+    prof = bytearray(152)
+    prof[:4] = struct.pack(">I", 152)
+    prof[8:12] = b"\x02\x10\x00\x00"
+    prof[12:16] = b"mntr"
+    prof[16:20] = b"RGB "
+    prof[20:24] = b"XYZ "
+    prof[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)
+    prof[36:40] = b"acsp"
+    prof[68:80] = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+    prof[128:132] = struct.pack(">I", 1)
+    prof[132:144] = b"desc" + struct.pack(">II", 144, 8)
+    prof[144:152] = b"desc\x00\x00\x00\x00"
+    if mutate:
+        mutate(prof)
+    return chunk(b"iCCP", b"name\x00\x00"
+                 + zlib.compress(bytes(prof)))
+def exif(entries, extra=b""):
+    body = b"MM\x00*\x00\x00\x00\x08" + struct.pack(
+        ">H", len(entries))
+    for tag, typ, count, value in entries:
+        body += struct.pack(">HHI", tag, typ, count) + value
+    return chunk(b"eXIf", body + struct.pack(">I", 0) + extra)
+def ifd(entries):
+    body = struct.pack(">H", len(entries))
+    for tag, typ, count, value in entries:
+        body += struct.pack(">HHI", tag, typ, count) + value
+    return body + struct.pack(">I", 0)
+# Sub-IFD sits right after the one-entry parent IFD:
+# 8 header + 2 + 12 + 4 = offset 26.
+sub_at = struct.pack(">I", 26)
+cases = {
+    "exif-subifd-entry": png(exif(
+        [(0x8769, 4, 1, sub_at)],
+        ifd([(0x9000, 99, 1, b"\x00\x01\x00\x00")]))),
+    "exif-subifd-value-out": png(exif(
+        [(0x8769, 4, 1, sub_at)],
+        ifd([(0x9000, 2, 100, struct.pack(">I", 500))]))),
+    "exif-subifd-cycle": png(exif(
+        [(0x8769, 4, 1, struct.pack(">I", 8))])),
+    "exif-value-header": png(exif(
+        [(0x010F, 2, 100, struct.pack(">I", 0))], bytes(100))),
+    "iccp-zero": png(chunk(
+        b"iCCP", b"name\x00\x00" + zlib.compress(
+            struct.pack(">I", 128) + bytes(32) + b"acsp"
+            + bytes(88)))),
+    "iccp-version": png(profile(
+        lambda p: p.__setitem__(slice(8, 12), b"\x09\x99\x00\x00"))),
+    "iccp-class": png(profile(
+        lambda p: p.__setitem__(slice(12, 16), b"zzzz"))),
+    "iccp-date": png(profile(
+        lambda p: p.__setitem__(
+            slice(24, 36),
+            struct.pack(">6H", 2026, 2, 31, 0, 0, 0)))),
+    "iccp-intent": png(profile(
+        lambda p: p.__setitem__(
+            slice(64, 68), struct.pack(">I", 9)))),
+    "iccp-illuminant": png(profile(
+        lambda p: p.__setitem__(slice(68, 80), bytes(12)))),
+    "iccp-reserved": png(profile(
+        lambda p: p.__setitem__(100, 1))),
+    "iccp-tag-out": png(profile(
+        lambda p: p.__setitem__(
+            slice(136, 140), struct.pack(">I", 500)))),
+    "iccp-no-tags": png(profile(
+        lambda p: p.__setitem__(
+            slice(128, 132), struct.pack(">I", 0)))),
+    "chrm-pair": png(chunk(b"cHRM", struct.pack(
+        ">8I", 60000, 60000, 64000, 33000, 30000, 60000,
+        15000, 6000))),
+    "splt-freq": png(chunk(
+        b"sPLT", b"pal\x00\x08"
+        b"\x01\x02\x03\x04\x00\x01"
+        b"\x05\x06\x07\x08\x00\x64")),
+    "iccp-valid": png(profile()),
+    "exif-subifd-valid": png(exif(
+        [(0x8769, 4, 1, sub_at)],
+        ifd([(0x9000, 7, 4, b"0230")]))),
+    "splt-valid": png(chunk(
+        b"sPLT", b"pal\x00\x08"
+        b"\x01\x02\x03\x04\x00\x64"
+        b"\x05\x06\x07\x08\x00\x01")),
+}
+for name, data in cases.items():
+    open(root + "/q57-" + name + "-a.png", "wb").write(data)
+    open(root + "/q57-" + name + "-b.png", "wb").write(data)
+PYEOF57
+run python3 "$TMP/q57_png.py" "$TMP"
+expect_status "q57 png fixtures written" 0
+for name in exif-subifd-entry exif-subifd-value-out \
+            exif-subifd-cycle exif-value-header iccp-zero \
+            iccp-version iccp-class iccp-date iccp-intent \
+            iccp-illuminant iccp-reserved iccp-tag-out \
+            iccp-no-tags chrm-pair splt-freq; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q57-$name-a.png" "$TMP/q57-$name-b.png"
+  expect_status "parity malformed $name rejected" 2
+done
+for name in iccp-valid exif-subifd-valid splt-valid; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q57-$name-a.png" "$TMP/q57-$name-b.png"
   expect_status "parity valid $name passes" 0
 done
 
