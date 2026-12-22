@@ -7844,6 +7844,222 @@ for name in iccp-valid exif-subifd-valid splt-valid; do
   expect_status "parity valid $name passes" 0
 done
 
+echo "== q58 silent-pass gates =="
+# An outline that encloses nothing still counted: a contour
+# whose points all sit on one diagonal (bbox spanning full
+# width and height), every contour degenerate (a collinear
+# contour plus a single-point one; the single point beside a
+# real contour is legitimate and stays a valid control), a
+# composite scaled by zero / by a singular matrix / with
+# several scale spellings at once, nonzero bytes past the
+# last coordinate or component, and an hmtx bearing that
+# disagrees with the glyph xMin all bundled as the shipped
+# Geist. Mutations repair every checksum, so only the
+# outline gate can refuse them; zero padding and a unit
+# scale stay valid controls.
+cat > "$TMP/q58_mutate_font.py" <<'PYEOF58'
+import struct, sys
+src, dst, mutation = sys.argv[1], sys.argv[2], sys.argv[3]
+data = bytearray(open(src, "rb").read())
+num = struct.unpack_from(">H", data, 4)[0]
+tables = {}
+for i in range(num):
+    tag, _sum, off, length = struct.unpack_from(
+        ">4sIII", data, 12 + 16 * i)
+    tables[tag] = (12 + 16 * i, off, length)
+def checksum(raw):
+    raw += b"\0" * ((-len(raw)) % 4)
+    return sum(struct.unpack(">%dI" % (len(raw) // 4), raw)) \
+        & 0xFFFFFFFF
+def poke(tag, at, fmt, *values):
+    struct.pack_into(fmt, data, tables[tag][1] + at, *values)
+def loca_from(index, value):
+    count = 98 - index
+    poke(b"loca", 2 * index, ">%dH" % count, *([value] * count))
+def composite(flags, tail, span):
+    # Glyph 2 becomes a copy of the outlined glyph 1, and
+    # glyph 1 a composite naming it, so only the component
+    # transform / trailing bytes can refuse the face.
+    glyf_off = tables[b"glyf"][1]
+    outlined = bytes(data[glyf_off:glyf_off + 34])
+    data[glyf_off + span:glyf_off + span + 34] = outlined
+    poke(b"loca", 6, ">H", (span + 34) // 2)
+    loca_from(4, (span + 34) // 2)
+    glyph = struct.pack(">hhhhh", -1, 0, 0, 500, 700) \
+        + struct.pack(">HHhh", flags, 2, 0, 0) + tail
+    data[glyf_off:glyf_off + len(glyph)] = glyph
+    poke(b"loca", 4, ">H", span // 2)
+if mutation == "collinear":
+    poke(b"glyf", 18, ">hhhh", 0, 250, 250, -500)
+    poke(b"glyf", 26, ">hhhh", 0, 350, 350, -700)
+elif mutation == "contour-small":
+    glyph = struct.pack(">hhhhh", 2, 0, 0, 500, 700) \
+        + struct.pack(">HHH", 2, 3, 0) + bytes([1, 1, 1, 1]) \
+        + struct.pack(">hhhh", 0, 250, 250, 0) \
+        + struct.pack(">hhhh", 0, 350, 350, 0)
+    glyf_off = tables[b"glyf"][1]
+    data[glyf_off:glyf_off + len(glyph)] = glyph
+    loca_from(2, 18)
+elif mutation == "contour-aux":
+    glyph = struct.pack(">hhhhh", 2, 0, 0, 500, 700) \
+        + struct.pack(">HHH", 2, 3, 0) + bytes([1, 1, 1, 1]) \
+        + struct.pack(">hhhh", 0, 500, 0, -500) \
+        + struct.pack(">hhhh", 0, 0, 700, 0)
+    glyf_off = tables[b"glyf"][1]
+    data[glyf_off:glyf_off + len(glyph)] = glyph
+    loca_from(2, 18)
+elif mutation == "trailing-nonzero":
+    poke(b"glyf", 34, ">B", 0xFF)
+    loca_from(2, 18)
+elif mutation == "trailing-pad":
+    loca_from(2, 18)
+elif mutation == "composite-scale-zero":
+    composite(0x000B, struct.pack(">h", 0), 20)
+elif mutation == "composite-scale-valid":
+    composite(0x000B, struct.pack(">h", 0x4000), 20)
+elif mutation == "composite-scale-multi":
+    composite(0x004B, struct.pack(">hhh", 0x4000, 0x4000, 0x4000), 24)
+elif mutation == "composite-matrix-singular":
+    composite(0x0083, struct.pack(">hhhh", 0x4000, 0, 0, 0), 26)
+elif mutation == "composite-trailing":
+    composite(0x0003, b"\xff", 34)
+elif mutation == "hmtx-lsb":
+    poke(b"hmtx", 6, ">h", 500)   # glyph 1 bearing, xMin is 0
+else:
+    raise SystemExit("unknown mutation " + mutation)
+for tag, (rec, off, length) in tables.items():
+    raw = bytes(data[off:off + length])
+    if tag == b"head":
+        raw = raw[:8] + b"\0\0\0\0" + raw[12:]
+    struct.pack_into(">I", data, rec + 4, checksum(raw))
+head_off = tables[b"head"][1]
+struct.pack_into(">I", data, head_off + 8, 0)
+struct.pack_into(
+    ">I", data, head_off + 8,
+    (0xB1B0AFBA - checksum(bytes(data))) & 0xFFFFFFFF)
+open(dst, "wb").write(bytes(data))
+PYEOF58
+for mutation in collinear contour-small trailing-nonzero \
+                composite-scale-zero composite-scale-multi \
+                composite-matrix-singular composite-trailing \
+                hmtx-lsb; do
+  rm -rf "$TMP/q58-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q58-fonts"
+  run python3 "$TMP/q58_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q58-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q58 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q58-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle degenerate face $mutation rejected" 2
+done
+for mutation in trailing-pad composite-scale-valid \
+                contour-aux; do
+  rm -rf "$TMP/q58-fonts"
+  cp -R "$TMP/q56-bundle/fonts" "$TMP/q58-fonts"
+  run python3 "$TMP/q58_mutate_font.py" \
+    "$TMP/q56-bundle/fonts/Geist-Bold.ttf" \
+    "$TMP/q58-fonts/Geist-Bold.ttf" "$mutation"
+  expect_status "q58 font mutation $mutation written" 0
+  run python3 "$ROOT/scripts/bundle-windows-exe.py" \
+    "$TMP/q56-bundle/host.exe" "$TMP/q56-bundle/app.plan" \
+    "$TMP/q56-bundle/koko_logic.dll" "$TMP/q58-fonts" \
+    "$TMP/q56-bundle/koko.exe"
+  expect_status "bundle valid face $mutation passes" 0
+done
+# Colour description after a suggested PLTE (cICP/mDCv/cLLi
+# were missing from the before-PLTE list), control bytes in
+# text (directly, or hidden in a zTXt/iTXt stream), broken
+# iTXt language tags, an eXIf value reading its own entry
+# table, and nonzero iCCP tag reserved bytes compared as
+# clean metadata in identical copies.
+cat > "$TMP/q58_png.py" <<'PYEOF58'
+import struct, sys, zlib
+root = sys.argv[1]
+def chunk(t, payload):
+    return (struct.pack(">I", len(payload)) + t + payload
+            + struct.pack(">I", zlib.crc32(t + payload) & 0xFFFFFFFF))
+def png(extra=b""):
+    ihdr = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    raw = b"\x00\x80\x80\x80"
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + extra
+            + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b""))
+prof = bytearray(152)
+prof[:4] = struct.pack(">I", 152)
+prof[8:12] = b"\x02\x10\x00\x00"
+prof[12:16] = b"mntr"
+prof[16:20] = b"RGB "
+prof[20:24] = b"XYZ "
+prof[24:36] = struct.pack(">6H", 2026, 1, 1, 0, 0, 0)
+prof[36:40] = b"acsp"
+prof[68:80] = struct.pack(">III", 0xF6D6, 0x10000, 0xD32D)
+prof[128:132] = struct.pack(">I", 1)
+prof[132:144] = b"desc" + struct.pack(">II", 144, 8)
+prof[144:152] = b"desc\x00\x00\x00\x01"
+plte = chunk(b"PLTE", b"\x00\x00\x00")
+cicp = chunk(b"cICP", bytes([9, 13, 0, 1]))
+mdcv = chunk(b"mDCv", struct.pack(
+    ">8HII", 34000, 16000, 13250, 34500, 7500, 3000,
+    15635, 16450, 10000000, 500))
+clli = chunk(b"cLLi", struct.pack(">II", 1000, 400))
+exif_body = b"MM\x00*\x00\x00\x00\x08" + struct.pack(">H", 1) \
+    + struct.pack(">HHI", 0x010F, 2, 100) \
+    + struct.pack(">I", 8) + struct.pack(">I", 0)
+exif_body += bytes(128 - len(exif_body))
+def itxt(lang, text):
+    return chunk(b"iTXt", b"Software\x00\x00\x00" + lang
+                 + b"\x00\x00" + text)
+cases = {
+    "cicp-after-plte": png(plte + cicp),
+    "mdcv-after-plte": png(plte + mdcv),
+    "clli-after-plte": png(plte + clli),
+    "text-control": png(chunk(b"tEXt", b"Software\x00bad\x01text")),
+    "text-del": png(chunk(b"tEXt", b"Software\x00bad\x7ftext")),
+    "ztxt-nul": png(chunk(
+        b"zTXt", b"Software\x00\x00"
+        + zlib.compress(b"bad\x00text"))),
+    "itxt-nul": png(itxt(b"en", b"bad\x00text")),
+    "itxt-lang-leading": png(itxt(b"-en", b"text")),
+    "itxt-lang-trailing": png(itxt(b"en-", b"text")),
+    "itxt-lang-double": png(itxt(b"en--419", b"text")),
+    "exif-value-ifd": png(chunk(b"eXIf", exif_body)),
+    "iccp-tag-reserved": png(chunk(
+        b"iCCP", b"name\x00\x00" + zlib.compress(bytes(prof)))),
+    "cicp-before-plte": png(cicp + plte),
+    "mdcv-before-plte": png(mdcv + plte),
+    "clli-before-plte": png(clli + plte),
+    "text-valid": png(chunk(
+        b"tEXt", b"Software\x00line one\nline two")),
+    "ztxt-valid": png(chunk(
+        b"zTXt", b"Software\x00\x00"
+        + zlib.compress(b"plain text"))),
+    "itxt-valid": png(itxt(b"es-419", "texto".encode())),
+}
+for name, data in cases.items():
+    open(root + "/q58-" + name + "-a.png", "wb").write(data)
+    open(root + "/q58-" + name + "-b.png", "wb").write(data)
+PYEOF58
+run python3 "$TMP/q58_png.py" "$TMP"
+expect_status "q58 png fixtures written" 0
+for name in cicp-after-plte mdcv-after-plte clli-after-plte \
+            text-control text-del ztxt-nul itxt-nul \
+            itxt-lang-leading itxt-lang-trailing \
+            itxt-lang-double exif-value-ifd \
+            iccp-tag-reserved; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q58-$name-a.png" "$TMP/q58-$name-b.png"
+  expect_status "parity malformed $name rejected" 2
+done
+for name in cicp-before-plte mdcv-before-plte \
+            clli-before-plte text-valid ztxt-valid \
+            itxt-valid; do
+  run python3 "$ROOT/scripts/parity/compare.py" pair \
+    "$TMP/q58-$name-a.png" "$TMP/q58-$name-b.png"
+  expect_status "parity valid $name passes" 0
+done
+
 echo "== script hygiene =="
 # Discover scripts instead of listing them, so a new script cannot
 # escape the syntax/executable checks by not being added here.
