@@ -1101,6 +1101,26 @@ in MVP 50914784907), composer ~93.5, model picker
 91.22 light / 91.64 dark pre-picker-parity; device
 test still zero, unsigned exe/installer
 device-untested, not release-ready; honest
+estimate ~89-91%, not verified 90++), and again at
+`bbd8ec7` (round 118 merged at HEAD `bbd8ec7` —
+docs90 `cf75529`; tests102 `4fb33c8` settings busy
+guards and offline presses, data 1005->1011;
+testscore92 `5bbc30c` mask supplied-variable
+producer values in secret commands, core
+697->698; quality59 `7de83cf` summary-table and
+png metadata silent passes closed, test-scripts
+1772 checks; seeded transcript recapture still
+owed after `241620e`, picker recapture still owed
+after picker-parity `d56d58e`; CI on `bbd8ec7`
+pending at audit time, result not claimed; prior CI
+run 50957910522 at `51b4f1b` success, superseding
+its pending note; latest seeded Geist numbers:
+sidebar ~94.6, transcript 90.81/90.73 light/dark
+(MVP 50900361869, pre-`7732338`; pad-7 light 90.64
+in MVP 50914784907), composer ~93.5, model picker
+91.22 light / 91.64 dark pre-picker-parity; device
+test still zero, unsigned exe/installer
+device-untested, not release-ready; honest
 estimate ~89-91%, not verified 90++)
 — capture counts below
 are unchanged (shell 22, sidebar 32, transcript 33,
