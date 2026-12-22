@@ -978,3 +978,202 @@ fn steer_delivered_while_away_settles_bubble_and_overlay() {
     assert!(koko.composer.queue_pending.is_empty(), "overlay settled");
     assert_eq!(queue_ids(&koko), ["qx"], "open tray untouched");
 }
+
+#[test]
+fn queue_failure_rolls_back_only_its_own_thread() {
+    // Queue ids are per-thread: a failure for t2's q1
+    // must not roll back t1's q1 (tray row gone, text
+    // dumped into t1's draft) just because t1 is open.
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
+    koko.composer.queue.items = vec![queued("q1", "t1", "open row")];
+    koko.composer.feedback = "keep".to_string();
+    koko.record_queue_pending(
+        QueuePendingKind::Add,
+        queued("q1", "t1", "open row"),
+        None,
+        0,
+    );
+    koko.record_queue_pending(
+        QueuePendingKind::Add,
+        queued("q1", "t2", "away row"),
+        None,
+        0,
+    );
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueCallFailed {
+            thread_id: "t2".to_string(),
+            message_id: "q1".to_string(),
+            message: "away failed".to_string(),
+        },
+    );
+    assert_eq!(queue_ids(&koko), ["q1"], "open tray untouched");
+    assert_eq!(koko.composer.queue_pending.len(), 1, "only t2 settled");
+    assert_eq!(koko.composer.queue_pending[0].row.thread_id, "t1");
+    assert!(
+        draft_text(&koko, "thread:t2").contains("away row"),
+        "failed text saved on its own thread"
+    );
+    assert_eq!(draft_text(&koko, "thread:t1"), "", "no cross-thread draft");
+    assert_eq!(koko.composer.feedback, "keep", "no stale banner");
+    // A failure naming no thread settles nothing.
+    fold_one(
+        &mut koko,
+        LinkEvent::QueueCallFailed {
+            thread_id: "  ".to_string(),
+            message_id: "q1".to_string(),
+            message: "bogus".to_string(),
+        },
+    );
+    assert_eq!(koko.composer.queue_pending.len(), 1, "blank thread ignored");
+    assert_eq!(queue_ids(&koko), ["q1"]);
+}
+
+#[test]
+fn send_answers_settle_only_their_threads_queue_ops() {
+    let mut koko = live_koko();
+    koko.selected_id = Some("t1".to_string());
+    koko.composer.queue.items = vec![queued("q1", "t1", "one")];
+    assert!(!koko.queue_steer(&Store::default(), "q1").is_empty());
+    // A steer record for the same id on another thread
+    // is a different message.
+    koko.record_queue_pending(
+        QueuePendingKind::Steer,
+        queued("q1", "t2", "other"),
+        None,
+        0,
+    );
+    fold_one(
+        &mut koko,
+        LinkEvent::SendAccepted {
+            thread_id: "t1".to_string(),
+            message_id: "q1".to_string(),
+            turn_id: String::new(),
+            queued: false,
+        },
+    );
+    assert_eq!(koko.composer.queue_pending.len(), 1, "only t1 settled");
+    assert_eq!(koko.composer.queue_pending[0].row.thread_id, "t2");
+
+    // Same for a failure: the bubble fails, its own
+    // thread's add settles, the reused id elsewhere
+    // stays recorded.
+    koko.record_queue_pending(QueuePendingKind::Add, queued("q2", "t1", "two"), None, 0);
+    koko.record_queue_pending(
+        QueuePendingKind::Add,
+        queued("q2", "t2", "other two"),
+        None,
+        0,
+    );
+    koko.pending_sends.add(koko_core::composer::PendingSend {
+        message_id: "q2".to_string(),
+        thread_id: "t1".to_string(),
+        parts: vec![ContentPart::Text {
+            text: "two".to_string(),
+        }],
+        state: koko_core::composer::PendingState::Sending,
+        delivery: koko_core::composer::Delivery::Send,
+        created_ms: 0,
+    });
+    fold_one(
+        &mut koko,
+        LinkEvent::SendFailed {
+            thread_id: "t1".to_string(),
+            message_id: "q2".to_string(),
+            message: "refused".to_string(),
+        },
+    );
+    let remaining: Vec<(&str, &str)> = koko
+        .composer
+        .queue_pending
+        .iter()
+        .map(|op| (op.row.thread_id.as_str(), op.row.id.as_str()))
+        .collect();
+    assert_eq!(remaining, [("t2", "q1"), ("t2", "q2")]);
+    assert!(matches!(
+        koko.pending_sends.get("q2").map(|send| &send.state),
+        Some(koko_core::composer::PendingState::Failed { .. })
+    ));
+
+    // An answer with no bubble (expired since) scopes
+    // to its own thread, and a blank thread scopes to
+    // nothing.
+    koko.pending_sends.remove("q1");
+    fold_one(
+        &mut koko,
+        LinkEvent::SendAccepted {
+            thread_id: "  ".to_string(),
+            message_id: "q1".to_string(),
+            turn_id: String::new(),
+            queued: false,
+        },
+    );
+    assert_eq!(koko.composer.queue_pending.len(), 2, "blank thread ignored");
+    fold_one(
+        &mut koko,
+        LinkEvent::SendAccepted {
+            thread_id: "t2".to_string(),
+            message_id: "q1".to_string(),
+            turn_id: String::new(),
+            queued: false,
+        },
+    );
+    assert_eq!(koko.composer.queue_pending.len(), 1, "t2 steer settled");
+    assert_eq!(koko.composer.queue_pending[0].row.id, "q2");
+}
+
+#[test]
+fn steer_suppression_and_unwedge_are_thread_scoped() {
+    let mut koko = Koko {
+        selected_id: Some("t1".to_string()),
+        ..Koko::default()
+    };
+    // Only t2 has a steer record for q1: t1's queued
+    // event for its own q1 still paints the row.
+    koko.record_queue_pending(
+        QueuePendingKind::Steer,
+        queued("q1", "t2", "other"),
+        None,
+        0,
+    );
+    koko.fold_composer_event(&raw_event_on(
+        "t1",
+        "message_queued",
+        json!({"kind": "message_queued", "message": {
+            "id": "q1", "thread_id": "t1",
+            "message": {"parts": [{"type": "text", "text": "one"}]}
+        }}),
+    ));
+    assert_eq!(
+        queue_ids(&koko),
+        ["q1"],
+        "other thread's steer hides nothing"
+    );
+
+    // Unwedge keeps a steer only for the standing
+    // bubble's own (thread, id), not a reused id.
+    koko.record_queue_pending(QueuePendingKind::Steer, queued("q9", "t1", "nine"), None, 0);
+    koko.record_queue_pending(
+        QueuePendingKind::Steer,
+        queued("q9", "t2", "other nine"),
+        None,
+        0,
+    );
+    koko.pending_sends.add(koko_core::composer::PendingSend {
+        message_id: "q9".to_string(),
+        thread_id: "t2".to_string(),
+        parts: vec![ContentPart::Text {
+            text: "other nine".to_string(),
+        }],
+        state: koko_core::composer::PendingState::Sending,
+        delivery: koko_core::composer::Delivery::Steer,
+        created_ms: 0,
+    });
+    koko.unwedge_in_flight();
+    assert_eq!(koko.composer.queue_pending.len(), 1, "only t2 steer stands");
+    assert_eq!(koko.composer.queue_pending[0].row.thread_id, "t2");
+    assert_eq!(koko.composer.queue_pending[0].row.id, "q9");
+}

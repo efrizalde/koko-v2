@@ -79,8 +79,21 @@ impl Koko {
                     // The send answer settles a steer of a
                     // queued row: its overlay must not
                     // suppress the row a queued fallback
-                    // just put back in the tray.
-                    self.clear_queue_pending(&message_id);
+                    // just put back in the tray. Queue ops
+                    // are keyed by thread too: the pending
+                    // bubble names its thread (an answer
+                    // naming another still settles it), and
+                    // with no bubble the answer's thread is
+                    // the scope — a reused id on another
+                    // thread settles nothing there.
+                    let scope = self
+                        .pending_sends
+                        .get(&message_id)
+                        .map(|send| send.thread_id.clone())
+                        .or_else(|| canonical_id(thread_id));
+                    if let Some(scope) = scope {
+                        self.clear_queue_pending_for(&scope, &message_id);
+                    }
                     if *queued {
                         // Steer fell back to the queue: move the
                         // pending bubble into the tray. The
@@ -176,7 +189,14 @@ impl Koko {
                     // row is still queued, and clearing
                     // the record returned that row on the
                     // next list beside the bubble.
-                    self.fail_queue_pending(&message_id);
+                    let scope = self
+                        .pending_sends
+                        .get(&message_id)
+                        .map(|send| send.thread_id.clone())
+                        .or_else(|| canonical_id(thread_id));
+                    if let Some(scope) = scope {
+                        self.fail_queue_pending(&scope, &message_id);
+                    }
                     self.pending_sends.fail(&message_id, fallback);
                 }
                 self.announce();
@@ -217,8 +237,10 @@ impl Koko {
                 // daemon never changed. The banner and
                 // refetch still belong to the open thread
                 // only.
-                if let Some(message_id) = canonical_id(message_id) {
-                    self.rollback_queue_pending(&message_id);
+                if let (Some(thread_id), Some(message_id)) =
+                    (canonical_id(thread_id), canonical_id(message_id))
+                {
+                    self.rollback_queue_pending(&thread_id, &message_id);
                 }
                 if self
                     .selected_id
@@ -577,7 +599,7 @@ impl Koko {
                         // failed): upserting the daemon row
                         // here returned it beside the bubble
                         // the list overlay keeps hidden.
-                        if !self.queue_steer_suppressed(&message.id) {
+                        if !self.queue_steer_suppressed(&thread_id, &message.id) {
                             self.composer.queue.upsert(message);
                         }
                         self.announce();

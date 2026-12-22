@@ -33,15 +33,6 @@ impl Koko {
         });
     }
 
-    /// Drops every pending op for one message (its send
-    /// answer settled a steer, or the socket died and
-    /// no answer is coming).
-    pub(crate) fn clear_queue_pending(&mut self, message_id: &str) {
-        self.composer
-            .queue_pending
-            .retain(|op| !same_id(&op.row.id, message_id));
-    }
-
     /// Drops every pending op for one message on one
     /// thread: a delivery/removal event for a thread
     /// that is not open still settles its ops (left
@@ -58,10 +49,12 @@ impl Koko {
     /// Drops only the steer record for one message
     /// (its failed bubble was resolved into the draft,
     /// so the daemon row may return on the next list).
-    pub(crate) fn clear_queue_steer_pending(&mut self, message_id: &str) {
-        self.composer
-            .queue_pending
-            .retain(|op| !(op.kind == QueuePendingKind::Steer && same_id(&op.row.id, message_id)));
+    pub(crate) fn clear_queue_steer_pending(&mut self, thread_id: &str, message_id: &str) {
+        self.composer.queue_pending.retain(|op| {
+            !(op.kind == QueuePendingKind::Steer
+                && same_id(&op.row.thread_id, thread_id)
+                && same_id(&op.row.id, message_id))
+        });
     }
 
     /// A send failure settles every pending op for the
@@ -73,20 +66,22 @@ impl Koko {
     /// deliver on its own and duplicate a retry. The
     /// record settles when the bubble does (retry
     /// answer, edit into the draft, delivery event).
-    pub(crate) fn fail_queue_pending(&mut self, message_id: &str) {
-        self.composer
-            .queue_pending
-            .retain(|op| op.kind == QueuePendingKind::Steer || !same_id(&op.row.id, message_id));
+    pub(crate) fn fail_queue_pending(&mut self, thread_id: &str, message_id: &str) {
+        self.composer.queue_pending.retain(|op| {
+            op.kind == QueuePendingKind::Steer
+                || !(same_id(&op.row.thread_id, thread_id) && same_id(&op.row.id, message_id))
+        });
     }
 
     /// Whether a steer record suppresses this message's
     /// daemon row (steer in flight, or failed with its
     /// bubble still standing).
-    pub(crate) fn queue_steer_suppressed(&self, message_id: &str) -> bool {
-        self.composer
-            .queue_pending
-            .iter()
-            .any(|op| op.kind == QueuePendingKind::Steer && same_id(&op.row.id, message_id))
+    pub(crate) fn queue_steer_suppressed(&self, thread_id: &str, message_id: &str) -> bool {
+        self.composer.queue_pending.iter().any(|op| {
+            op.kind == QueuePendingKind::Steer
+                && same_id(&op.row.thread_id, thread_id)
+                && same_id(&op.row.id, message_id)
+        })
     }
 
     /// Folds an authoritative `queue.list` for the open
@@ -210,21 +205,19 @@ impl Koko {
     }
 
     /// Rolls back a failed queue mutation
-    /// (`QueueCallFailed` names only the message, so
-    /// every op queued behind the failed one for the
-    /// same message is doomed with it and settles here
-    /// too). The tray only changes when it shows the
+    /// (`QueueCallFailed` names no operation, so every
+    /// op queued behind the failed one for the same
+    /// message on the same thread is doomed with it
+    /// and settles here too; a reused id on another
+    /// thread is a different message). The tray only changes when it shows the
     /// op's thread; the text always lands back in that
     /// thread's draft, merged ahead of anything typed
     /// since, instead of vanishing with the cleared
     /// composer. Returns whether an op was recorded.
-    pub(crate) fn rollback_queue_pending(&mut self, message_id: &str) -> bool {
-        let Some(first_pos) = self
-            .composer
-            .queue_pending
-            .iter()
-            .position(|op| same_id(&op.row.id, message_id))
-        else {
+    pub(crate) fn rollback_queue_pending(&mut self, thread_id: &str, message_id: &str) -> bool {
+        let Some(first_pos) = self.composer.queue_pending.iter().position(|op| {
+            same_id(&op.row.thread_id, thread_id) && same_id(&op.row.id, message_id)
+        }) else {
             return false;
         };
         let mut ops: Vec<QueuePendingOp> = Vec::new();
@@ -233,7 +226,10 @@ impl Koko {
             .into_iter()
             .enumerate()
         {
-            if index >= first_pos && same_id(&op.row.id, message_id) {
+            if index >= first_pos
+                && same_id(&op.row.thread_id, thread_id)
+                && same_id(&op.row.id, message_id)
+            {
                 ops.push(op);
             } else {
                 rest.push(op);

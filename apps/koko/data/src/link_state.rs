@@ -478,7 +478,7 @@ impl Koko {
         // list beside the failed bubble. If the steer
         // did land, the row is absent from that list
         // and the record settles there.
-        let standing: Vec<String> = self
+        let standing: Vec<(String, String)> = self
             .pending_sends
             .sends
             .iter()
@@ -489,11 +489,13 @@ impl Koko {
                         | koko_core::composer::PendingState::Failed { .. }
                 )
             })
-            .map(|send| send.message_id.clone())
+            .map(|send| (send.thread_id.clone(), send.message_id.clone()))
             .collect();
         self.composer.queue_pending.retain(|op| {
             op.kind == crate::composer::QueuePendingKind::Steer
-                && standing.iter().any(|id| same_id(id, &op.row.id))
+                && standing.iter().any(|(thread_id, id)| {
+                    same_id(thread_id, &op.row.thread_id) && same_id(id, &op.row.id)
+                })
         });
         // A generated commit draft in flight died too;
         // its stale-answer guard must not drop the next
