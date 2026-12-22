@@ -31,7 +31,15 @@
 //! app-update row never disabled; a second dispatch
 //! re-fired the host action. The Mixed "use on all
 //! machines" pick likewise sent a twin share, and
-//! an offline pick wedged its waiting line.
+//! an offline pick wedged its waiting line. Shares
+//! of different fields then still superseded each
+//! other: the earlier failure dropped silently and
+//! the winner's settle cleared every waiting line
+//! (and a newer write's share base) wholesale; each
+//! share now settles only its own call's fields, a
+//! late answer after disconnect settles nothing,
+//! and an offline settings retry/open holds no
+//! loading flag over its dropped fetch.
 
 use super::*;
 use koko_core::settings_model::SettingsTab;
@@ -603,9 +611,23 @@ fn mixed_use_share_sends_once_until_it_settles() {
     // A different field still goes through.
     pick(&mut koko, &mut store, "background.max_parallel");
     assert_eq!(staged_count(&store, "settings.share"), 2);
-    // The share answer settles the waiting lines; a
-    // fresh pick sends again.
+    // Each share answer settles only its own field's
+    // waiting line; the neighbour's stays until its
+    // own answer lands, then a fresh pick sends again.
     koko.settings_surface_event(&mut store, "settings.share#2", &json!({}));
+    assert!(
+        koko.settings_page
+            .share_waiting
+            .contains_key("background.session_idle_minutes"),
+        "the first share is still in flight"
+    );
+    assert!(
+        !koko
+            .settings_page
+            .share_waiting
+            .contains_key("background.max_parallel")
+    );
+    koko.settings_surface_event(&mut store, "settings.share#1", &json!({}));
     assert!(koko.settings_page.share_waiting.is_empty());
     pick(&mut koko, &mut store, "background.session_idle_minutes");
     assert_eq!(staged_count(&store, "settings.share"), 3);
@@ -635,4 +657,113 @@ fn offline_mixed_use_holds_no_waiting_line() {
         "a dropped share must not wedge its waiting line"
     );
     assert!(store.staged_sockets().is_empty());
+}
+
+fn pick_mixed(koko: &mut Koko, store: &mut Store, path: &str) {
+    press(
+        koko,
+        store,
+        "settingsMixedUse",
+        &[Value::str(path), Value::Number(0.0)],
+    );
+}
+
+#[test]
+fn concurrent_share_failure_settles_only_its_own_field() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.network_fields = vec![
+        mixed_field("background.session_idle_minutes"),
+        mixed_field("background.max_parallel"),
+    ];
+    pick_mixed(&mut koko, &mut store, "background.session_idle_minutes");
+    pick_mixed(&mut koko, &mut store, "background.max_parallel");
+    // A newer write queued during the shares holds
+    // this base for its own fan-out.
+    koko.settings_page.share_base = Some(koko_protocol::settings::Settings::default());
+    // The earlier share's failure must surface, not
+    // drop as superseded by its neighbour.
+    koko.settings_surface_failed(&mut store, "settings.share#1", "boom");
+    assert_eq!(koko.settings_page.toasts.len(), 1);
+    assert!(
+        !koko
+            .settings_page
+            .share_waiting
+            .contains_key("background.session_idle_minutes")
+    );
+    assert!(
+        koko.settings_page
+            .share_waiting
+            .contains_key("background.max_parallel"),
+        "the neighbour share is still in flight"
+    );
+    assert!(
+        koko.settings_page.share_base.is_some(),
+        "the newer write keeps its share base"
+    );
+    // A duplicate of the settled failure toasts no
+    // second time and settles nothing of the
+    // neighbour's.
+    koko.settings_surface_failed(&mut store, "settings.share#1", "boom");
+    assert_eq!(koko.settings_page.toasts.len(), 1);
+    assert!(
+        koko.settings_page
+            .share_waiting
+            .contains_key("background.max_parallel")
+    );
+    koko.settings_surface_event(&mut store, "settings.share#2", &json!({}));
+    assert!(koko.settings_page.share_waiting.is_empty());
+    assert!(koko.settings_page.share_in_flight.is_empty());
+}
+
+#[test]
+fn share_answer_after_disconnect_settles_nothing() {
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.network_fields = vec![mixed_field("background.session_idle_minutes")];
+    pick_mixed(&mut koko, &mut store, "background.session_idle_minutes");
+    let dead = koko.settings_page.share_in_flight[0].0;
+    koko.unwedge_in_flight();
+    assert!(koko.settings_page.share_waiting.is_empty());
+    assert!(koko.settings_page.share_in_flight.is_empty());
+    // Re-picked after reconnect, the dead call's late
+    // answers must not clear the new waiting line or
+    // toast over it.
+    pick_mixed(&mut koko, &mut store, "background.session_idle_minutes");
+    assert_eq!(koko.settings_page.share_waiting.len(), 1);
+    koko.settings_surface_failed(&mut store, &format!("settings.share#{dead}"), "boom");
+    assert!(koko.settings_page.toasts.is_empty());
+    assert_eq!(koko.settings_page.share_waiting.len(), 1);
+    koko.settings_surface_event(&mut store, &format!("settings.share#{dead}"), &json!({}));
+    assert_eq!(koko.settings_page.share_waiting.len(), 1);
+    let live = koko.settings_page.share_in_flight[0].0;
+    koko.settings_surface_event(&mut store, &format!("settings.share#{live}"), &json!({}));
+    assert!(koko.settings_page.share_waiting.is_empty());
+}
+
+#[test]
+fn offline_settings_retry_and_open_hold_no_loading() {
+    let mut koko = Koko::default();
+    let mut store = Store::default();
+    koko.settings_page.read_problem = "could not read".to_string();
+    press(&mut koko, &mut store, "settingsRetry", &[]);
+    assert_eq!(
+        koko.settings_page.read_problem, "could not read",
+        "an offline retry keeps its retry row"
+    );
+    assert!(!koko.settings_page.loading);
+    koko.settings_open(&mut store, "general", "");
+    assert!(
+        !koko.settings_page.loading,
+        "an offline open holds no loading over the dropped fetch"
+    );
+    assert!(store.staged_sockets().is_empty());
+    // Live, both fetch for real.
+    let mut koko = live_koko();
+    let mut store = Store::default();
+    koko.settings_page.read_problem = "could not read".to_string();
+    press(&mut koko, &mut store, "settingsRetry", &[]);
+    assert!(koko.settings_page.read_problem.is_empty());
+    assert!(koko.settings_page.loading);
+    assert_eq!(staged_count(&store, "settings.get"), 1);
 }

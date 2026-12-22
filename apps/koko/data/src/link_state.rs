@@ -686,6 +686,7 @@ impl Koko {
         for surface in [
             "settings.get",
             "settings.update",
+            "settings.share",
             "settings.panel.summary",
             "settings.panel.accounts",
             "coordinator.open",
@@ -813,6 +814,7 @@ impl Koko {
             page.storage_phase = settings_ui::StoragePhase::Failed;
         }
         page.share_waiting.clear();
+        page.share_in_flight.clear();
         page.share_base = None;
         // Settings first loads in flight die with the
         // socket and nothing re-asks them while the page

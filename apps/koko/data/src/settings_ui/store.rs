@@ -37,6 +37,34 @@ impl Koko {
         self.surface_call(store, &tag, method, params);
     }
 
+    /// Sends one `settings.share` call, recording the
+    /// fields it carries under its tag generation. A
+    /// share is a mutation, not a slot read: a second
+    /// field's share must not supersede the first (its
+    /// failure would drop silently and the winner's
+    /// settle cleared every waiting line wholesale), so
+    /// the fold settles each call by its own record.
+    pub(super) fn settings_share_call(
+        &mut self,
+        store: &mut Store,
+        fields: Vec<String>,
+        params: Json,
+    ) {
+        if !self.link.is_live() {
+            return;
+        }
+        let generation = self.next_surface_generation("settings.share");
+        self.settings_page
+            .share_in_flight
+            .push((generation, fields));
+        self.surface_call(
+            store,
+            &format!("settings.share#{generation}"),
+            "settings.share",
+            params,
+        );
+    }
+
     /// Queues a settings write the store produced.
     pub fn queue_settings_write(
         &mut self,
@@ -191,22 +219,29 @@ impl Koko {
         if fields.is_empty() {
             return;
         }
+        // An offline fan-out wedges its waiting lines
+        // over a dropped send, like an offline pick.
+        if !self.link.is_live() {
+            return;
+        }
         for path in fields.keys() {
             self.settings_page
                 .share_waiting
                 .insert(path.clone(), "Waiting for your other machines".to_string());
         }
-        self.surface_call_tagged(
-            store,
-            "settings.share",
-            "settings.share",
-            json!({ "fields": fields }),
-        );
+        let carried: Vec<String> = fields.keys().cloned().collect();
+        self.settings_share_call(store, carried, json!({ "fields": fields }));
     }
 
     /// Fetches everything the open tab needs.
     pub fn settings_fetch_tab(&mut self, store: &mut Store) {
-        if self.settings_page.store.is_none() && !self.settings_page.loading {
+        // An offline open sets no loading flag over the
+        // dropped fetch: left set, it blocked the doc
+        // fetch on every later open, even after
+        // reconnect, and the page read "Reading…" for
+        // the session.
+        if self.settings_page.store.is_none() && !self.settings_page.loading && self.link.is_live()
+        {
             self.settings_page.loading = true;
             self.surface_call_tagged(store, "settings.get", methods::settings::GET, json!({}));
         }
